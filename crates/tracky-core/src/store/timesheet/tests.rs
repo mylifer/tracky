@@ -324,6 +324,102 @@ fn work_in_a_deleted_meeting_can_be_saved() {
     let r = rows(&store);
     assert_eq!(short(&r), [(true, "09:00".into(), 90, "Lavanta".into())]);
     assert_eq!(r[0].id.as_deref(), Some(id.as_str()));
+    // Toplantı geri getirilince işi zaten satırda olan saati ikinci kez yazmaz.
+    assert_eq!(
+        store.restore_hidden(&toya, day()).unwrap().len(),
+        1,
+        "geri getirilir"
+    );
+    let r = rows(&store);
+    assert_eq!(short(&r), [(true, "09:00".into(), 90, "Lavanta".into())]);
+    assert_eq!(
+        store.timesheet_entries(day(), day()).unwrap().len(),
+        1,
+        "işi tamamen satırda olan toplantı gizli kalır: {r:?}"
+    );
+}
+
+#[test]
+fn a_restored_row_leaves_saved_work_alone() {
+    let store = Store::open_in_memory().unwrap();
+    project(&store, "toya", "Toya");
+    let toya = sheet("toya", &["toya"]);
+    let meetings = [Meeting {
+        uid: "ux".into(),
+        start: t(30),
+        end: t(90),
+        subject: "UX gösterimi".into(),
+        online: true,
+        ..Meeting::default()
+    }];
+    store.assign_meeting("ux", Some("toya")).unwrap();
+    work(&store, "Lavanta", 0, 60, Some("toya"));
+    let rows = |store: &Store| {
+        let ctx = store.timesheet_context().unwrap();
+        let pieces = store
+            .timesheet_pieces(&ctx, t(-540), t(900), &meetings)
+            .unwrap();
+        store
+            .timesheet_day(&ctx, &toya, day(), &pieces)
+            .unwrap()
+            .rows
+    };
+    let r = rows(&store);
+    let meeting = r
+        .iter()
+        .find(|r| r.entry.details == "UX gösterimi")
+        .unwrap();
+    let hidden = store.dismiss_timesheet_entry(None, &meeting.entry).unwrap();
+    // Toplantının ilk yarım saati iş olarak kaydedildi; toplantı geri gelince kalan yarım saat.
+    let r = rows(&store);
+    assert_eq!(short(&r), [(false, "09:00".into(), 60, "Lavanta".into())]);
+    store.save_timesheet_entry(None, &r[0].entry).unwrap();
+    store
+        .undismiss_timesheet_entries(std::slice::from_ref(&hidden))
+        .unwrap();
+    let r = rows(&store);
+    assert_eq!(
+        short(&r),
+        [
+            (true, "09:00".into(), 60, "Lavanta".into()),
+            (true, "10:00".into(), 30, "UX gösterimi".into())
+        ]
+    );
+    assert_eq!(r[1].entry.hours, 0.5);
+}
+
+#[test]
+fn a_row_moved_onto_saved_work_does_not_write_it_twice() {
+    let store = Store::open_in_memory().unwrap();
+    project(&store, "toya", "Toya");
+    project(&store, "kum", "Kum");
+    work(&store, "Lavanta", 0, 60, Some("toya"));
+    let toya = sheet("toya", &["toya", "kum"]);
+    let (r, _) = rows(&store, &toya);
+    store.save_timesheet_entry(None, &r[0].entry).unwrap();
+    // İşin yarısı raporda Kum'a alındı, Kum satırı kaydedildi; sonra Toya'a geri taşındı.
+    store
+        .set_project_between(t(30), t(60), Some("kum"))
+        .unwrap();
+    let (r, _) = rows(&store, &toya);
+    let kum = r.iter().find(|r| r.entry.project_id == "kum").unwrap();
+    let id = store.save_timesheet_entry(None, &kum.entry).unwrap();
+    store
+        .set_project_between(t(30), t(60), Some("toya"))
+        .unwrap();
+    store
+        .save_timesheet_entry(
+            Some(&id),
+            &TimesheetEntry {
+                project_id: "toya".into(),
+                ..kum.entry.clone()
+            },
+        )
+        .unwrap();
+    // Toya'un satırı zaten o yarım saati kapsıyor: taşınan satır kalmaz.
+    let (r, _) = rows(&store, &toya);
+    assert_eq!(short(&r), [(true, "09:00".into(), 60, "Lavanta".into())]);
+    assert_eq!(r[0].stale, None);
 }
 
 #[test]
