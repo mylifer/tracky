@@ -175,7 +175,7 @@ export function formatMain(data: Pick<Insights, "source">, seconds: number): str
 const CHUNK = 31;
 
 /** `[start, start + days)` günlerinin zaman çizelgesi satırları, parça parça. */
-async function timesheetRows(start: Date, days: number): Promise<TimesheetEntry[]> {
+export async function timesheetRows(start: Date, days: number): Promise<TimesheetEntry[]> {
   const out: TimesheetEntry[] = [];
   for (let i = 0; i < days; i += CHUNK)
     out.push(...(await api.timesheetRows(isoDate(addDays(start, i)), Math.min(CHUNK, days - i))));
@@ -183,7 +183,7 @@ async function timesheetRows(start: Date, days: number): Promise<TimesheetEntry[
 }
 
 /** Satır `t` anından önce başlamış mı (yerel tarih ve saat). */
-function startedBefore(e: TimesheetEntry, t: Date): boolean {
+export function startedBefore(e: TimesheetEntry, t: Date): boolean {
   const day = isoDate(t);
   if (e.date !== day) return e.date < day;
   const hm = `${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`;

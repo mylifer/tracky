@@ -1,18 +1,7 @@
 import { useEffect, useState } from "react";
 import { ChevronLeft } from "lucide-react";
 import { api, formatDuration, type ProjectStats, type Tag, type UsageTotal } from "../../api";
-import {
-  BurnChart,
-  ChartCard,
-  Heatmap,
-  HourBars,
-  PeriodTabs,
-  RankList,
-  Stat,
-  StackedBars,
-  Versus,
-  weekLabels,
-} from "../../components/charts";
+import { BurnChart, ChartCard, Heatmap, HourBars, PeriodTabs, RankList, Stat, Versus } from "../../components/charts";
 import { ProjectBlocks } from "../../components/ProjectBlocks";
 import { TagEditor, type Run } from "../../components/TagEditor";
 import { ErrorText } from "../../components/settings";
@@ -21,6 +10,7 @@ import { Tabs, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import { budgetRatio, formatDays, weeksLeft } from "../../lib/budget";
 import { addDays, formatDate, isoDate, parseIsoDate, startOfWeek, today } from "../../lib/dates";
 import { friendlyError, useChanged } from "../../lib/feedback";
+import TrendCard from "../../components/TrendCard";
 import { formatMain, periodWord, WEEKS, type Insights, type Period } from "../../lib/insights";
 import { NO_CLIENT, tagColor, UNCATEGORIZED } from "../../lib/tags";
 
@@ -144,7 +134,6 @@ function Overview({ project, data, period, color }: { project: Tag; data: Insigh
   const dayHours = data.budgets?.dayHours ?? 8;
   const tracked = data.tracked.get(project.id) ?? 0;
   const sheet = data.source === "timesheet";
-  const { labels, tipLabels } = weekLabels(data.periods);
   const left = budget ? weeksLeft(budget.budgetSeconds - budget.usedSeconds, weekly) : null;
   const tagName = (id: string | null) => data.tags.find((t) => t.id === id);
 
@@ -194,16 +183,11 @@ function Overview({ project, data, period, color }: { project: Tag; data: Insigh
       </ChartCard>
 
       <div className="grid gap-3 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-        <ChartCard title={sheet ? "Haftalık çizelge saati" : "Haftalık süre"} note="Saat · soluk sütun süren hafta">
-          <StackedBars
-            format={(v) => formatMain(data, v)}
-            labels={labels}
-            tipLabels={tipLabels}
-            series={[{ key: project.id, name: project.name, color, values: weekly }]}
-            height={180}
-            partial
-          />
-        </ChartCard>
+        <TrendCard
+          data={data}
+          height={180}
+          series={[{ key: project.id, name: project.name, color, ids: [project.id] }]}
+        />
         <ChartCard title="Günün hangi saatinde" note="Son 26 hafta">
           {stats ? (
             stats.totalSeconds > 0 ? (
