@@ -1,25 +1,45 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type Budgets, type Client, type Rule, type Tag } from "../api";
-import { addDays, daysInMonth, isoDate, startOfMonth, startOfWeek, today } from "./dates";
+import { addDays, daysInMonth, formatDate, isoDate, parseIsoDate, startOfMonth, startOfWeek, today } from "./dates";
 import { friendlyError, useChanged } from "./feedback";
 
-/** Müşteriler ve Projeler sayfalarındaki dönem seçimi. */
-export type Period = "week" | "month" | "quarter" | "year";
+/** Özel aralık: iki uç da dahil (YYYY-MM-DD). */
+export type CustomRange = { start: string; end: string };
 
-export const PERIODS: { id: Period; label: string }[] = [
+/** Müşteriler ve Projeler sayfalarındaki dönem seçimi. */
+export type Period = "week" | "month" | "lastMonth" | "quarter" | "year" | CustomRange;
+export type FixedPeriod = Exclude<Period, CustomRange>;
+
+export const PERIODS: { id: FixedPeriod; label: string }[] = [
   { id: "week", label: "Bu hafta" },
   { id: "month", label: "Bu ay" },
+  { id: "lastMonth", label: "Geçen ay" },
   { id: "quarter", label: "Son 3 ay" },
   { id: "year", label: "Son 12 ay" },
 ];
 
-/** Dönemin cümle içindeki adı ("bu hafta 12sa"). */
-export const PERIOD_WORD: Record<Period, string> = {
+const PERIOD_WORD: Record<FixedPeriod, string> = {
   week: "bu hafta",
   month: "bu ay",
+  lastMonth: "geçen ay",
   quarter: "son 3 ay",
   year: "son 12 ay",
 };
+
+/** Özel aralığın kısa adı: "3 Kas – 14 Kas", tek günse "3 Kas". */
+export function customLabel({ start, end }: CustomRange): string {
+  const s = parseIsoDate(start);
+  const e = parseIsoDate(end);
+  if (start === end) return formatDate(s);
+  return s.getFullYear() === e.getFullYear() && s.getFullYear() === today().getFullYear()
+    ? `${formatDate(s)} – ${formatDate(e)}`
+    : `${formatDate(s)} ${s.getFullYear()} – ${formatDate(e)} ${e.getFullYear()}`;
+}
+
+/** Dönemin cümle içindeki adı ("bu hafta 12sa", "3 Kas – 14 Kas"). */
+export function periodWord(period: Period): string {
+  return typeof period === "string" ? PERIOD_WORD[period] : customLabel(period);
+}
 
 const hoursFmt = new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 2 });
 /** Zaman çizelgesi saati (ondalık): "7,5 sa". */
@@ -38,6 +58,18 @@ export type Range = { start: Date; days: number; until?: Date };
  */
 export function periodRanges(period: Period, now: Date): { cur: Range; prev: Range; versus: string } {
   const day = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (typeof period !== "string") {
+    // Aynı uzunluktaki önceki aralıkla; aralık bugünü içeriyorsa önceki aralığın aynı anına kadar.
+    const start = parseIsoDate(period.start);
+    const end = parseIsoDate(period.end);
+    const days = Math.round((+end - +start) / 86_400_000) + 1;
+    const live = day >= start && day <= end;
+    return {
+      cur: { start, days },
+      prev: { start: addDays(start, -days), days, until: live ? shiftDays(now, -days) : undefined },
+      versus: `önceki ${days} güne göre`,
+    };
+  }
   switch (period) {
     case "week": {
       const start = startOfWeek(day);
@@ -58,6 +90,16 @@ export function periodRanges(period: Period, now: Date): { cur: Range; prev: Ran
         cur: { start, days: daysInMonth(start) },
         prev: { start: prevStart, days: daysInMonth(prevStart), until },
         versus: "geçen ayın aynı gününe göre",
+      };
+    }
+    case "lastMonth": {
+      // Biten ay: önceki ayın tamamıyla kıyaslanır.
+      const start = new Date(day.getFullYear(), day.getMonth() - 1, 1);
+      const prevStart = new Date(day.getFullYear(), day.getMonth() - 2, 1);
+      return {
+        cur: { start, days: daysInMonth(start) },
+        prev: { start: prevStart, days: daysInMonth(prevStart) },
+        versus: "önceki aya göre",
       };
     }
     case "quarter":

@@ -92,10 +92,9 @@ export default function MiniCalendar({
             </div>
           ))}
         </div>
-        {weeks.map((week, w) => (
-          <div key={w} role="row" className="contents">
+        {weeks.map((week) => (
+          <div key={isoDate(week[0])} role="row" className="contents">
             {week.map((d, col) => {
-              const i = w * 7 + col;
               const selected = inSel(d);
               const prevSel = col > 0 && inSel(addDays(d, -1));
               const nextSel = col < 6 && inSel(addDays(d, 1));
@@ -104,7 +103,7 @@ export default function MiniCalendar({
               const disabled = !!limit && d > limit;
               return (
                 <div
-                  key={i}
+                  key={isoDate(d)}
                   role="gridcell"
                   aria-selected={selected}
                   className={cn(

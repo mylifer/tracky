@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { change, periodRanges, sumWeekly } from "./insights";
+import { change, customLabel, periodRanges, sumWeekly } from "./insights";
 import { isoDate } from "./dates";
 
 describe("dönem aralıkları", () => {
@@ -29,6 +29,36 @@ describe("dönem aralıkları", () => {
     const { cur, prev } = periodRanges("quarter", now);
     expect(isoDate(cur.start)).toBe("2026-07-08");
     expect(isoDate(prev.start)).toBe("2026-04-08");
+  });
+
+  it("geçen ay tam ay, önceki ayın tamamıyla kıyaslanır", () => {
+    const { cur, prev } = periodRanges("lastMonth", now);
+    expect([isoDate(cur.start), cur.days, cur.until]).toEqual(["2026-09-01", 30, undefined]);
+    expect([isoDate(prev.start), prev.days, prev.until]).toEqual(["2026-08-01", 31, undefined]);
+    // Ocakta geçen ay, önceki yılın aralığı.
+    const jan = periodRanges("lastMonth", new Date(2026, 0, 15));
+    expect([isoDate(jan.cur.start), isoDate(jan.prev.start)]).toEqual(["2025-12-01", "2025-11-01"]);
+  });
+
+  it("özel aralık, aynı uzunluktaki önceki aralıkla kıyaslanır", () => {
+    const { cur, prev, versus } = periodRanges({ start: "2026-09-10", end: "2026-09-19" }, now);
+    expect([isoDate(cur.start), cur.days]).toEqual(["2026-09-10", 10]);
+    expect([isoDate(prev.start), prev.days, prev.until]).toEqual(["2026-08-31", 10, undefined]);
+    expect(versus).toBe("önceki 10 güne göre");
+  });
+
+  it("bugünü içeren özel aralık, önceki aralığın aynı anına kadar kıyaslanır", () => {
+    const { cur, prev } = periodRanges({ start: "2026-10-01", end: "2026-10-06" }, now);
+    expect(cur.days).toBe(6);
+    expect(prev.until).toEqual(new Date(2026, 8, 30, 14, 30));
+  });
+
+  it("yaz saati geçişini içeren özel aralığın gün sayısı doğru", () => {
+    expect(periodRanges({ start: "2026-03-25", end: "2026-04-03" }, now).cur.days).toBe(10);
+  });
+
+  it("özel aralığın adı", () => {
+    expect(customLabel({ start: "2025-12-20", end: "2026-01-05" })).toMatch(/2025 – .* 2026$/);
   });
 });
 
