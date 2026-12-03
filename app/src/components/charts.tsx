@@ -1,7 +1,10 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { formatDuration } from "../api";
-import { addDays, formatDate } from "../lib/dates";
-import { PERIODS, type Period } from "../lib/insights";
+import { CalendarRange } from "lucide-react";
+import { addDays, formatDate, isoDate, parseIsoDate, today } from "../lib/dates";
+import { customLabel, PERIODS, type CustomRange, type Period } from "../lib/insights";
+import MiniCalendar from "./MiniCalendar";
+import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
 import { cn } from "../lib/utils";
 import { Tabs, TabsList, TabsTrigger } from "./ui/tabs";
 
@@ -783,17 +786,81 @@ export function ChartCard({
 
 /** Dönem seçici (Müşteriler ve Projeler). */
 export function PeriodTabs({ value, onChange }: { value: Period; onChange: (p: Period) => void }) {
+  const custom = typeof value === "string" ? null : value;
   return (
-    <Tabs value={value} onValueChange={(v) => onChange(v as Period)}>
-      <TabsList aria-label="Dönem">
-        {PERIODS.map((p) => (
-          <TabsTrigger key={p.id} value={p.id} className="px-3">
-            {p.label}
-          </TabsTrigger>
-        ))}
-      </TabsList>
-    </Tabs>
+    <div className="flex items-center gap-1.5">
+      {/* Özel aralıkta sekmelerin hiçbiri seçili görünmez. */}
+      <Tabs value={custom ? "" : (value as string)} onValueChange={(v) => onChange(v as Period)}>
+        <TabsList aria-label="Dönem">
+          {PERIODS.map((p) => (
+            <TabsTrigger key={p.id} value={p.id} className="px-3">
+              {p.label}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+      </Tabs>
+      <RangeButton value={custom} onChange={onChange} />
+    </div>
   );
+}
+
+/**
+ * Özel aralık: küçük takvimde önce başlangıç, sonra bitiş günü seçilir (ters sırada da olur).
+ * Seçim bitince pencere kapanır ve aralık uygulanır.
+ */
+function RangeButton({ value, onChange }: { value: CustomRange | null; onChange: (r: CustomRange) => void }) {
+  const [open, setOpen] = useState(false);
+  // İlk tıklanan gün; ikinci tıklamayı bekliyor.
+  const [first, setFirst] = useState<string | null>(null);
+  const shown = first ? { start: first, days: 1 } : value ? toSpan(value) : null;
+  const pick = (iso: string) => {
+    if (!first) return setFirst(iso);
+    const [start, end] = first <= iso ? [first, iso] : [iso, first];
+    setFirst(null);
+    setOpen(false);
+    onChange({ start, end });
+  };
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(o) => {
+        setOpen(o);
+        setFirst(null);
+      }}
+    >
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          aria-pressed={!!value}
+          className={cn(
+            "flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium whitespace-nowrap transition-colors",
+            value
+              ? "border-primary/40 bg-primary/10 text-primary"
+              : "border-transparent bg-muted text-foreground/70 hover:text-foreground dark:bg-black/25",
+          )}
+        >
+          <CalendarRange className="size-3.5" />
+          {value ? customLabel(value) : "Özel"}
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-64 p-2" aria-label="Özel aralık">
+        <p className="px-1 pb-1.5 text-xs text-muted-foreground" role="status">
+          {first ? `${formatDate(parseIsoDate(first))} – bitiş gününü seç` : "Başlangıç gününü seç"}
+        </p>
+        <MiniCalendar
+          className="border-0 p-1 shadow-none"
+          start={shown?.start ?? isoDate(today())}
+          days={shown?.days ?? 0}
+          max={isoDate(today())}
+          onSelect={pick}
+        />
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function toSpan({ start, end }: CustomRange) {
+  return { start, days: Math.round((+parseIsoDate(end) - +parseIsoDate(start)) / 86_400_000) + 1 };
 }
 
 /** Hafta başlarından eksen ve ipucu etiketleri; son hafta "bu hafta". */

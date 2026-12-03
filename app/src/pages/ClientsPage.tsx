@@ -37,7 +37,7 @@ import { friendlyError } from "../lib/feedback";
 import {
   change,
   formatHours,
-  PERIOD_WORD,
+  periodWord,
   sumOf,
   sumWeekly,
   useInsights,
@@ -289,7 +289,7 @@ function Summary({ rows, data, period }: { rows: Row[]; data: Insights; period: 
   return (
     <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
       <Stat
-        label={`Müşteri işleri · ${PERIOD_WORD[period]}`}
+        label={`Müşteri işleri · ${periodWord(period)}`}
         value={formatDuration(cur)}
         hint={<Versus cur={cur} prev={prev} text={data.versus} />}
       />
@@ -342,7 +342,7 @@ function Charts({ rows, none, data, period }: { rows: Row[]; none: Row; data: In
           <p className="text-xs text-muted-foreground">Son 26 haftada müşteri projelerine düşen süre yok.</p>
         )}
       </ChartCard>
-      <ChartCard title={`Pay · ${PERIOD_WORD[period]}`} note={formatDuration(total)}>
+      <ChartCard title={`Pay · ${periodWord(period)}`} note={formatDuration(total)}>
         {share.length ? (
           <div className="space-y-4">
             <ShareBar items={share.map((r) => ({ key: r.key, name: r.name, color: r.color, value: r.cur }))} />
@@ -419,7 +419,7 @@ function ClientCard({
       </div>
       <div className="flex items-baseline gap-2">
         <span className="text-xl leading-none font-semibold tracking-tight tabular">{formatDuration(r.cur)}</span>
-        <span className="text-[11px] text-muted-foreground">{PERIOD_WORD[period]}</span>
+        <span className="text-[11px] text-muted-foreground">{periodWord(period)}</span>
         <Delta value={change(r.cur, r.prev)} className="ml-auto text-[11px]" />
       </div>
       <Sparkline values={r.weekly.slice(-12)} color={r.color} height={34} />
@@ -513,7 +513,7 @@ function ClientTable({
         <thead>
           <tr className="border-b text-[11px] text-muted-foreground">
             {head("name", "Müşteri", false)}
-            {head("cur", capitalize(PERIOD_WORD[period]))}
+            {head("cur", capitalize(periodWord(period)))}
             {head("prev", "Önceki dönem")}
             {head("change", "Değişim")}
             <th className="px-3 py-2 text-left font-medium">Son 26 hafta</th>
