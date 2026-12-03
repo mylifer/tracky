@@ -11,7 +11,7 @@ import { Input } from "../components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { budgetRatio } from "../lib/budget";
 import { friendlyError, undoable } from "../lib/feedback";
-import { change, formatHours, periodWord, useInsights, type Insights, type Period } from "../lib/insights";
+import { change, formatMain, periodWord, useInsights, type Insights, type Period } from "../lib/insights";
 import { clientColor, NO_CLIENT, tagColor } from "../lib/tags";
 import { cn } from "../lib/utils";
 import ProjectDetail, { type DetailTab } from "./projects/ProjectDetail";
@@ -375,7 +375,7 @@ function ProjectCard({
   const color = tagColor(p);
   const noRules = rules.length === 0;
   const total = weekly.reduce((a, b) => a + b, 0);
-  const billed = data.billed?.get(p.id);
+  const tracked = data.tracked.get(p.id) ?? 0;
   return (
     // Kart fareyle her yerinden açılır; klavye ve ekran okuyucu için açan düğme adıdır (kartın
     // içinde başka düğme olduğundan kartın kendisi düğme olmaz).
@@ -418,14 +418,14 @@ function ProjectCard({
         {client?.name ?? NO_CLIENT} · {noRules ? ruleSummary(rules) : `${periodWord(period)}`}
       </div>
       <div className="flex items-baseline gap-2">
-        <span className="text-xl leading-none font-semibold tracking-tight tabular">{formatDuration(cur)}</span>
+        <span className="text-xl leading-none font-semibold tracking-tight tabular">{formatMain(data, cur)}</span>
         <Delta value={change(cur, prev)} className="ml-auto text-[11px]" />
       </div>
       <Sparkline values={weekly.slice(-12)} color={color} height={34} />
       <div className="flex justify-between text-[11px] text-muted-foreground tabular">
-        <span title="Son 26 haftanın toplamı">26 hafta {formatDuration(total)}</span>
-        {billed !== undefined && (
-          <span title="Seçilen dönemde zaman çizelgesine yazılan">Çizelgede {formatHours(billed)}</span>
+        <span title="Son 26 haftanın toplamı">26 hafta {formatMain(data, total)}</span>
+        {data.source === "timesheet" && (
+          <span title="Seçilen dönemde bilgisayarda takip edilen süre">Takip edilen {formatDuration(tracked)}</span>
         )}
       </div>
       {budget && <BudgetMeter usage={budget} dayHours={data.budgets?.dayHours ?? 8} color={color} />}

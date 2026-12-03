@@ -132,12 +132,15 @@ export function StackedBars({
   series,
   height = 190,
   partial,
+  format = formatDuration,
 }: {
   labels: string[];
   tipLabels?: string[];
   series: Series[];
   height?: number;
   partial?: boolean;
+  /** İpucundaki değerin biçimi (saniye). */
+  format?: (v: number) => string;
 }) {
   const [wref, width] = useWidth<HTMLDivElement>();
   const tip = useTip();
@@ -191,12 +194,12 @@ export function StackedBars({
                     e,
                     <>
                       <div className="font-medium">
-                        {tipLabels?.[i] ?? l} · {formatDuration(totals[i])}
+                        {tipLabels?.[i] ?? l} · {format(totals[i])}
                       </div>
                       {series
                         .filter((s) => (s.values[i] ?? 0) > 0)
                         .map((s) => (
-                          <TipRow key={s.key} color={s.color} name={s.name} value={formatDuration(s.values[i])} />
+                          <TipRow key={s.key} color={s.color} name={s.name} value={format(s.values[i])} />
                         ))}
                     </>,
                   )
@@ -232,11 +235,14 @@ export function LineChart({
   tipLabels,
   series,
   height = 200,
+  format = formatDuration,
 }: {
   labels: string[];
   tipLabels?: string[];
   series: Series[];
   height?: number;
+  /** İpucundaki değerin biçimi (saniye). */
+  format?: (v: number) => string;
 }) {
   const [wref, width] = useWidth<HTMLDivElement>();
   const tip = useTip();
@@ -305,7 +311,7 @@ export function LineChart({
                     <>
                       <div className="font-medium">{tipLabels?.[i] ?? l}</div>
                       {series.map((s) => (
-                        <TipRow key={s.key} color={s.color} name={s.name} value={formatDuration(s.values[i] ?? 0)} />
+                        <TipRow key={s.key} color={s.color} name={s.name} value={format(s.values[i] ?? 0)} />
                       ))}
                     </>,
                   );

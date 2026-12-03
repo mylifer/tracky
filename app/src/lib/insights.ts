@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, type Budgets, type Client, type Rule, type Tag } from "../api";
+import { api, formatDuration, type Budgets, type Client, type Rule, type Tag, type TimesheetEntry } from "../api";
 import { addDays, daysInMonth, formatDate, isoDate, parseIsoDate, startOfMonth, startOfWeek, today } from "./dates";
 import { friendlyError, useChanged } from "./feedback";
-import { started } from "./timesheet";
 
 /** Özel aralık: iki uç da dahil (YYYY-MM-DD). */
 export type CustomRange = { start: string; end: string };
@@ -149,6 +148,11 @@ export type Insights = {
   links: Record<string, string>;
   rules: Rule[];
   budgets: Budgets | null;
+  /**
+   * Ana sayının kaynağı: zaman çizelgesi varsa ona yazılan saat (aslolan), yoksa takip edilen
+   * süre. `weekly`, `cur` ve `prev` bu kaynaktandır (saniye).
+   */
+  source: "timesheet" | "tracked";
   /** Hafta başları (eskiden yeniye); son hafta süren hafta. */
   periods: string[];
   /** Proje → haftalık süre (saniye), `periods` sırasıyla. */
@@ -157,28 +161,93 @@ export type Insights = {
   cur: Map<string, number>;
   /** Proje → önceki dönemin aynı noktasına kadarki süre. */
   prev: Map<string, number>;
-  /** Proje → dönemde zaman çizelgesine yazılan saat; dönemde çizelge kaydı yoksa `null`. */
-  billed: Map<string, number> | null;
+  /** Proje → seçilen dönemde takip edilen süre (saniye; ana sayı çizelgeyse küçük yazılır). */
+  tracked: Map<string, number>;
   versus: string;
 };
 
+/** Ana sayının biçimi: çizelge saati "96,75 sa", takip edilen süre "23sa 26dk". */
+export function formatMain(data: Pick<Insights, "source">, seconds: number): string {
+  return data.source === "timesheet" ? formatHours(seconds / 3600) : formatDuration(seconds);
+}
+
+/** Bir istekte istenen en çok gün (depo her parçada kısa süre kilitli kalır). */
+const CHUNK = 31;
+
+/** `[start, start + days)` günlerinin zaman çizelgesi satırları, parça parça. */
+async function timesheetRows(start: Date, days: number): Promise<TimesheetEntry[]> {
+  const out: TimesheetEntry[] = [];
+  for (let i = 0; i < days; i += CHUNK)
+    out.push(...(await api.timesheetRows(isoDate(addDays(start, i)), Math.min(CHUNK, days - i))));
+  return out;
+}
+
+/** Satır `t` anından önce başlamış mı (yerel tarih ve saat). */
+function startedBefore(e: TimesheetEntry, t: Date): boolean {
+  const day = isoDate(t);
+  if (e.date !== day) return e.date < day;
+  const hm = `${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`;
+  return e.start.slice(0, 5) <= hm;
+}
+
 /**
- * Dönemde zaman çizelgelerine yazılan saat, projeye göre (Zaman çizelgesi sayfasındaki satırlar:
- * takipten gelenler, toplantılar ve elle eklenenler). Başlamamış satırlar sayılmaz. Dönemde hiç
- * satır yoksa `null`.
+ * `[start, start + days)` günlerinde zaman çizelgesine yazılan toplam saat (saniye); `until`
+ * verilirse o andan sonra başlayan satırlar sayılmaz (yoksa şimdi). Zaman çizelgesi (projesiyle)
+ * kurulmamışsa `null`.
  */
-async function timesheetHours(r: Range): Promise<Map<string, number> | null> {
+export async function timesheetTotal(start: Date, days: number, until?: Date): Promise<number | null> {
   const sheets = (await api.timesheetConfig()).timesheets.filter((t) => t.projects.length > 0);
-  const days = (await Promise.all(sheets.map((t) => api.timesheetDays(t.id, isoDate(r.start), r.days)))).flat();
-  const now = new Date();
-  const out = new Map<string, number>();
-  let any = false;
-  for (const e of days.flatMap((d) => d?.entries ?? [])) {
-    if (!started(e, now)) continue;
-    any = true;
-    if (e.projectId) out.set(e.projectId, (out.get(e.projectId) ?? 0) + e.hours);
+  if (sheets.length === 0) return null;
+  const cut = until ?? new Date();
+  const end = Math.min(days, Math.max(0, Math.round((+today() - +start) / 86_400_000) + 1));
+  const rows = end > 0 ? await timesheetRows(start, end) : [];
+  return rows.reduce((s, e) => s + (e.projectId && startedBefore(e, cut) ? e.hours * 3600 : 0), 0);
+}
+
+/**
+ * `periods` haftalarında (hafta başları, eskiden yeniye) proje başına zaman çizelgesine yazılan
+ * saat (saniye; Eğilimler). Zaman çizelgesi (projesiyle) kurulmamışsa `null`.
+ */
+export async function timesheetWeekly(periods: string[]): Promise<Map<string, number[]> | null> {
+  if (periods.length === 0) return new Map();
+  const start = new Date(periods[0]);
+  const week = { start, days: 7 * periods.length };
+  return (await fromTimesheet(week, week, periods, new Date()))?.weekly ?? null;
+}
+
+type Sheet = { cur: Map<string, number>; prev: Map<string, number>; weekly: Map<string, number[]> };
+
+/**
+ * Zaman çizelgesinden dönem, önceki dönem ve haftalık seriler (saniye). Başlamamış satırlar
+ * sayılmaz. Zaman çizelgesi (projesiyle) kurulmamışsa `null`.
+ */
+async function fromTimesheet(cur: Range, prev: Range, periods: string[], now: Date): Promise<Sheet | null> {
+  const sheets = (await api.timesheetConfig()).timesheets.filter((t) => t.projects.length > 0);
+  if (sheets.length === 0) return null;
+  const weekStarts = periods.map((p) => new Date(p));
+  const day = today();
+  const from = [prev.start, weekStarts[0] ?? cur.start].reduce((a, b) => (b < a ? b : a), cur.start);
+  const end = addDays(cur.start, cur.days) < addDays(day, 1) ? addDays(cur.start, cur.days) : addDays(day, 1);
+  const days = Math.max(0, Math.round((+end - +from) / 86_400_000));
+  const rows = days > 0 ? await timesheetRows(from, days) : [];
+  const out: Sheet = { cur: new Map(), prev: new Map(), weekly: new Map() };
+  const add = (m: Map<string, number>, id: string, v: number) => m.set(id, (m.get(id) ?? 0) + v);
+  const inRange = (d: Date, r: Range) => d >= r.start && d < addDays(r.start, r.days);
+  for (const e of rows) {
+    if (!e.projectId || !startedBefore(e, now)) continue;
+    const secs = e.hours * 3600;
+    const d = parseIsoDate(e.date);
+    if (inRange(d, cur)) add(out.cur, e.projectId, secs);
+    if (inRange(d, prev) && (!prev.until || startedBefore(e, prev.until))) add(out.prev, e.projectId, secs);
+    let w = -1;
+    for (let i = 0; i < weekStarts.length && weekStarts[i] <= d; i++) w = i;
+    if (w >= 0 && d < addDays(weekStarts[weekStarts.length - 1], 7)) {
+      const series = out.weekly.get(e.projectId) ?? new Array<number>(weekStarts.length).fill(0);
+      series[w] += secs;
+      out.weekly.set(e.projectId, series);
+    }
   }
-  return any ? out : null;
+  return out;
 }
 
 /** Müşteriler ve Projeler sayfalarının verisi; veri değişince yeniden yüklenir. */
@@ -195,36 +264,36 @@ export function useInsights(period: Period) {
     const report = (r: Range) => api.report(isoDate(r.start), r.days, false, r.until?.toISOString());
     const toMap = (buckets: { id: string | null; seconds: number }[]) =>
       new Map(buckets.flatMap((b) => (b.id ? [[b.id, b.seconds] as const] : [])));
-    Promise.all([
-      api.taxonomy(),
-      api.trends(WEEKS),
-      api.budgets().catch(() => null),
-      report(cur),
-      report(prev),
-      timesheetHours(cur).catch(() => null),
-    ]).then(
-      ([t, trends, budgets, c, p, billed]) => {
-        if (!live) return;
-        const weekly = new Map<string, number[]>();
-        for (const s of trends.projects) if (s.id) weekly.set(s.id, s.seconds);
-        setData({
-          tags: t.tags,
-          projects: t.tags.filter((x) => x.kind === "project"),
-          clients: t.clients,
-          links: t.projectClients,
-          rules: t.rules,
-          budgets,
-          periods: trends.periods,
-          weekly,
-          cur: toMap(c.projects),
-          prev: toMap(p.projects),
-          billed,
-          versus,
-        });
-        setError(null);
-      },
-      (e) => live && setError(friendlyError(e)),
-    );
+    Promise.all([api.taxonomy(), api.trends(WEEKS), api.budgets().catch(() => null), report(cur), report(prev)])
+      .then(async ([t, trends, budgets, c, p]) => {
+        const sheet = await fromTimesheet(cur, prev, trends.periods, new Date()).catch(() => null);
+        return [t, trends, budgets, c, p, sheet] as const;
+      })
+      .then(
+        ([t, trends, budgets, c, p, sheet]) => {
+          if (!live) return;
+          const weekly = new Map<string, number[]>();
+          for (const s of trends.projects) if (s.id) weekly.set(s.id, s.seconds);
+          const tracked = toMap(c.projects);
+          setData({
+            tags: t.tags,
+            projects: t.tags.filter((x) => x.kind === "project"),
+            clients: t.clients,
+            links: t.projectClients,
+            rules: t.rules,
+            budgets,
+            source: sheet ? "timesheet" : "tracked",
+            periods: trends.periods,
+            weekly: sheet?.weekly ?? weekly,
+            cur: sheet?.cur ?? tracked,
+            prev: sheet?.prev ?? toMap(p.projects),
+            tracked,
+            versus,
+          });
+          setError(null);
+        },
+        (e) => live && setError(friendlyError(e)),
+      );
     return () => {
       live = false;
     };
