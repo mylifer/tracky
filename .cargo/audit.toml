@@ -17,4 +17,10 @@ ignore = [
     # kullanıcının kendi zaman çizelgesi dosyası; düzeltmesi umya 3.x'e geçiş.
     "RUSTSEC-2026-0194",
     "RUSTSEC-2026-0195",
+    # zip < 9: AES şifreli girişlerde doğrulama kodu denetlenmeden veri dönebiliyor. Yalnızca
+    # `aes-crypto` özelliğiyle şifreli giriş okunurken; iki zip sürümünde de bu özellik kapalı.
+    "RUSTSEC-2026-0545",
+    # zip < 9.0.5: ZipStreamReader yerel başlıktaki adla çıkarıyor. umya-spreadsheet ve
+    # tauri-plugin-updater yalnızca ZipArchive kullanıyor; ZipStreamReader hiç çağrılmıyor.
+    "RUSTSEC-2026-0548",
 ]
