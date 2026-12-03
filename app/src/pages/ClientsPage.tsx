@@ -36,7 +36,7 @@ import { budgetRatio, budgetState } from "../lib/budget";
 import { friendlyError } from "../lib/feedback";
 import {
   change,
-  formatHours,
+  formatMain,
   periodWord,
   sumOf,
   sumWeekly,
@@ -61,8 +61,8 @@ type Row = {
   cur: number;
   prev: number;
   weekly: number[];
-  /** Dönemde zaman çizelgesine yazılan saat; dönemde çizelge kaydı yoksa `null`. */
-  billed: number | null;
+  /** Dönemde takip edilen süre (saniye). */
+  tracked: number;
   budget?: BudgetUsage;
 };
 
@@ -78,7 +78,7 @@ function rowsOf(data: Insights): { rows: Row[]; none: Row } {
       cur: sumOf(data.cur, ids),
       prev: sumOf(data.prev, ids),
       weekly: sumWeekly(data.weekly, ids, data.periods.length || WEEKS),
-      billed: data.billed ? sumOf(data.billed, ids) : null,
+      tracked: sumOf(data.tracked, ids),
       budget: client ? data.budgets?.clients.find((b) => b.id === client.id) : undefined,
     };
   };
@@ -207,6 +207,7 @@ export default function ClientsPage({
                   key={r.key}
                   row={r}
                   period={period}
+                  source={data.source}
                   dayHours={data.budgets?.dayHours ?? 8}
                   onEdit={() => setEditing(r.key)}
                   onBlocks={r.client ? () => setBlocksOf(r.key) : undefined}
@@ -215,7 +216,13 @@ export default function ClientsPage({
               ))}
             </div>
           ) : (
-            <ClientTable rows={rows} period={period} dayHours={data.budgets?.dayHours ?? 8} onEdit={setEditing} />
+            <ClientTable
+              rows={rows}
+              period={period}
+              source={data.source}
+              dayHours={data.budgets?.dayHours ?? 8}
+              onEdit={setEditing}
+            />
           )}
           {unlinked.length > 0 && (
             <p className="px-1 text-xs text-muted-foreground">
@@ -281,7 +288,8 @@ export default function ClientsPage({
 function Summary({ rows, data, period }: { rows: Row[]; data: Insights; period: Period }) {
   const cur = rows.reduce((s, r) => s + r.cur, 0);
   const prev = rows.reduce((s, r) => s + r.prev, 0);
-  const billed = data.billed ? rows.reduce((s, r) => s + (r.billed ?? 0), 0) : null;
+  const tracked = rows.reduce((s, r) => s + r.tracked, 0);
+  const sheet = data.source === "timesheet";
   const activeClients = rows.filter((r) => r.cur > 0).length;
   const linked = rows.reduce((s, r) => s + activeProjects(r.projects).length, 0);
   const unlinked = activeProjects(data.projects).filter((p) => !data.links[p.id]).length;
@@ -289,20 +297,14 @@ function Summary({ rows, data, period }: { rows: Row[]; data: Insights; period: 
   return (
     <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
       <Stat
-        label={`Takip edilen · ${periodWord(period)}`}
-        value={formatDuration(cur)}
+        label={`${sheet ? "Çizelgede" : "Takip edilen"} · ${periodWord(period)}`}
+        value={formatMain(data, cur)}
         hint={<Versus cur={cur} prev={prev} text={data.versus} />}
       />
       <Stat
-        label={`Çizelgede · ${periodWord(period)}`}
-        value={billed !== null ? formatHours(billed) : "—"}
-        hint={
-          billed === null
-            ? "Bu dönemde çizelge kaydı yok"
-            : cur > 0
-              ? `Takip edilene oranı %${Math.round(((billed * 3600) / cur) * 100)}`
-              : "Zaman çizelgesine yazılan"
-        }
+        label={`Takip edilen · ${periodWord(period)}`}
+        value={formatDuration(tracked)}
+        hint={sheet ? "Bilgisayarda takip edilen süre" : "Zaman çizelgesi kurulmadı"}
       />
       <Stat
         label="Çalışılan müşteri"
@@ -331,6 +333,7 @@ function Charts({ rows, none, data, period }: { rows: Row[]; none: Row; data: In
         {series.length ? (
           <>
             <StackedBars
+              format={(v) => formatMain(data, v)}
               labels={labels}
               tipLabels={tipLabels}
               series={series.map((r) => ({ key: r.key, name: r.name, color: r.color, values: r.weekly }))}
@@ -342,11 +345,15 @@ function Charts({ rows, none, data, period }: { rows: Row[]; none: Row; data: In
           <p className="text-xs text-muted-foreground">Son 26 haftada müşteri projelerine düşen süre yok.</p>
         )}
       </ChartCard>
-      <ChartCard title={`Pay · ${periodWord(period)}`} note={formatDuration(total)}>
+      <ChartCard title={`Pay · ${periodWord(period)}`} note={formatMain(data, total)}>
         {share.length ? (
           <div className="space-y-4">
-            <ShareBar items={share.map((r) => ({ key: r.key, name: r.name, color: r.color, value: r.cur }))} />
+            <ShareBar
+              format={(v) => formatMain(data, v)}
+              items={share.map((r) => ({ key: r.key, name: r.name, color: r.color, value: r.cur }))}
+            />
             <RankList
+              format={(v) => formatMain(data, v)}
               items={share.map((r) => ({
                 key: r.key,
                 name: r.name,
@@ -367,6 +374,7 @@ function Charts({ rows, none, data, period }: { rows: Row[]; none: Row; data: In
 function ClientCard({
   row: r,
   period,
+  source,
   dayHours,
   onEdit,
   onBlocks,
@@ -374,6 +382,7 @@ function ClientCard({
 }: {
   row: Row;
   period: Period;
+  source: Insights["source"];
   dayHours: number;
   onEdit: () => void;
   /** Müşterinin zaman bloklarını açar (müşterisiz satırda yok). */
@@ -418,7 +427,9 @@ function ClientCard({
         <Settings2 className="size-3.5 shrink-0 text-muted-foreground opacity-0 group-hover:opacity-100" aria-hidden />
       </div>
       <div className="flex items-baseline gap-2">
-        <span className="text-xl leading-none font-semibold tracking-tight tabular">{formatDuration(r.cur)}</span>
+        <span className="text-xl leading-none font-semibold tracking-tight tabular">
+          {formatMain({ source }, r.cur)}
+        </span>
         <span className="text-[11px] text-muted-foreground">{periodWord(period)}</span>
         <Delta value={change(r.cur, r.prev)} className="ml-auto text-[11px]" />
       </div>
@@ -444,10 +455,12 @@ function ClientCard({
           ))
         )}
       </div>
-      {(r.budget || !!r.billed) && (
+      {(r.budget || (source === "timesheet" && r.tracked > 0)) && (
         <div className="mt-auto space-y-1.5">
-          {!!r.billed && (
-            <div className="text-[11px] text-muted-foreground tabular">Çizelgede {formatHours(r.billed)}</div>
+          {source === "timesheet" && r.tracked > 0 && (
+            <div className="text-[11px] text-muted-foreground tabular" title="Bilgisayarda takip edilen süre">
+              Takip edilen {formatDuration(r.tracked)}
+            </div>
           )}
           {r.budget && <BudgetMeter usage={r.budget} dayHours={dayHours} color={r.color} />}
         </div>
@@ -456,16 +469,18 @@ function ClientCard({
   );
 }
 
-type SortKey = "name" | "cur" | "prev" | "change" | "billed" | "budget" | "total";
+type SortKey = "name" | "cur" | "prev" | "change" | "tracked" | "budget" | "total";
 
 function ClientTable({
   rows,
   period,
+  source,
   dayHours,
   onEdit,
 }: {
   rows: Row[];
   period: Period;
+  source: Insights["source"];
   dayHours: number;
   onEdit: (id: string) => void;
 }) {
@@ -476,7 +491,7 @@ function ClientTable({
     cur: (r) => r.cur,
     prev: (r) => r.prev,
     change: (r) => change(r.cur, r.prev) ?? Infinity,
-    billed: (r) => r.billed ?? -1,
+    tracked: (r) => r.tracked,
     budget: (r) => (r.budget ? budgetRatio(r.budget) : -1),
     total,
   };
@@ -501,7 +516,7 @@ function ClientTable({
     </th>
   );
   const sum = (f: (r: Row) => number) => rows.reduce((s, r) => s + f(r), 0);
-  const anyBilled = rows.some((r) => r.billed !== null);
+  const main = (v: number) => formatMain({ source }, v);
   return (
     <div
       className="overflow-x-auto rounded-xl border bg-card shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
@@ -517,7 +532,7 @@ function ClientTable({
             {head("prev", "Önceki dönem")}
             {head("change", "Değişim")}
             <th className="px-3 py-2 text-left font-medium">Son 26 hafta</th>
-            {head("billed", "Çizelgede")}
+            {source === "timesheet" && head("tracked", "Takip edilen")}
             {head("budget", "Bütçe", false)}
             {head("total", "26 hafta toplam")}
           </tr>
@@ -536,15 +551,17 @@ function ClientTable({
                   </span>
                 </span>
               </td>
-              <td className="px-3 py-2 text-right font-semibold tabular">{formatDuration(r.cur)}</td>
-              <td className="px-3 py-2 text-right text-muted-foreground tabular">{formatDuration(r.prev)}</td>
+              <td className="px-3 py-2 text-right font-semibold tabular">{main(r.cur)}</td>
+              <td className="px-3 py-2 text-right text-muted-foreground tabular">{main(r.prev)}</td>
               <td className="px-3 py-2 text-right">
                 <Delta value={change(r.cur, r.prev)} />
               </td>
               <td className="w-32 px-3 py-2">
                 <Sparkline values={r.weekly} color={r.color} height={24} />
               </td>
-              <td className="px-3 py-2 text-right tabular">{r.billed !== null ? formatHours(r.billed) : "—"}</td>
+              {source === "timesheet" && (
+                <td className="px-3 py-2 text-right text-muted-foreground tabular">{formatDuration(r.tracked)}</td>
+              )}
               <td className="w-44 px-3 py-2">
                 {r.budget ? (
                   <BudgetMeter usage={r.budget} dayHours={dayHours} color={r.color} compact />
@@ -552,15 +569,15 @@ function ClientTable({
                   <span className="text-muted-foreground">—</span>
                 )}
               </td>
-              <td className="px-3 py-2 text-right tabular">{formatDuration(total(r))}</td>
+              <td className="px-3 py-2 text-right tabular">{main(total(r))}</td>
             </tr>
           ))}
         </tbody>
         <tfoot>
           <tr className="border-t bg-muted/40 font-semibold">
             <td className="px-3 py-2">Toplam</td>
-            <td className="px-3 py-2 text-right tabular">{formatDuration(sum((r) => r.cur))}</td>
-            <td className="px-3 py-2 text-right tabular">{formatDuration(sum((r) => r.prev))}</td>
+            <td className="px-3 py-2 text-right tabular">{main(sum((r) => r.cur))}</td>
+            <td className="px-3 py-2 text-right tabular">{main(sum((r) => r.prev))}</td>
             <td className="px-3 py-2 text-right">
               <Delta
                 value={change(
@@ -570,9 +587,13 @@ function ClientTable({
               />
             </td>
             <td />
-            <td className="px-3 py-2 text-right tabular">{anyBilled ? formatHours(sum((r) => r.billed ?? 0)) : "—"}</td>
+            {source === "timesheet" && (
+              <td className="px-3 py-2 text-right text-muted-foreground tabular">
+                {formatDuration(sum((r) => r.tracked))}
+              </td>
+            )}
             <td />
-            <td className="px-3 py-2 text-right tabular">{formatDuration(sum(total))}</td>
+            <td className="px-3 py-2 text-right tabular">{main(sum(total))}</td>
           </tr>
         </tfoot>
       </table>

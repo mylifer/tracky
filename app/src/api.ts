@@ -690,6 +690,8 @@ export const api = {
   assignWindow: (from: string, to: string, appId: string, title: string, projectId: string | null) =>
     invoke<Edited>("assign_window", { from, to, appId, title, projectId }),
   /** `month` ayının proje × gün saatleri; `client` `null` ise tüm müşteriler, `source` `null` ise kendisi seçer. */
+  /** `start` gününden `days` (en çok 62) günde bütün zaman çizelgelerinin satırları. */
+  timesheetRows: (start: string, days: number) => invoke<TimesheetEntry[]>("timesheet_rows", { start, days }),
   clientReport: (month: string, client: string | null, source: ReportSource | null) =>
     invoke<ClientReport>("client_report", { month, client, source }),
   /** Raporu seçilen Excel dosyasına yazar; vazgeçilirse `null`. */

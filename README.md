@@ -150,6 +150,9 @@ Rize / Timely benzeri, macOS ve Windows'ta pencerelerde geçirilen süreyi takip
       seçili dönem vurgulanır, bir güne tıklayınca o güne/haftaya/aya gidilir (çizelgede gelecek seçilemez)
 - [x] 63. Projeler ve Müşteriler: "Geçen ay" (önceki ayın tamamıyla kıyaslanır) ve küçük takvimden seçilen özel aralık
       (aynı uzunluktaki önceki aralıkla kıyaslanır)
+- [x] 64. Ana sayı zaman çizelgesine yazılan saat: Projeler, Müşteriler, proje detayı, Gün/Hafta/Ay özeti ve
+      Eğilimler (projeler) çizelge saatini gösterir; takip edilen süre altında küçük yazılır. Çizelge kurulmamışsa
+      takip edilen süre ana sayı kalır
 
 ## Yapı
 
