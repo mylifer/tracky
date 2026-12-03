@@ -424,7 +424,9 @@ function ProjectCard({
       <Sparkline values={weekly.slice(-12)} color={color} height={34} />
       <div className="flex justify-between text-[11px] text-muted-foreground tabular">
         <span title="Son 26 haftanın toplamı">26 hafta {formatDuration(total)}</span>
-        {billed !== undefined && <span title="Bu ay zaman çizelgesine yazılan">Çizelgede {formatHours(billed)}</span>}
+        {billed !== undefined && (
+          <span title="Seçilen dönemde zaman çizelgesine yazılan">Çizelgede {formatHours(billed)}</span>
+        )}
       </div>
       {budget && <BudgetMeter usage={budget} dayHours={data.budgets?.dayHours ?? 8} color={color} />}
     </div>

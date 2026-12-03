@@ -61,7 +61,7 @@ type Row = {
   cur: number;
   prev: number;
   weekly: number[];
-  /** Bu ay zaman çizelgesine yazılan saat; ayda çizelge yoksa `null`. */
+  /** Dönemde zaman çizelgesine yazılan saat; dönemde çizelge kaydı yoksa `null`. */
   billed: number | null;
   budget?: BudgetUsage;
 };
@@ -289,17 +289,17 @@ function Summary({ rows, data, period }: { rows: Row[]; data: Insights; period: 
   return (
     <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
       <Stat
-        label={`Müşteri işleri · ${periodWord(period)}`}
+        label={`Takip edilen · ${periodWord(period)}`}
         value={formatDuration(cur)}
         hint={<Versus cur={cur} prev={prev} text={data.versus} />}
       />
       <Stat
-        label="Bu ay çizelgede"
+        label={`Çizelgede · ${periodWord(period)}`}
         value={billed !== null ? formatHours(billed) : "—"}
         hint={
           billed === null
-            ? "Bu ay çizelge kaydı yok"
-            : period === "month" && cur > 0
+            ? "Bu dönemde çizelge kaydı yok"
+            : cur > 0
               ? `Takip edilene oranı %${Math.round(((billed * 3600) / cur) * 100)}`
               : "Zaman çizelgesine yazılan"
         }
@@ -447,7 +447,7 @@ function ClientCard({
       {(r.budget || !!r.billed) && (
         <div className="mt-auto space-y-1.5">
           {!!r.billed && (
-            <div className="text-[11px] text-muted-foreground tabular">Bu ay çizelgede {formatHours(r.billed)}</div>
+            <div className="text-[11px] text-muted-foreground tabular">Çizelgede {formatHours(r.billed)}</div>
           )}
           {r.budget && <BudgetMeter usage={r.budget} dayHours={dayHours} color={r.color} />}
         </div>
@@ -517,7 +517,7 @@ function ClientTable({
             {head("prev", "Önceki dönem")}
             {head("change", "Değişim")}
             <th className="px-3 py-2 text-left font-medium">Son 26 hafta</th>
-            {head("billed", "Bu ay çizelgede")}
+            {head("billed", "Çizelgede")}
             {head("budget", "Bütçe", false)}
             {head("total", "26 hafta toplam")}
           </tr>

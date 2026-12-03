@@ -157,9 +157,9 @@ function Overview({ project, data, period, color }: { project: Tag; data: Insigh
           hint={<Versus cur={cur} prev={prev} text={data.versus} />}
         />
         <Stat
-          label="Bu ay çizelgede"
+          label="Çizelgede"
           value={billed !== undefined ? formatHours(billed) : "—"}
-          hint={data.billed ? "Zaman çizelgesine yazılan" : "Bu ay çizelge kaydı yok"}
+          hint={data.billed ? "Zaman çizelgesine yazılan" : "Bu dönemde çizelge kaydı yok"}
         />
         <Stat
           label="Ortalama odak bloğu"

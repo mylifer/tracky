@@ -12,6 +12,10 @@ for (const name of ["Projeler", "Müşteriler"]) {
     await expect.poll(reports).toBeGreaterThan(before);
     const calls = await app.calls("get_report");
     expect(calls.slice(-2).map((c) => (c.args as { start: string }).start)).toEqual(["2026-09-01", "2026-08-01"]);
+    // Çizelgedeki saat de seçilen dönemden (bu ay değil).
+    await expect
+      .poll(async () => (await app.calls("timesheet_days")).map((c) => c.args as { start: string; days: number }))
+      .toContainEqual(expect.objectContaining({ start: "2026-09-01", days: 30 }));
 
     before = await reports();
     await page.getByRole("button", { name: "Özel" }).click();
