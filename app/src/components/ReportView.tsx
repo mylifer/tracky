@@ -37,6 +37,7 @@ import { Button } from "./ui/button";
 // Açılışta çoğunlukla ekranda olmayan görünümler (uygulama çizelgesi, ay takvimi, çizelge
 // görünümü) ilk açıldıklarında yüklenir; gün takvimi ve hafta takvimi hemen.
 const AppTimeline = lazy(() => import("./AppTimeline"));
+import MiniCalendar from "./MiniCalendar";
 const MonthCalendar = lazy(() => import("./MonthCalendar"));
 const DaySheet = lazy(() => import("./DaySheet"));
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
@@ -83,6 +84,8 @@ type Props = {
   onNext: () => void;
   onToday: (() => void) | null;
   onSelectDay: (iso: string) => void;
+  /** Yan takvimden seçilen tarih: görünüm değişmeden o güne/haftaya gidilir. */
+  onPickDate: (iso: string) => void;
   /** Projeye atanmamış süreyi gözden geçir. */
   onReview: () => void;
 };
@@ -812,19 +815,25 @@ export default function ReportView(p: Props) {
                 </Card>
               )}
             </div>
-            <Summary
-              report={report}
-              previous={previous}
-              tags={tags}
-              days={days}
-              dailyHours={dailyHours}
-              limits={p.mode === "day" ? limits : []}
-              projectGoals={p.mode === "week" ? projectGoals : []}
-              unassigned={review}
-              mode={p.mode}
-              title={isLive ? mode.current : mode.summary}
-              onReview={p.onReview}
-            />
+            <div className="min-w-0 space-y-4">
+              {p.mode !== "month" && (
+                // Outlook'taki gibi: tarihler arasında hızlı gezinti.
+                <MiniCalendar className="hidden @[880px]:block" start={p.start} days={days} onSelect={p.onPickDate} />
+              )}
+              <Summary
+                report={report}
+                previous={previous}
+                tags={tags}
+                days={days}
+                dailyHours={dailyHours}
+                limits={p.mode === "day" ? limits : []}
+                projectGoals={p.mode === "week" ? projectGoals : []}
+                unassigned={review}
+                mode={p.mode}
+                title={isLive ? mode.current : mode.summary}
+                onReview={p.onReview}
+              />
+            </div>
           </div>
         )}
       </div>
