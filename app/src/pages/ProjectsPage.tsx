@@ -4,6 +4,7 @@ import { api, formatDuration, type Suggestions, type Tag, type UsageTotal } from
 import { SuggestionsCard } from "../components/SuggestionsCard";
 import { BudgetMeter } from "../components/Budget";
 import { Delta, PeriodTabs, Sparkline } from "../components/charts";
+import TrendCard from "../components/TrendCard";
 import { AddTag, ruleSummary } from "../components/TagEditor";
 import { ErrorText } from "../components/settings";
 import { Button } from "../components/ui/button";
@@ -273,11 +274,29 @@ function ProjectList({
       ) : shown.length === 0 ? (
         <p className="px-1 text-xs text-muted-foreground">Bu süzgece uyan proje yok.</p>
       ) : (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(250px,1fr))] gap-3">
-          {shown.map((p) => (
-            <ProjectCard key={p.id} project={p} data={data} period={period} onOpen={(t) => onOpen(p.id, t)} />
-          ))}
-        </div>
+        <>
+          <TrendCard
+            data={data}
+            title={
+              client === ALL
+                ? "Değişim · tüm projeler"
+                : `Değişim · ${client === NONE ? NO_CLIENT : (data.clients.find((c) => c.id === client)?.name ?? "")}`
+            }
+            series={[
+              {
+                key: "total",
+                name: shown.length === 1 ? shown[0].name : "Toplam",
+                color: shown.length === 1 ? tagColor(shown[0]) : "var(--primary)",
+                ids: shown.map((p) => p.id),
+              },
+            ]}
+          />
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(250px,1fr))] gap-3">
+            {shown.map((p) => (
+              <ProjectCard key={p.id} project={p} data={data} period={period} onOpen={(t) => onOpen(p.id, t)} />
+            ))}
+          </div>
+        </>
       )}
 
       {archived.length > 0 && data && (

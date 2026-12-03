@@ -2,19 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Building2, CalendarClock, ChevronDown, LayoutGrid, Plus, Settings2, Table2, Trash2, X } from "lucide-react";
 import { api, formatDuration, type Budgets, type BudgetUsage, type Client, type Tag } from "../api";
 import { BudgetField, BudgetMeter } from "../components/Budget";
-import {
-  ChartCard,
-  Delta,
-  Legend,
-  PeriodTabs,
-  RankList,
-  ShareBar,
-  Sparkline,
-  StackedBars,
-  Stat,
-  Versus,
-  weekLabels,
-} from "../components/charts";
+import { ChartCard, Delta, PeriodTabs, RankList, ShareBar, Sparkline, Stat, Versus } from "../components/charts";
 import { ProjectBlocks } from "../components/ProjectBlocks";
 import { ErrorText } from "../components/settings";
 import {
@@ -34,6 +22,7 @@ import { Input } from "../components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { budgetRatio, budgetState } from "../lib/budget";
 import { friendlyError } from "../lib/feedback";
+import TrendCard from "../components/TrendCard";
 import {
   change,
   formatMain,
@@ -321,30 +310,17 @@ function Summary({ rows, data, period }: { rows: Row[]; data: Insights; period: 
 }
 
 function Charts({ rows, none, data, period }: { rows: Row[]; none: Row; data: Insights; period: Period }) {
-  const { labels, tipLabels } = weekLabels(data.periods);
   // Müşterisiz projelerin süresi de görünsün (gri), ama yalnızca varsa.
   const all = none.weekly.some((v) => v > 0) || none.cur > 0 ? [...rows, none] : rows;
-  const series = all.filter((r) => r.weekly.some((v) => v > 0));
   const share = all.filter((r) => r.cur > 0).sort((a, b) => b.cur - a.cur);
   const total = share.reduce((s, r) => s + r.cur, 0);
   return (
     <div className="grid gap-3 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-      <ChartCard title="Haftalık dağılım" note="Son 26 hafta · saat">
-        {series.length ? (
-          <>
-            <StackedBars
-              format={(v) => formatMain(data, v)}
-              labels={labels}
-              tipLabels={tipLabels}
-              series={series.map((r) => ({ key: r.key, name: r.name, color: r.color, values: r.weekly }))}
-              partial
-            />
-            {series.length > 1 && <Legend items={series.map((r) => ({ key: r.key, name: r.name, color: r.color }))} />}
-          </>
-        ) : (
-          <p className="text-xs text-muted-foreground">Son 26 haftada müşteri projelerine düşen süre yok.</p>
-        )}
-      </ChartCard>
+      <TrendCard
+        data={data}
+        title="Değişim · müşteriler"
+        series={all.map((r) => ({ key: r.key, name: r.name, color: r.color, ids: r.projects.map((p) => p.id) }))}
+      />
       <ChartCard title={`Pay · ${periodWord(period)}`} note={formatMain(data, total)}>
         {share.length ? (
           <div className="space-y-4">
