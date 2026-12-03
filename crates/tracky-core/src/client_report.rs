@@ -553,4 +553,68 @@ mod tests {
                 .is_err()
         );
     }
+
+    /// Çizelgeye gönderilmiş günün saati, sonradan takipte beliren işle ve projenin ikinci bir
+    /// çizelgede de olmasıyla değişmez.
+    #[cfg(feature = "store")]
+    #[test]
+    fn sent_days_keep_their_hours() {
+        use crate::store::Store;
+        let store = Store::open_in_memory().unwrap();
+        let (tags, _) = fixture();
+        for (i, t) in tags.iter().enumerate() {
+            store.upsert_tag(t, i as i64).unwrap();
+        }
+        let mapping = crate::timesheet::ProjectMapping {
+            project_id: "kum".into(),
+            division: String::new(),
+            party: None,
+            default_details: None,
+        };
+        let sheet = |id: &str| crate::timesheet::Timesheet {
+            id: id.into(),
+            projects: vec![mapping.clone()],
+            ..Default::default()
+        };
+        store
+            .save_timesheet_config(&crate::timesheet::TimesheetConfig {
+                timesheets: vec![sheet("a"), sheet("b")],
+                ..Default::default()
+            })
+            .unwrap();
+        let at = |h: u32, m: u32| d(2).and_hms_opt(h, m, 0).unwrap().and_utc();
+        let track = |from, minutes| {
+            let s = session(None, from, minutes);
+            store.upsert_session(&s).unwrap();
+            store.set_project_for(&[s.id], Some("kum")).unwrap();
+        };
+        let total = || -> f64 {
+            store
+                .timesheet_rows(&days(), &starts(), &[])
+                .unwrap()
+                .iter()
+                .map(|e| e.hours)
+                .sum()
+        };
+        track(at(9, 0), 60);
+        // İki çizelgede de olan proje bir kez sayılır.
+        assert_eq!(total(), 1.0);
+
+        let row = store
+            .timesheet_rows(&days(), &starts(), &[])
+            .unwrap()
+            .remove(0);
+        let id = store
+            .save_timesheet_entry(None, &TimesheetEntry { hours: 0.75, ..row })
+            .unwrap();
+        store
+            .mark_timesheet_exported(&[id], Utc::now(), "a", "")
+            .unwrap();
+        assert_eq!(total(), 0.75);
+
+        // Gönderdikten sonra o güne iş eklendi (ör. başka bilgisayardan eşitlendi): gönderilen
+        // saat değişmez; yeni iş çizelgede bekler.
+        track(at(14, 0), 30);
+        assert_eq!(total(), 0.75);
+    }
 }
