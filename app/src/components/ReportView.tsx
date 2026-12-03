@@ -38,6 +38,7 @@ import { Button } from "./ui/button";
 // görünümü) ilk açıldıklarında yüklenir; gün takvimi ve hafta takvimi hemen.
 const AppTimeline = lazy(() => import("./AppTimeline"));
 import MiniCalendar from "./MiniCalendar";
+import { timesheetTotal } from "../lib/insights";
 const MonthCalendar = lazy(() => import("./MonthCalendar"));
 const DaySheet = lazy(() => import("./DaySheet"));
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
@@ -120,6 +121,9 @@ export default function ReportView(p: Props) {
 
   // Gün ve hafta takviminde zaman çizelgesi satırları (gün sütunu ve çizelge merceği); `null`:
   // çizelge yok (sütun gizlenir). Hangi dönemin satırları olduğu da tutulur (toplantılardaki gibi).
+  // Dönemde ve önceki dönemin aynı noktasına kadar zaman çizelgesine yazılan saat (saniye);
+  // `null`: çizelge kurulmamış (özette takip edilen süre ana sayı kalır).
+  const [sheetOf, setSheetOf] = useState<{ key: string; cur: number; prev: number | null } | null>(null);
   const [entriesOf, setEntriesOf] = useState<{ start: string; days: number; list: EntryView[] | null } | null>(null);
 
   // Her yükleme bir sıra numarası alır; geç gelen eski yanıt (başka dönem) ekranı ezmez.
@@ -151,6 +155,14 @@ export default function ReportView(p: Props) {
     api.report(isoDate(prevStart), fullPrev, false, until, device).then(
       (r) => current() && setPrevious(r),
       () => current() && setPrevious(null),
+    );
+    const key = `${p.start}/${days}`;
+    Promise.all([
+      timesheetTotal(start, days),
+      timesheetTotal(prevStart, fullPrev, until ? new Date(until) : undefined).catch(() => null),
+    ]).then(
+      ([cur, prev]) => current() && setSheetOf(cur === null ? null : { key, cur, prev }),
+      () => current() && setSheetOf(null),
     );
     api.unassigned(p.start, days).then(
       (u) => current() && setReview({ seconds: u.totalSeconds, idle: u.idleSeconds }),
@@ -823,6 +835,7 @@ export default function ReportView(p: Props) {
               <Summary
                 report={report}
                 previous={previous}
+                sheet={sheetOf?.key === `${p.start}/${days}` ? sheetOf : null}
                 tags={tags}
                 days={days}
                 dailyHours={dailyHours}
