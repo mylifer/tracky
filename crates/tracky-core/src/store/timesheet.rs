@@ -163,6 +163,15 @@ fn parse_kind(s: &str) -> Option<EntryKind> {
 
 /// Satırın sayfadaki anahtarı: takipten gelen satırda proje ve ilk aralığın başı (kaydedilince
 /// değişmez), diğerlerinde kimliği.
+/// Çizelgenin bir günü raporlarda: gün çizelgeye gönderildiyse (aktarılmış satırı varsa)
+/// yalnızca gönderilen satırlar, gönderilmediyse hepsi. Gönderilmiş geçmiş günün saati sonradan
+/// takipte beliren artıklarla (ör. eşitlenen oturum, yeni kural) değişmez; artık satırlar
+/// çizelgede bekler, gönderilince sayılır.
+fn sent_day(rows: Vec<DayRow>) -> impl Iterator<Item = DayRow> {
+    let sent = rows.iter().any(|r| r.exported);
+    rows.into_iter().filter(move |r| !sent || r.exported)
+}
+
 fn row_key(id: Option<&str>, e: &TimesheetEntry) -> String {
     match e.coverage.as_deref().and_then(<[_]>::first) {
         Some([start, _]) => format!("{}@{start}", e.project_id),
@@ -692,7 +701,8 @@ impl Store {
     }
 
     /// `days` günlerinde (`day_starts`: yerel gün sınırları, `days.len() + 1` öğe) bütün zaman
-    /// çizelgelerinin satırları: kaydedilmiş ve canlı, gizlenenler hariç. Artık olmayan bir
+    /// çizelgelerinin satırları: kaydedilmiş ve canlı, gizlenenler hariç. Bir çizelgeye
+    /// gönderilmiş günde yalnızca gönderilen satırlar sayılır ([`sent_day`]). Artık olmayan bir
     /// çizelgeye aktarılmış satırlar da girer (gönderilmiş iş).
     pub fn timesheet_rows(
         &self,
@@ -711,9 +721,14 @@ impl Store {
                     .cloned()
                     .collect();
                 let pieces = self.timesheet_pieces(&ctx, from, to, &todays)?;
+                // Bir proje iki çizelgede olabilir: aynı satır iki kez sayılmasın.
+                let mut seen = HashSet::new();
                 for sheet in &ctx.config.timesheets {
                     let day = self.timesheet_day(&ctx, sheet, *date, &pieces)?;
-                    out.extend(day.rows.into_iter().map(|r| r.entry));
+                    out.extend(sent_day(day.rows).filter_map(|r| {
+                        let key = r.id.clone().unwrap_or_else(|| r.key.clone());
+                        seen.insert(key).then_some(r.entry)
+                    }));
                 }
             }
             out.extend(
