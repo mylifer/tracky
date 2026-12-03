@@ -10,6 +10,9 @@ test("Gün: yan takvimden bir güne tıklayınca o gün açılır", async ({ app
 });
 
 test("Zaman çizelgesi: yan takvimden hafta seçilir, gelecek seçilemez", async ({ app, page }) => {
+  // Yan panel (ve takvim) iki sütunlu düzende görünür; WebKit'in kaydırma çubuğu 1280 pikselde
+  // sayfayı bu eşiğin altına düşürür.
+  await page.setViewportSize({ width: 1440, height: 900 });
   await app.open("Zaman çizelgesi");
   const cal = page.getByRole("grid", { name: /2026/ });
   await expect(cal).toBeVisible();
