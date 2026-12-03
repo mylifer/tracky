@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, type Budgets, type Client, type Rule, type Tag } from "../api";
 import { addDays, daysInMonth, formatDate, isoDate, parseIsoDate, startOfMonth, startOfWeek, today } from "./dates";
 import { friendlyError, useChanged } from "./feedback";
+import { started } from "./timesheet";
 
 /** Özel aralık: iki uç da dahil (YYYY-MM-DD). */
 export type CustomRange = { start: string; end: string };
@@ -156,10 +157,29 @@ export type Insights = {
   cur: Map<string, number>;
   /** Proje → önceki dönemin aynı noktasına kadarki süre. */
   prev: Map<string, number>;
-  /** Proje → bu ay zaman çizelgesine yazılan saat; ayda çizelge kaydı yoksa `null`. */
+  /** Proje → dönemde zaman çizelgesine yazılan saat; dönemde çizelge kaydı yoksa `null`. */
   billed: Map<string, number> | null;
   versus: string;
 };
+
+/**
+ * Dönemde zaman çizelgelerine yazılan saat, projeye göre (Zaman çizelgesi sayfasındaki satırlar:
+ * takipten gelenler, toplantılar ve elle eklenenler). Başlamamış satırlar sayılmaz. Dönemde hiç
+ * satır yoksa `null`.
+ */
+async function timesheetHours(r: Range): Promise<Map<string, number> | null> {
+  const sheets = (await api.timesheetConfig()).timesheets.filter((t) => t.projects.length > 0);
+  const days = (await Promise.all(sheets.map((t) => api.timesheetDays(t.id, isoDate(r.start), r.days)))).flat();
+  const now = new Date();
+  const out = new Map<string, number>();
+  let any = false;
+  for (const e of days.flatMap((d) => d?.entries ?? [])) {
+    if (!started(e, now)) continue;
+    any = true;
+    if (e.projectId) out.set(e.projectId, (out.get(e.projectId) ?? 0) + e.hours);
+  }
+  return any ? out : null;
+}
 
 /** Müşteriler ve Projeler sayfalarının verisi; veri değişince yeniden yüklenir. */
 export function useInsights(period: Period) {
@@ -181,18 +201,12 @@ export function useInsights(period: Period) {
       api.budgets().catch(() => null),
       report(cur),
       report(prev),
-      api.clientReport(isoDate(startOfMonth(today())), null, "timesheet").catch(() => null),
+      timesheetHours(cur).catch(() => null),
     ]).then(
-      ([t, trends, budgets, c, p, sheet]) => {
+      ([t, trends, budgets, c, p, billed]) => {
         if (!live) return;
         const weekly = new Map<string, number[]>();
         for (const s of trends.projects) if (s.id) weekly.set(s.id, s.seconds);
-        let billed: Map<string, number> | null = null;
-        if (sheet && sheet.source === "timesheet" && sheet.timesheetAvailable) {
-          billed = new Map();
-          for (const r of sheet.rows)
-            if (r.projectId) billed.set(r.projectId, (billed.get(r.projectId) ?? 0) + r.total);
-        }
         setData({
           tags: t.tags,
           projects: t.tags.filter((x) => x.kind === "project"),
