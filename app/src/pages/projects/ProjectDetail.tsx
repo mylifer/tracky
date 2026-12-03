@@ -21,7 +21,7 @@ import { Tabs, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import { budgetRatio, formatDays, weeksLeft } from "../../lib/budget";
 import { addDays, formatDate, isoDate, parseIsoDate, startOfWeek, today } from "../../lib/dates";
 import { friendlyError, useChanged } from "../../lib/feedback";
-import { formatHours, PERIOD_WORD, WEEKS, type Insights, type Period } from "../../lib/insights";
+import { formatHours, periodWord, WEEKS, type Insights, type Period } from "../../lib/insights";
 import { NO_CLIENT, tagColor, UNCATEGORIZED } from "../../lib/tags";
 
 export type DetailTab = "overview" | "blocks" | "settings";
@@ -152,7 +152,7 @@ function Overview({ project, data, period, color }: { project: Tag; data: Insigh
       <ErrorText>{error}</ErrorText>
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat
-          label={capitalize(PERIOD_WORD[period])}
+          label={capitalize(periodWord(period))}
           value={formatDuration(cur)}
           hint={<Versus cur={cur} prev={prev} text={data.versus} />}
         />

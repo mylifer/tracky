@@ -11,7 +11,7 @@ import { Input } from "../components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { budgetRatio } from "../lib/budget";
 import { friendlyError, undoable } from "../lib/feedback";
-import { change, formatHours, PERIOD_WORD, useInsights, type Insights, type Period } from "../lib/insights";
+import { change, formatHours, periodWord, useInsights, type Insights, type Period } from "../lib/insights";
 import { clientColor, NO_CLIENT, tagColor } from "../lib/tags";
 import { cn } from "../lib/utils";
 import ProjectDetail, { type DetailTab } from "./projects/ProjectDetail";
@@ -415,7 +415,7 @@ function ProjectCard({
           noRules ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground",
         )}
       >
-        {client?.name ?? NO_CLIENT} · {noRules ? ruleSummary(rules) : `${PERIOD_WORD[period]}`}
+        {client?.name ?? NO_CLIENT} · {noRules ? ruleSummary(rules) : `${periodWord(period)}`}
       </div>
       <div className="flex items-baseline gap-2">
         <span className="text-xl leading-none font-semibold tracking-tight tabular">{formatDuration(cur)}</span>

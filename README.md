@@ -148,6 +148,8 @@ Rize / Timely benzeri, macOS ve Windows'ta pencerelerde geçirilen süreyi takip
 - [x] 61. Açılış: uygulama çizelgesi, ay takvimi, çizelge görünümü ve karşılama ihtiyaç anında yüklenir
 - [x] 62. Yan takvim: Gün/Hafta raporlarında ve zaman çizelgesinde sağ panelde Outlook benzeri küçük ay takvimi;
       seçili dönem vurgulanır, bir güne tıklayınca o güne/haftaya/aya gidilir (çizelgede gelecek seçilemez)
+- [x] 63. Projeler ve Müşteriler: "Geçen ay" (önceki ayın tamamıyla kıyaslanır) ve küçük takvimden seçilen özel aralık
+      (aynı uzunluktaki önceki aralıkla kıyaslanır)
 
 ## Yapı
 
