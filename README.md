@@ -153,6 +153,8 @@ Rize / Timely benzeri, macOS ve Windows'ta pencerelerde geçirilen süreyi takip
 - [x] 64. Ana sayı zaman çizelgesine yazılan saat: Projeler, Müşteriler, proje detayı, Gün/Hafta/Ay özeti ve
       Eğilimler (projeler) çizelge saatini gösterir; takip edilen süre altında küçük yazılır. Çizelge kurulmamışsa
       takip edilen süre ana sayı kalır
+- [x] 65. Değişim grafiği: Projeler, Müşteriler ve proje sayfasında haftalık (26 hafta), aylık (12 ay) ve yıllık
+      (3 yıl) seçilebilen büyük grafik; ana sayının kaynağıyla (çizelge saati ya da takip edilen süre)
 
 ## Yapı
 
