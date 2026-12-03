@@ -383,6 +383,10 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
                   setDay(iso);
                   setView("day");
                 }}
+                onPickDate={(iso) => {
+                  if (view === "week") setWeek(isoDate(startOfWeek(parseIsoDate(iso))));
+                  else setDay(iso);
+                }}
                 onReview={() =>
                   openReview(
                     view === "day"

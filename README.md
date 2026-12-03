@@ -146,6 +146,8 @@ Rize / Timely benzeri, macOS ve Windows'ta pencerelerde geçirilen süreyi takip
       Kuralla projeye düşen süre önce oturuma yazılır, rapor toplamları değişmez. Açılınca önce yedek alınır,
       sonra günde bir kez çalışır
 - [x] 61. Açılış: uygulama çizelgesi, ay takvimi, çizelge görünümü ve karşılama ihtiyaç anında yüklenir
+- [x] 62. Yan takvim: Gün/Hafta raporlarında ve zaman çizelgesinde sağ panelde Outlook benzeri küçük ay takvimi;
+      seçili dönem vurgulanır, bir güne tıklayınca o güne/haftaya/aya gidilir (çizelgede gelecek seçilemez)
 
 ## Yapı
 

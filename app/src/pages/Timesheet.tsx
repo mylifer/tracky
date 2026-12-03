@@ -34,6 +34,7 @@ import { Button } from "../components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { addDays, addMonths, daysInMonth, isoDate, parseIsoDate, today } from "../lib/dates";
 import { MonthBoard, WeekBoard } from "../components/TimesheetBoard";
+import MiniCalendar from "../components/MiniCalendar";
 import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { tagColor } from "../lib/tags";
 import { cn } from "../lib/utils";
@@ -611,284 +612,296 @@ export default function Timesheet({
       <div className="mx-auto grid w-full max-w-[1400px] items-start gap-4 px-5 pt-1 pb-10 @[1060px]:grid-cols-[minmax(0,1fr)_256px]">
         {/* Dönemin özeti, durumu ve kaynakları. Dar pencerede satırlar ezilmesin diye panel üstte
             yan yana üç bölüm olur. */}
-        <aside
-          aria-label="Dönem özeti"
-          className="grid gap-px overflow-hidden rounded-xl border bg-border shadow-xs @[640px]:grid-cols-3 @[1060px]:sticky @[1060px]:top-1 @[1060px]:order-last @[1060px]:grid-cols-1"
-        >
-          <section className={RAIL}>
-            <div className="-mr-1.5 flex items-center gap-1.5">
-              {config.timesheets.length > 1 ? (
-                <Select value={sheet.id} onValueChange={setSheetId}>
-                  <SelectTrigger size="sm" className="min-w-0 flex-1 font-semibold" aria-label="Zaman çizelgesi">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {config.timesheets.map((t) => (
-                      <SelectItem key={t.id} value={t.id}>
-                        {t.company || "Adsız çizelge"}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              ) : (
-                <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">
-                  {sheet.company || "Zaman çizelgesi"}
-                </span>
-              )}
-              {(sheet.sheetUrl ? sheet.sheetLink : sheet.filePath) && (
+        <div className="min-w-0 space-y-4 @[1060px]:sticky @[1060px]:top-1 @[1060px]:order-last">
+          {/* Tarihler arasında hızlı gezinti; dar pencerede yer kaplamasın diye gizli. */}
+          <MiniCalendar
+            className="hidden @[1060px]:block"
+            start={isoDate(rangeStart)}
+            days={rangeDays}
+            max={isoDate(today())}
+            onSelect={setAnchor}
+          />
+          <aside
+            aria-label="Dönem özeti"
+            className="grid gap-px overflow-hidden rounded-xl border bg-border shadow-xs @[640px]:grid-cols-3 @[1060px]:grid-cols-1"
+          >
+            <section className={RAIL}>
+              <div className="-mr-1.5 flex items-center gap-1.5">
+                {config.timesheets.length > 1 ? (
+                  <Select value={sheet.id} onValueChange={setSheetId}>
+                    <SelectTrigger size="sm" className="min-w-0 flex-1 font-semibold" aria-label="Zaman çizelgesi">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {config.timesheets.map((t) => (
+                        <SelectItem key={t.id} value={t.id}>
+                          {t.company || "Adsız çizelge"}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                ) : (
+                  <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">
+                    {sheet.company || "Zaman çizelgesi"}
+                  </span>
+                )}
+                {(sheet.sheetUrl ? sheet.sheetLink : sheet.filePath) && (
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={sheet.sheetUrl ? "Tabloyu aç" : "Excel dosyasını aç"}
+                    title={
+                      sheet.sheetUrl ? "Tabloyu Google Sheets'te aç" : `${fileName(sheet.filePath ?? "")} dosyasını aç`
+                    }
+                    onClick={() => api.openTimesheet(sheet.id).catch((e) => setError(friendlyError(e)))}
+                  >
+                    <ExternalLink />
+                  </Button>
+                )}
                 <Button
                   variant="ghost"
                   size="icon-sm"
-                  aria-label={sheet.sheetUrl ? "Tabloyu aç" : "Excel dosyasını aç"}
-                  title={
-                    sheet.sheetUrl ? "Tabloyu Google Sheets'te aç" : `${fileName(sheet.filePath ?? "")} dosyasını aç`
-                  }
-                  onClick={() => api.openTimesheet(sheet.id).catch((e) => setError(friendlyError(e)))}
+                  aria-label="Çizelge ayarları"
+                  title="Ayarlar → Zaman çizelgeleri"
+                  onClick={() => onOpenSettings(TIMESHEET_SECTION)}
                 >
-                  <ExternalLink />
+                  <Settings2 />
+                </Button>
+              </div>
+              <div>
+                <div className="text-2xl leading-tight font-semibold tracking-tight tabular">
+                  {num.format(total)}{" "}
+                  <span className="text-[13px] font-medium tracking-normal text-muted-foreground">
+                    sa · {num.format(total / (config.dayHours || 8))} ag
+                  </span>
+                </div>
+                {all.length > 0 && (
+                  <p className="text-xs text-muted-foreground tabular" title="Takip edilen gerçek süre">
+                    gerçek {actual(totalActual)}
+                  </p>
+                )}
+              </div>
+              {divisionTotals.length > 0 && (
+                <ul className="space-y-1.5" aria-label="Birimlere dağılım">
+                  {divisionTotals.map(([d, h]) => (
+                    <li key={d} className="space-y-1 text-xs">
+                      <div className="flex items-center gap-2">
+                        <i
+                          className="size-2 shrink-0 rounded-full"
+                          style={{ background: divisionColor(divisionList, d) }}
+                        />
+                        <span className="min-w-0 flex-1 truncate" title={d}>
+                          {d || "(birimsiz)"}
+                        </span>
+                        <span className="font-medium tabular">{num.format(h)} sa</span>
+                      </div>
+                      <div className="h-1 overflow-hidden rounded-full bg-muted">
+                        <div
+                          className="h-full rounded-full"
+                          style={{
+                            width: `${divisionMax ? (h / divisionMax) * 100 : 0}%`,
+                            background: divisionColor(divisionList, d),
+                          }}
+                        />
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            <section className={RAIL}>
+              <h2 className={RAIL_TITLE}>Durum</h2>
+              <div className="grid grid-cols-3 gap-1.5">
+                <Stat
+                  value={fresh ? report.issues : null}
+                  label="sorun"
+                  tone="bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                  title="Göndermeden önce bakılacaklar (dönemi denetle)"
+                />
+                <Stat
+                  value={pending.length}
+                  label="bekliyor"
+                  tone="bg-primary/10 text-primary"
+                  title={later ? `Başlamamış ya da süren ${later} satır hariç` : "Gönderilmemiş satırlar"}
+                />
+                <Stat value={exportedRows} label="gönderildi" tone="bg-success/10 text-success" />
+              </div>
+              <Button
+                className="w-full"
+                disabled={!fresh || pending.length === 0 || exporting || sendBlocked}
+                title={
+                  pending.length === 0
+                    ? "Gönderilecek satır yok"
+                    : sendBlocked
+                      ? "Açıklaması boş ya da takipte değişen satırlar var: düzelt ya da gönderilecekleri seç"
+                      : `Bu dönemin gönderilmemiş ${pending.length} satırı${later ? ` (başlamamış ya da süren ${later} satır hariç)` : ""}: ${sheet.sheetUrl ? (sheet.sheetLink ?? "Google Sheets") : (sheet.filePath ?? "")}`
+                }
+                onClick={() => send(pending)}
+              >
+                {exporting ? <Loader2 className="animate-spin" /> : sheet.sheetUrl ? <Sheet /> : <FileSpreadsheet />}
+                {sendLabel}
+                {pending.length ? ` (${pending.length})` : ""}
+              </Button>
+              {mode === "day" ? (
+                <Button
+                  variant={dayClosed ? "secondary" : "outline"}
+                  className="w-full"
+                  onClick={() => setDayClosed(!dayClosed)}
+                  title={
+                    dayClosed
+                      ? "Günü yeniden aç: kapatıldı işaretini kaldır"
+                      : "Günü gözden geçirdim: kapatıldı olarak işaretle"
+                  }
+                >
+                  {dayClosed ? <RotateCcw /> : <ClipboardCheck />} {dayClosed ? "Günü yeniden aç" : modeInfo.close}
+                </Button>
+              ) : (
+                <Button
+                  variant={closing ? "secondary" : "outline"}
+                  className="w-full"
+                  aria-expanded={closing}
+                  onClick={() => setClosing((v) => !v)}
+                  title="Göndermeden önce dönemi denetle: atanmamış süre, toplantılar, saatler, açıklamalar"
+                >
+                  <ClipboardCheck /> {modeInfo.close}
                 </Button>
               )}
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Çizelge ayarları"
-                title="Ayarlar → Zaman çizelgeleri"
-                onClick={() => onOpenSettings(TIMESHEET_SECTION)}
-              >
-                <Settings2 />
-              </Button>
-            </div>
-            <div>
-              <div className="text-2xl leading-tight font-semibold tracking-tight tabular">
-                {num.format(total)}{" "}
-                <span className="text-[13px] font-medium tracking-normal text-muted-foreground">
-                  sa · {num.format(total / (config.dayHours || 8))} ag
-                </span>
-              </div>
-              {all.length > 0 && (
-                <p className="text-xs text-muted-foreground tabular" title="Takip edilen gerçek süre">
-                  gerçek {actual(totalActual)}
-                </p>
-              )}
-            </div>
-            {divisionTotals.length > 0 && (
-              <ul className="space-y-1.5" aria-label="Birimlere dağılım">
-                {divisionTotals.map(([d, h]) => (
-                  <li key={d} className="space-y-1 text-xs">
-                    <div className="flex items-center gap-2">
-                      <i
-                        className="size-2 shrink-0 rounded-full"
-                        style={{ background: divisionColor(divisionList, d) }}
-                      />
-                      <span className="min-w-0 flex-1 truncate" title={d}>
-                        {d || "(birimsiz)"}
-                      </span>
-                      <span className="font-medium tabular">{num.format(h)} sa</span>
-                    </div>
-                    <div className="h-1 overflow-hidden rounded-full bg-muted">
-                      <div
-                        className="h-full rounded-full"
-                        style={{
-                          width: `${divisionMax ? (h / divisionMax) * 100 : 0}%`,
-                          background: divisionColor(divisionList, d),
-                        }}
-                      />
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-
-          <section className={RAIL}>
-            <h2 className={RAIL_TITLE}>Durum</h2>
-            <div className="grid grid-cols-3 gap-1.5">
-              <Stat
-                value={fresh ? report.issues : null}
-                label="sorun"
-                tone="bg-amber-500/10 text-amber-700 dark:text-amber-400"
-                title="Göndermeden önce bakılacaklar (dönemi denetle)"
-              />
-              <Stat
-                value={pending.length}
-                label="bekliyor"
-                tone="bg-primary/10 text-primary"
-                title={later ? `Başlamamış ya da süren ${later} satır hariç` : "Gönderilmemiş satırlar"}
-              />
-              <Stat value={exportedRows} label="gönderildi" tone="bg-success/10 text-success" />
-            </div>
-            <Button
-              className="w-full"
-              disabled={!fresh || pending.length === 0 || exporting || sendBlocked}
-              title={
-                pending.length === 0
-                  ? "Gönderilecek satır yok"
-                  : sendBlocked
-                    ? "Açıklaması boş ya da takipte değişen satırlar var: düzelt ya da gönderilecekleri seç"
-                    : `Bu dönemin gönderilmemiş ${pending.length} satırı${later ? ` (başlamamış ya da süren ${later} satır hariç)` : ""}: ${sheet.sheetUrl ? (sheet.sheetLink ?? "Google Sheets") : (sheet.filePath ?? "")}`
-              }
-              onClick={() => send(pending)}
-            >
-              {exporting ? <Loader2 className="animate-spin" /> : sheet.sheetUrl ? <Sheet /> : <FileSpreadsheet />}
-              {sendLabel}
-              {pending.length ? ` (${pending.length})` : ""}
-            </Button>
-            {mode === "day" ? (
-              <Button
-                variant={dayClosed ? "secondary" : "outline"}
-                className="w-full"
-                onClick={() => setDayClosed(!dayClosed)}
-                title={
-                  dayClosed
-                    ? "Günü yeniden aç: kapatıldı işaretini kaldır"
-                    : "Günü gözden geçirdim: kapatıldı olarak işaretle"
-                }
-              >
-                {dayClosed ? <RotateCcw /> : <ClipboardCheck />} {dayClosed ? "Günü yeniden aç" : modeInfo.close}
-              </Button>
-            ) : (
-              <Button
-                variant={closing ? "secondary" : "outline"}
-                className="w-full"
-                aria-expanded={closing}
-                onClick={() => setClosing((v) => !v)}
-                title="Göndermeden önce dönemi denetle: atanmamış süre, toplantılar, saatler, açıklamalar"
-              >
-                <ClipboardCheck /> {modeInfo.close}
-              </Button>
-            )}
-            {notice && (
-              <div className="space-y-1 rounded-lg border border-success/30 bg-success/10 px-2.5 py-2 text-xs">
-                <div className="flex items-start gap-1.5">
-                  <Check className="mt-0.5 size-3.5 shrink-0 text-success" />
-                  <span className="min-w-0 flex-1 break-words selectable">{notice}</span>
-                  <button
-                    aria-label="Kapat"
-                    className="-m-1 rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
-                    onClick={() => setNotice(null)}
-                  >
-                    <X className="size-3.5" />
-                  </button>
+              {notice && (
+                <div className="space-y-1 rounded-lg border border-success/30 bg-success/10 px-2.5 py-2 text-xs">
+                  <div className="flex items-start gap-1.5">
+                    <Check className="mt-0.5 size-3.5 shrink-0 text-success" />
+                    <span className="min-w-0 flex-1 break-words selectable">{notice}</span>
+                    <button
+                      aria-label="Kapat"
+                      className="-m-1 rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                      onClick={() => setNotice(null)}
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  </div>
+                  {undoable && (
+                    <button
+                      disabled={undoing}
+                      className="ml-5 font-medium underline-offset-2 hover:underline disabled:opacity-50"
+                      onClick={async () => {
+                        setUndoing(true);
+                        setError(null);
+                        try {
+                          setNotice(await api.undoLastExport());
+                          setUndoable(false);
+                        } catch (e) {
+                          setError(friendlyError(e));
+                        } finally {
+                          setUndoing(false);
+                          await load();
+                          void loadFile(true);
+                        }
+                      }}
+                    >
+                      {undoing ? "Geri alınıyor…" : "Aktarımı geri al"}
+                    </button>
+                  )}
                 </div>
-                {undoable && (
-                  <button
-                    disabled={undoing}
-                    className="ml-5 font-medium underline-offset-2 hover:underline disabled:opacity-50"
-                    onClick={async () => {
-                      setUndoing(true);
-                      setError(null);
-                      try {
-                        setNotice(await api.undoLastExport());
-                        setUndoable(false);
-                      } catch (e) {
-                        setError(friendlyError(e));
-                      } finally {
-                        setUndoing(false);
-                        await load();
-                        void loadFile(true);
-                      }
-                    }}
-                  >
-                    {undoing ? "Geri alınıyor…" : "Aktarımı geri al"}
-                  </button>
-                )}
-              </div>
-            )}
-          </section>
+              )}
+            </section>
 
-          {/* Kayıtların nereden gelip nereye gittiği; tıklayınca Ayarlar. */}
-          <section className={RAIL}>
-            <h2 className={RAIL_TITLE}>Kaynaklar</h2>
-            <ul className="space-y-2.5 text-xs">
-              <li>
-                <button
-                  className={SOURCE}
-                  onClick={() => onOpenSettings(TIMESHEET_SECTION)}
-                  title="Bu çizelgeye yalnızca bu projelerin işi gider (Ayarlar → Zaman çizelgeleri)"
-                >
-                  <FolderKanban className="mt-px size-3.5 shrink-0" />
-                  {sheetProjects.length ? (
-                    <span className="flex min-w-0 flex-wrap gap-x-2 gap-y-0.5">
-                      {sheetProjects.map((p) => (
-                        <span key={p.id} className="flex min-w-0 items-center gap-1">
-                          <i className="size-1.5 shrink-0 rounded-full" style={{ background: tagColor(p) }} />
-                          <span className="truncate">{p.name}</span>
-                        </span>
-                      ))}
-                    </span>
-                  ) : (
-                    <span className="text-amber-700 dark:text-amber-400">Proje seçilmedi</span>
-                  )}
-                </button>
-              </li>
-              <li className="space-y-0.5">
-                <button
-                  className={cn(SOURCE, !fileOf && "text-amber-700 dark:text-amber-400")}
-                  onClick={() => onOpenSettings(TIMESHEET_SECTION)}
-                  title="Ayarlar → Zaman çizelgeleri"
-                >
-                  {sheet.sheetUrl ? (
-                    <Sheet className="mt-px size-3.5 shrink-0" />
-                  ) : (
-                    <FileSpreadsheet className="mt-px size-3.5 shrink-0" />
-                  )}
-                  <span className="truncate">{target}</span>
-                </button>
-                {fileOf && (
-                  <div className="flex items-center gap-1.5 pl-5.5 text-[11px] text-muted-foreground">
-                    {fileProblem ? (
-                      <span className="text-amber-700 dark:text-amber-400">satırlar okunamadı</span>
-                    ) : !fileData ? (
-                      <span className="flex items-center gap-1" title="Bu sırada Kum'un satırlarıyla çalışabilirsin">
-                        <Loader2 className="size-3 animate-spin" /> satırlar okunuyor…
+            {/* Kayıtların nereden gelip nereye gittiği; tıklayınca Ayarlar. */}
+            <section className={RAIL}>
+              <h2 className={RAIL_TITLE}>Kaynaklar</h2>
+              <ul className="space-y-2.5 text-xs">
+                <li>
+                  <button
+                    className={SOURCE}
+                    onClick={() => onOpenSettings(TIMESHEET_SECTION)}
+                    title="Bu çizelgeye yalnızca bu projelerin işi gider (Ayarlar → Zaman çizelgeleri)"
+                  >
+                    <FolderKanban className="mt-px size-3.5 shrink-0" />
+                    {sheetProjects.length ? (
+                      <span className="flex min-w-0 flex-wrap gap-x-2 gap-y-0.5">
+                        {sheetProjects.map((p) => (
+                          <span key={p.id} className="flex min-w-0 items-center gap-1">
+                            <i className="size-1.5 shrink-0 rounded-full" style={{ background: tagColor(p) }} />
+                            <span className="truncate">{p.name}</span>
+                          </span>
+                        ))}
                       </span>
                     ) : (
-                      <span className="tabular">
-                        {where.toLocaleLowerCase("tr")} {fileRows.length} satır
-                        {outside.length > 0 && ` · ${outside.length} Kum dışında`}
-                        {fileMissing > 0 && (
-                          <span
-                            className="text-amber-700 dark:text-amber-400"
-                            title={`Gönderilen ${fileMissing} satır dosyada bulunamadı`}
-                          >
-                            {` · ${fileMissing} bulunamadı`}
-                          </span>
-                        )}
-                      </span>
+                      <span className="text-amber-700 dark:text-amber-400">Proje seçilmedi</span>
                     )}
-                    {(fileData || fileProblem) && (
-                      <button
-                        className="ml-auto rounded p-0.5 hover:bg-accent hover:text-foreground disabled:opacity-50"
-                        disabled={fileLoading}
-                        onClick={() => void loadFile(true)}
-                        aria-label={`${where} satırları yeniden oku`}
-                        title={`${where} satırları yeniden oku`}
-                      >
-                        {fileLoading ? <Loader2 className="size-3 animate-spin" /> : <RefreshCw className="size-3" />}
-                      </button>
+                  </button>
+                </li>
+                <li className="space-y-0.5">
+                  <button
+                    className={cn(SOURCE, !fileOf && "text-amber-700 dark:text-amber-400")}
+                    onClick={() => onOpenSettings(TIMESHEET_SECTION)}
+                    title="Ayarlar → Zaman çizelgeleri"
+                  >
+                    {sheet.sheetUrl ? (
+                      <Sheet className="mt-px size-3.5 shrink-0" />
+                    ) : (
+                      <FileSpreadsheet className="mt-px size-3.5 shrink-0" />
                     )}
-                  </div>
-                )}
-                {writing > 0 && (
-                  <div className="flex items-center gap-1 pl-5.5 text-[11px] text-primary" role="status">
-                    <Loader2 className="size-3 animate-spin" />
-                    {sheet.sheetUrl ? "tabloya" : "Excel dosyasına"} yazılıyor{writing > 1 ? ` (${writing})` : ""}…
-                  </div>
-                )}
-              </li>
-              <li>
-                <button
-                  className={SOURCE}
-                  onClick={() => onOpenSettings(CONNECTIONS_SECTION)}
-                  title="Ayarlar → Bağlantılar"
-                >
-                  <CalendarDays className="mt-px size-3.5 shrink-0" />
-                  <span className={cn(calendar?.last && !calendar.last.ok && "text-destructive")}>{calendarText}</span>
-                </button>
-              </li>
-            </ul>
-          </section>
-        </aside>
+                    <span className="truncate">{target}</span>
+                  </button>
+                  {fileOf && (
+                    <div className="flex items-center gap-1.5 pl-5.5 text-[11px] text-muted-foreground">
+                      {fileProblem ? (
+                        <span className="text-amber-700 dark:text-amber-400">satırlar okunamadı</span>
+                      ) : !fileData ? (
+                        <span className="flex items-center gap-1" title="Bu sırada Kum'un satırlarıyla çalışabilirsin">
+                          <Loader2 className="size-3 animate-spin" /> satırlar okunuyor…
+                        </span>
+                      ) : (
+                        <span className="tabular">
+                          {where.toLocaleLowerCase("tr")} {fileRows.length} satır
+                          {outside.length > 0 && ` · ${outside.length} Kum dışında`}
+                          {fileMissing > 0 && (
+                            <span
+                              className="text-amber-700 dark:text-amber-400"
+                              title={`Gönderilen ${fileMissing} satır dosyada bulunamadı`}
+                            >
+                              {` · ${fileMissing} bulunamadı`}
+                            </span>
+                          )}
+                        </span>
+                      )}
+                      {(fileData || fileProblem) && (
+                        <button
+                          className="ml-auto rounded p-0.5 hover:bg-accent hover:text-foreground disabled:opacity-50"
+                          disabled={fileLoading}
+                          onClick={() => void loadFile(true)}
+                          aria-label={`${where} satırları yeniden oku`}
+                          title={`${where} satırları yeniden oku`}
+                        >
+                          {fileLoading ? <Loader2 className="size-3 animate-spin" /> : <RefreshCw className="size-3" />}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {writing > 0 && (
+                    <div className="flex items-center gap-1 pl-5.5 text-[11px] text-primary" role="status">
+                      <Loader2 className="size-3 animate-spin" />
+                      {sheet.sheetUrl ? "tabloya" : "Excel dosyasına"} yazılıyor{writing > 1 ? ` (${writing})` : ""}…
+                    </div>
+                  )}
+                </li>
+                <li>
+                  <button
+                    className={SOURCE}
+                    onClick={() => onOpenSettings(CONNECTIONS_SECTION)}
+                    title="Ayarlar → Bağlantılar"
+                  >
+                    <CalendarDays className="mt-px size-3.5 shrink-0" />
+                    <span className={cn(calendar?.last && !calendar.last.ok && "text-destructive")}>
+                      {calendarText}
+                    </span>
+                  </button>
+                </li>
+              </ul>
+            </section>
+          </aside>
+        </div>
 
         <div className="min-w-0 space-y-4">
           <ErrorText>{error}</ErrorText>
