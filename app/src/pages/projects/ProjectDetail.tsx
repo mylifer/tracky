@@ -21,7 +21,7 @@ import { Tabs, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import { budgetRatio, formatDays, weeksLeft } from "../../lib/budget";
 import { addDays, formatDate, isoDate, parseIsoDate, startOfWeek, today } from "../../lib/dates";
 import { friendlyError, useChanged } from "../../lib/feedback";
-import { formatHours, periodWord, WEEKS, type Insights, type Period } from "../../lib/insights";
+import { formatMain, periodWord, WEEKS, type Insights, type Period } from "../../lib/insights";
 import { NO_CLIENT, tagColor, UNCATEGORIZED } from "../../lib/tags";
 
 export type DetailTab = "overview" | "blocks" | "settings";
@@ -142,7 +142,8 @@ function Overview({ project, data, period, color }: { project: Tag; data: Insigh
   const weekly = data.weekly.get(project.id) ?? new Array<number>(WEEKS).fill(0);
   const budget = data.budgets?.projects.find((b) => b.id === project.id);
   const dayHours = data.budgets?.dayHours ?? 8;
-  const billed = data.billed?.get(project.id);
+  const tracked = data.tracked.get(project.id) ?? 0;
+  const sheet = data.source === "timesheet";
   const { labels, tipLabels } = weekLabels(data.periods);
   const left = budget ? weeksLeft(budget.budgetSeconds - budget.usedSeconds, weekly) : null;
   const tagName = (id: string | null) => data.tags.find((t) => t.id === id);
@@ -152,14 +153,14 @@ function Overview({ project, data, period, color }: { project: Tag; data: Insigh
       <ErrorText>{error}</ErrorText>
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat
-          label={capitalize(periodWord(period))}
-          value={formatDuration(cur)}
+          label={`${sheet ? "Çizelgede" : "Takip edilen"} · ${periodWord(period)}`}
+          value={formatMain(data, cur)}
           hint={<Versus cur={cur} prev={prev} text={data.versus} />}
         />
         <Stat
-          label="Çizelgede"
-          value={billed !== undefined ? formatHours(billed) : "—"}
-          hint={data.billed ? "Zaman çizelgesine yazılan" : "Bu dönemde çizelge kaydı yok"}
+          label={`Takip edilen · ${periodWord(period)}`}
+          value={formatDuration(tracked)}
+          hint={sheet ? "Bilgisayarda takip edilen süre" : "Zaman çizelgesi kurulmadı"}
         />
         <Stat
           label="Ortalama odak bloğu"
@@ -193,8 +194,9 @@ function Overview({ project, data, period, color }: { project: Tag; data: Insigh
       </ChartCard>
 
       <div className="grid gap-3 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-        <ChartCard title="Haftalık süre" note="Saat · soluk sütun süren hafta">
+        <ChartCard title={sheet ? "Haftalık çizelge saati" : "Haftalık süre"} note="Saat · soluk sütun süren hafta">
           <StackedBars
+            format={(v) => formatMain(data, v)}
             labels={labels}
             tipLabels={tipLabels}
             series={[{ key: project.id, name: project.name, color, values: weekly }]}
@@ -327,8 +329,4 @@ const yearFmt = new Intl.DateTimeFormat("tr-TR", { day: "numeric", month: "short
 /** Tahmini bitiş: bu yıl içindeyse gün ve ay, değilse yılıyla. */
 function finishDate(d: Date): string {
   return d.getFullYear() === today().getFullYear() ? formatDate(d) : yearFmt.format(d);
-}
-
-function capitalize(s: string) {
-  return s.charAt(0).toLocaleUpperCase("tr-TR") + s.slice(1);
 }

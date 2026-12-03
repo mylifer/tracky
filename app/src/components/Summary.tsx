@@ -4,6 +4,10 @@ import type { CategoryLimit, ProjectGoal, Report, Tag, Taxonomy } from "../api";
 import { api, formatDuration } from "../api";
 import { clientColor, NO_CLIENT, UNASSIGNED, UNCATEGORIZED, tagColor } from "../lib/tags";
 import { cn } from "../lib/utils";
+
+const hoursFmt = new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 2 });
+/** Çizelge saati (saniye) → "7,5 sa". */
+const formatHours = (secs: number) => `${hoursFmt.format(secs / 3600)} sa`;
 import type { Mode } from "./ReportView";
 import { Card, CardContent } from "./ui/card";
 import { Tabs, TabsList, TabsTrigger } from "./ui/tabs";
@@ -11,6 +15,11 @@ import { Tabs, TabsList, TabsTrigger } from "./ui/tabs";
 type Props = {
   report: Report;
   previous: Report | null;
+  /**
+   * Dönemde ve önceki dönemde zaman çizelgesine yazılan saat (saniye). Verilirse ana sayı odur
+   * (aslolan), takip edilen süre altında küçük yazılır; `null`: çizelge kurulmamış.
+   */
+  sheet: { cur: number; prev: number | null } | null;
   tags: Map<string, Tag>;
   days: number;
   title: string;
@@ -31,6 +40,7 @@ type Props = {
 export default function Summary({
   report,
   previous,
+  sheet,
   tags,
   days,
   mode,
@@ -43,7 +53,8 @@ export default function Summary({
 }: Props) {
   const f = report.work;
   const target = dailyHours * 3600 * activeDays(report, days);
-  const ratio = target ? report.totalSeconds / target : 0;
+  const main = sheet ? sheet.cur : report.totalSeconds;
+  const ratio = target ? main / target : 0;
   const breakSecs = f.breakSeconds;
 
   return (
@@ -54,11 +65,20 @@ export default function Summary({
         <CardContent>
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
-              <Label>Çalışma süresi</Label>
+              <Label>{sheet ? "Çizelgede" : "Çalışma süresi"}</Label>
               <div className="mt-1 text-[28px] leading-none font-semibold tracking-tight tabular">
-                {formatDuration(report.totalSeconds)}
+                {sheet ? formatHours(sheet.cur) : formatDuration(report.totalSeconds)}
               </div>
-              <Delta now={report.totalSeconds} before={previous?.totalSeconds} unit={DELTA_UNIT[mode]} />
+              <Delta
+                now={main}
+                before={sheet ? (sheet.prev ?? undefined) : previous?.totalSeconds}
+                unit={DELTA_UNIT[mode]}
+              />
+              {sheet && (
+                <div className="mt-1 text-[11px] text-muted-foreground tabular" title="Bilgisayarda takip edilen süre">
+                  Takip edilen {formatDuration(report.totalSeconds)}
+                </div>
+              )}
             </div>
             <GoalRing ratio={ratio} target={target} />
           </div>

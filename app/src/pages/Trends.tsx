@@ -17,6 +17,7 @@ import { UNCATEGORIZED, clientColor, tagColor } from "../lib/tags";
 import { budgetRatio, budgetState, burnDown, formatDays, weeksLeft } from "../lib/budget";
 import { cn } from "../lib/utils";
 import { friendlyError } from "../lib/feedback";
+import { formatHours, timesheetWeekly } from "../lib/insights";
 
 const WEEK_OPTIONS = [8, 12, 26] as const;
 type Kind = "projects" | "categories";
@@ -45,25 +46,36 @@ export default function Trends({
   const [clients, setClients] = useState<Client[]>([]);
   const [links, setLinks] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
+  // Proje serileri zaman çizelgesinden mi (yoksa takip edilen süre).
+  const [sheet, setSheet] = useState(false);
 
   useEffect(() => {
     let live = true;
-    Promise.all([api.trends(weeks), api.taxonomy(), api.goals(), api.budgets().catch(() => null)]).then(
-      ([d, t, g, b]) => {
-        setTargets(new Map((g.projectGoals ?? []).map((x) => [x.projectId, x.minutes * 60])));
-        if (!live) return;
-        setData(d);
-        setTags(new Map(t.tags.map((x) => [x.id, x])));
-        setBudgets(b);
-        setClients(t.clients);
-        setLinks(t.projectClients);
-        const first = new Map<string, string>();
-        for (const r of t.rules) if (r.field === "title" && !first.has(r.tagId)) first.set(r.tagId, r.pattern);
-        setPatterns(first);
-        setError(null);
-      },
-      (e) => live && setError(friendlyError(e)),
-    );
+    api
+      .trends(weeks)
+      .then(async (d) => {
+        // Projelerde ana sayı zaman çizelgesine yazılan saat (aslolan); çizelge yoksa takip edilen.
+        const sheet = await timesheetWeekly(d.periods).catch(() => null);
+        const trends: TrendsData = sheet ? { ...d, projects: [...sheet].map(([id, seconds]) => ({ id, seconds })) } : d;
+        return Promise.all([trends, api.taxonomy(), api.goals(), api.budgets().catch(() => null), !!sheet] as const);
+      })
+      .then(
+        ([d, t, g, b, fromSheet]) => {
+          setSheet(fromSheet);
+          setTargets(new Map((g.projectGoals ?? []).map((x) => [x.projectId, x.minutes * 60])));
+          if (!live) return;
+          setData(d);
+          setTags(new Map(t.tags.map((x) => [x.id, x])));
+          setBudgets(b);
+          setClients(t.clients);
+          setLinks(t.projectClients);
+          const first = new Map<string, string>();
+          for (const r of t.rules) if (r.field === "title" && !first.has(r.tagId)) first.set(r.tagId, r.pattern);
+          setPatterns(first);
+          setError(null);
+        },
+        (e) => live && setError(friendlyError(e)),
+      );
     return () => {
       live = false;
     };
@@ -144,6 +156,7 @@ export default function Trends({
                   name={name}
                   color={tagColor(tag)}
                   seconds={s.seconds}
+                  format={shownKind === "projects" && sheet ? (v) => formatHours(v / 3600) : formatDuration}
                   periods={data.periods}
                   max={max}
                   target={shownKind === "projects" && s.id ? targets.get(s.id) : undefined}
@@ -154,7 +167,9 @@ export default function Trends({
             })}
           </ul>
           <p className="px-1 text-xs text-muted-foreground">
-            Çubuklar haftalık süre (tüm satırlarda aynı ölçek); soluk olan süren hafta.
+            {shownKind === "projects" && sheet
+              ? "Çubuklar haftalık zaman çizelgesi saati (tüm satırlarda aynı ölçek); soluk olan süren hafta."
+              : "Çubuklar haftalık süre (tüm satırlarda aynı ölçek); soluk olan süren hafta."}
             {shownKind === "projects" && " Proje adına tıklayınca o projenin pencerelerini arar."}
           </p>
         </section>
@@ -170,6 +185,7 @@ function Row({
   name,
   color,
   seconds,
+  format,
   periods,
   max,
   target,
@@ -178,6 +194,8 @@ function Row({
   name: string;
   color: string;
   seconds: number[];
+  /** Saniye → metin (çizelge saati "7,5 sa" ya da süre "7sa 30dk"). */
+  format: (secs: number) => string;
   periods: string[];
   max: number;
   /** Projenin haftalık hedefi (saniye): "bu hafta" sütununda ilerleme gösterilir. */
@@ -219,7 +237,7 @@ function Row({
             key={i}
             className="flex h-full min-w-0 flex-1 items-end"
             onMouseEnter={() => setHover(i)}
-            aria-label={`${weekLabel(i)}: ${formatDuration(v)}`}
+            aria-label={`${weekLabel(i)}: ${format(v)}`}
           >
             <span
               className={cn(
@@ -235,15 +253,15 @@ function Row({
       {hover !== null ? (
         <span className="col-span-2 text-right text-xs tabular">
           <span className="text-muted-foreground">{hover === last ? "bu hafta" : weekLabel(hover)} · </span>
-          {formatDuration(seconds[hover])}
+          {format(seconds[hover])}
         </span>
       ) : (
         <>
           <span className="text-right text-[13px] tabular">
-            {formatDuration(seconds[last] ?? 0)}
+            {format(seconds[last] ?? 0)}
             {target ? (
-              <span className="block" title={`Haftalık hedef: ${formatDuration(target)}`}>
-                <span className="text-[11px] text-muted-foreground">/ {formatDuration(target)}</span>
+              <span className="block" title={`Haftalık hedef: ${format(target)}`}>
+                <span className="text-[11px] text-muted-foreground">/ {format(target)}</span>
                 <span className="mt-0.5 ml-auto block h-1 w-14 overflow-hidden rounded-full bg-muted">
                   <span
                     className="block h-full rounded-full"
@@ -253,9 +271,7 @@ function Row({
               </span>
             ) : null}
           </span>
-          <span className="text-right text-[13px] text-muted-foreground tabular">
-            {formatDuration(Math.round(avg))}
-          </span>
+          <span className="text-right text-[13px] text-muted-foreground tabular">{format(Math.round(avg))}</span>
         </>
       )}
     </li>

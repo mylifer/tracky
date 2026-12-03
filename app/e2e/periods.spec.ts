@@ -12,10 +12,15 @@ for (const name of ["Projeler", "Müşteriler"]) {
     await expect.poll(reports).toBeGreaterThan(before);
     const calls = await app.calls("get_report");
     expect(calls.slice(-2).map((c) => (c.args as { start: string }).start)).toEqual(["2026-09-01", "2026-08-01"]);
-    // Çizelgedeki saat de seçilen dönemden (bu ay değil).
+    // Ana sayı (çizelge saati) seçilen dönemden ve önceki dönemden okunur: Ağustos ve Eylül.
     await expect
-      .poll(async () => (await app.calls("timesheet_days")).map((c) => c.args as { start: string; days: number }))
-      .toContainEqual(expect.objectContaining({ start: "2026-09-01", days: 30 }));
+      .poll(async () => (await app.calls("timesheet_rows")).map((c) => c.args as { start: string; days: number }))
+      .toEqual(
+        expect.arrayContaining([
+          { start: "2026-08-01", days: 31 },
+          { start: "2026-09-01", days: 30 },
+        ]),
+      );
 
     before = await reports();
     await page.getByRole("button", { name: "Özel" }).click();
@@ -36,3 +41,21 @@ for (const name of ["Projeler", "Müşteriler"]) {
     await page.screenshot({ path: `test-results/periods-${name}.png` });
   });
 }
+
+test("Ana sayı zaman çizelgesine yazılan saat, takip edilen süre küçük", async ({ app, page }) => {
+  await app.open("Müşteriler");
+  await page.getByRole("tab", { name: "Bu ay" }).click();
+  const main = page.getByText("Çizelgede · bu ay").locator("..");
+  await expect(main).toContainText("3 sa");
+  await expect(page.getByText("Takip edilen · bu ay")).toBeVisible();
+  await page.screenshot({ path: "test-results/main-clients.png" });
+
+  await app.open("Projeler");
+  await expect(page.getByText(/^Takip edilen \d/).first()).toBeVisible();
+  await page.screenshot({ path: "test-results/main-projects.png" });
+
+  await app.open("Gün");
+  await expect(page.getByText("Çizelgede", { exact: true })).toBeVisible();
+  await expect(page.getByText(/^Takip edilen /).first()).toBeVisible();
+  await page.screenshot({ path: "test-results/main-day.png" });
+});

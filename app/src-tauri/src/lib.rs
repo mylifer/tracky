@@ -584,6 +584,7 @@ pub fn run() {
             edits::rule_suggestions,
             edits::dismiss_rule_suggestion,
             client_report::client_report,
+            client_report::timesheet_rows,
             client_report::export_client_report,
             timesheet::get_timesheet_config,
             timesheet::closed_days,
