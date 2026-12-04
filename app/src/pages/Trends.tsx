@@ -5,7 +5,9 @@ import {
   formatDuration,
   type Budgets,
   type BudgetUsage,
+  type CalendarMeeting,
   type Client,
+  type ClientContract,
   type RhythmReport,
   type Tag,
   type Trends as TrendsData,
@@ -14,7 +16,7 @@ import { RhythmPanel } from "../components/RhythmPanel";
 import { ErrorText, Page } from "../components/settings";
 import { Button } from "../components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
-import { addDays, formatDate, today } from "../lib/dates";
+import { addDays, formatDate, isoDate, today } from "../lib/dates";
 import { UNCATEGORIZED, clientColor, tagColor } from "../lib/tags";
 import { budgetRatio, budgetState, burnDown, formatDays, weeksLeft } from "../lib/budget";
 import { cn } from "../lib/utils";
@@ -43,7 +45,16 @@ type TrendsSnapshot = {
 };
 
 const trendsCache = new Map<number, TrendsSnapshot>();
-const rhythmCache = new Map<number, { report: RhythmReport; version: number; at: number }>();
+const rhythmCache = new Map<
+  number,
+  {
+    report: RhythmReport;
+    meetings: CalendarMeeting[];
+    contracts: Record<string, ClientContract>;
+    version: number;
+    at: number;
+  }
+>();
 let trendsVersion = 0;
 const TRENDS_FRESH_MS = 30_000;
 
@@ -106,6 +117,10 @@ export default function Trends({
   const [targets, setTargets] = useState<Map<string, number>>(() => initial?.targets ?? new Map());
   const [budgets, setBudgets] = useState<Budgets | null>(() => initial?.budgets ?? null);
   const [rhythm, setRhythm] = useState<RhythmReport | null>(() => rhythmCache.get(weeks)?.report ?? null);
+  const [rhythmMeetings, setRhythmMeetings] = useState<CalendarMeeting[]>(() => rhythmCache.get(weeks)?.meetings ?? []);
+  const [contracts, setContracts] = useState<Record<string, ClientContract>>(
+    () => rhythmCache.get(weeks)?.contracts ?? {},
+  );
   const [clients, setClients] = useState<Client[]>(() => initial?.clients ?? []);
   const [links, setLinks] = useState<Record<string, string>>(() => initial?.links ?? {});
   const [error, setError] = useState<string | null>(null);
@@ -184,21 +199,31 @@ export default function Trends({
   // Proje yoksa kategorilerle açılır.
   const shownKind: Kind = kind ?? (data && data.projects.length === 0 ? "categories" : "projects");
 
-  // Ritim ısı haritası yalnızca Ritim sekmesine geçildiğinde yüklenir (ilk açılışı yavaşlatmaz).
+  // Ritim ısı haritası + toplantı maliyeti yalnızca Ritim sekmesine geçildiğinde yüklenir.
   useEffect(() => {
     if (shownKind !== "rhythm") return;
     const cached = rhythmCache.get(weeks);
     if (cached) {
       setRhythm(cached.report);
+      setRhythmMeetings(cached.meetings);
+      setContracts(cached.contracts);
       if (cached.version === trendsVersion && Date.now() - cached.at < TRENDS_FRESH_MS) return;
     }
     let live = true;
     const fetchVersion = trendsVersion;
-    api.rhythm(weeks * 7).then(
-      (r) => {
+    const days = weeks * 7;
+    const startIso = isoDate(addDays(today(), -(days - 1)));
+    Promise.all([
+      api.rhythm(days),
+      api.meetings(startIso, days).catch(() => [] as CalendarMeeting[]),
+      api.clientContracts().catch(() => ({}) as Record<string, ClientContract>),
+    ]).then(
+      ([r, m, c]) => {
         if (!live) return;
-        rhythmCache.set(weeks, { report: r, version: fetchVersion, at: Date.now() });
+        rhythmCache.set(weeks, { report: r, meetings: m, contracts: c, version: fetchVersion, at: Date.now() });
         setRhythm(r);
+        setRhythmMeetings(m);
+        setContracts(c);
       },
       () => {},
     );
@@ -237,7 +262,15 @@ export default function Trends({
       </div>
       <ErrorText>{error}</ErrorText>
       {shownKind === "rhythm" ? (
-        <RhythmPanel rhythm={rhythm} tags={tags} weeks={weeks} />
+        <RhythmPanel
+          rhythm={rhythm}
+          tags={tags}
+          weeks={weeks}
+          meetings={rhythmMeetings}
+          contracts={contracts}
+          links={links}
+          dayHours={budgets?.dayHours ?? 8}
+        />
       ) : (
         <>
           {data && data.projects.length === 0 && shownKind === "categories" && (

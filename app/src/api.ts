@@ -83,6 +83,12 @@ export type Budgets = {
   projects: BudgetUsage[];
   clients: BudgetUsage[];
 };
+export type InvalidSheetRow = {
+  company: string;
+  row: number;
+  date: string;
+  details: string;
+};
 export type BudgetYearReport = {
   year: number;
   dayHours: number;
@@ -94,6 +100,8 @@ export type BudgetYearReport = {
   clientStartDates: Record<string, string>;
   /** Yıl içindeki en erken kayıt tarihi ("YYYY-MM-DD"; çizelge veya ilk oturum). */
   earliestDate: string | null;
+  /** Saat hücresi geçersiz (ör. tarihe dönmüş) Google Sheet / Excel satırları. */
+  invalidRows?: InvalidSheetRow[];
 };
 export type ContractExtraItem = { label: string; amount: number };
 export type ClientContract = {

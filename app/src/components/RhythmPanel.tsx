@@ -1,10 +1,35 @@
 import { useMemo, useState } from "react";
-import { Flame, Layers, Sparkles } from "lucide-react";
-import { formatDuration, type RhythmCell, type RhythmReport, type Tag } from "../api";
+import { CalendarClock, Flame, Layers, ShieldCheck, Sparkles, Wallet } from "lucide-react";
+import {
+  formatDuration,
+  type CalendarMeeting,
+  type ClientContract,
+  type RhythmCell,
+  type RhythmReport,
+  type Tag,
+} from "../api";
 import { Badge } from "./ui/badge";
 import { Tabs, TabsList, TabsTrigger } from "./ui/tabs";
 import { tagColor } from "../lib/tags";
 import { cn } from "../lib/utils";
+
+function fmtMoney(amount: number, currency: string): string {
+  try {
+    return new Intl.NumberFormat("tr-TR", { style: "currency", currency, maximumFractionDigits: 0 }).format(amount);
+  } catch {
+    return `${Math.round(amount).toLocaleString("tr-TR")} ${currency}`;
+  }
+}
+
+function hourlyRateOf(c: ClientContract | undefined, dayHours: number): number | null {
+  if (!c) return null;
+  if (c.dailyRate && c.dailyRate > 0) return c.dailyRate / (dayHours || 8);
+  const days = c.totalDays ?? (c.weeklyDays ? c.weeklyDays * 4.33 : null);
+  if (c.monthlyInvoice && c.monthlyInvoice > 0 && days && days > 0) {
+    return c.monthlyInvoice / days / (dayHours || 8);
+  }
+  return null;
+}
 
 const DAYS = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"];
 type Metric = "deep" | "switches";
@@ -20,10 +45,18 @@ export function RhythmPanel({
   rhythm,
   tags,
   weeks,
+  meetings = [],
+  contracts = {},
+  links = {},
+  dayHours = 8,
 }: {
   rhythm: RhythmReport | null;
   tags: Map<string, Tag>;
   weeks: number;
+  meetings?: CalendarMeeting[];
+  contracts?: Record<string, ClientContract>;
+  links?: Record<string, string>;
+  dayHours?: number;
 }) {
   const [metric, setMetric] = useState<Metric>("deep");
 
@@ -56,8 +89,99 @@ export function RhythmPanel({
 
   const deepPct = rhythm.totalSeconds > 0 ? Math.round((rhythm.deepSeconds / rhythm.totalSeconds) * 100) : 0;
 
+  // Toplantı yükü, maliyeti ve Derin Çalışma Koruma Skoru (0..100).
+  const activeMeetings = meetings.filter((m) => !m.ignored);
+  const peakSet = new Set(rhythm.peakHours);
+  let meetingSeconds = 0;
+  let peakMeetingSeconds = 0;
+  const costByCurrency = new Map<string, number>();
+
+  for (const m of activeMeetings) {
+    const startMs = Date.parse(m.start);
+    const endMs = Date.parse(m.end);
+    if (!(endMs > startMs)) continue;
+    const secs = Math.min(8 * 3600, (endMs - startMs) / 1000);
+    meetingSeconds += secs;
+    const startHour = new Date(startMs).getHours();
+    if (peakSet.has(startHour)) peakMeetingSeconds += secs;
+
+    const clientId = m.projectId ? links[m.projectId] : undefined;
+    const contract = clientId ? contracts[clientId] : undefined;
+    const rate = hourlyRateOf(contract, dayHours);
+    if (rate && contract) {
+      const cur = contract.currency || "TRY";
+      costByCurrency.set(cur, (costByCurrency.get(cur) ?? 0) + (secs / 3600) * rate);
+    }
+  }
+
+  const meetingSharePct =
+    rhythm.totalSeconds > 0 ? Math.min(100, Math.round((meetingSeconds / rhythm.totalSeconds) * 100)) : 0;
+  const peakIntrusionPenalty = meetingSeconds > 0 ? Math.round((peakMeetingSeconds / meetingSeconds) * 25) : 0;
+  const protectionScore = Math.max(
+    0,
+    Math.min(100, Math.round(deepPct * 0.75 + Math.max(0, 100 - meetingSharePct * 2) * 0.25 - peakIntrusionPenalty)),
+  );
+  const costEntries = [...costByCurrency.entries()];
+
   return (
     <div className="space-y-4">
+      {/* Derin Çalışma Koruma Skoru & Toplantı Maliyeti */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div className="rounded-xl border bg-card p-3.5 shadow-xs">
+          <div className="flex items-center justify-between text-[11px] font-medium text-muted-foreground">
+            <span className="flex items-center gap-1.5">
+              <ShieldCheck className="size-3.5 text-emerald-500" />
+              Derin Çalışma Koruma Skoru
+            </span>
+            <span className="tabular font-semibold text-foreground">{protectionScore} / 100</span>
+          </div>
+          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+            <div
+              className={cn(
+                "h-full rounded-full",
+                protectionScore >= 70 ? "bg-emerald-500" : protectionScore >= 45 ? "bg-amber-500" : "bg-destructive",
+              )}
+              style={{ width: `${protectionScore}%` }}
+            />
+          </div>
+          <p className="mt-2 text-[11px] text-muted-foreground">
+            {rhythm.peakHours.length > 0
+              ? `En verimli saatlerin: ${rhythm.peakHours.map(pad).join(", ")} — toplantısız koru.`
+              : `Derin çalışma oranı %${deepPct}.`}
+          </p>
+        </div>
+
+        <div className="rounded-xl border bg-card p-3.5 shadow-xs">
+          <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+            <CalendarClock className="size-3.5 text-primary" />
+            Toplantı yükü · son {weeks} hafta
+          </div>
+          <div className="mt-1 text-lg font-semibold tabular">
+            {meetingSeconds > 0 ? formatDuration(meetingSeconds) : "0 dk"}
+          </div>
+          <p className="mt-0.5 text-[11px] text-muted-foreground">
+            {activeMeetings.length > 0
+              ? `${activeMeetings.length} toplantı · toplam çalışmanın %${meetingSharePct}'i`
+              : "Bu dönemde takvim toplantısı yok"}
+          </p>
+        </div>
+
+        <div className="rounded-xl border bg-card p-3.5 shadow-xs">
+          <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+            <Wallet className="size-3.5 text-amber-500" />
+            Toplantı efor maliyeti
+          </div>
+          <div className="mt-1 text-lg font-semibold tabular">
+            {costEntries.length > 0 ? costEntries.map(([cur, amt]) => fmtMoney(amt, cur)).join(" + ") : "—"}
+          </div>
+          <p className="mt-0.5 text-[11px] text-muted-foreground">
+            {costEntries.length > 0
+              ? "Müşteri günlük ücretine göre toplantı efor karşılığı"
+              : "Müşteriler'den günlük ücret girince hesaplanır"}
+          </p>
+        </div>
+      </div>
+
       <section className="rounded-xl border bg-card p-4 shadow-xs">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div>

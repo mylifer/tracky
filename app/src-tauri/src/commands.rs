@@ -372,12 +372,15 @@ pub struct BudgetYearReport {
     pub client_start_dates: std::collections::HashMap<String, String>,
     /// Yıl içindeki en erken kayıt tarihi ("YYYY-MM-DD"; çizelge veya ilk oturum).
     pub earliest_date: Option<String>,
+    /// Saat hücresi geçersiz (ör. tarihe dönmüş) Google Sheet / Excel satırları.
+    pub invalid_rows: Vec<crate::timesheet::InvalidSheetRow>,
 }
 
 /// Seçilen yılın 12 ayı için proje & çizelge bazlı süreler (Bütçeler sayfası için).
 #[tauri::command]
 pub async fn get_budget_year_report(app: AppHandle, year: i32) -> CmdResult<BudgetYearReport> {
-    let (sheet_clients, client_start_dates) = crate::timesheet::sheet_year_totals(&app, year).await;
+    let (sheet_clients, client_start_dates, invalid_rows) =
+        crate::timesheet::sheet_year_totals(&app, year).await;
     let shared = app.state::<Shared>();
     let store = lock(&shared.store);
     let day_hours = store.timesheet_config().map_err(err)?.day_hours;
@@ -395,6 +398,7 @@ pub async fn get_budget_year_report(app: AppHandle, year: i32) -> CmdResult<Budg
         sheet_clients,
         client_start_dates,
         earliest_date,
+        invalid_rows,
     })
 }
 

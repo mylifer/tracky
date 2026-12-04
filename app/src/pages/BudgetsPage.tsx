@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ChevronDown, ChevronLeft, ChevronRight, Wallet } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronLeft, ChevronRight, Gauge, Wallet } from "lucide-react";
 import { api, type BudgetYearReport, type Client, type ClientContract, type Tag, type Taxonomy } from "../api";
 import { Stat } from "../components/charts";
 import { ErrorText } from "../components/settings";
 import { Button } from "../components/ui/button";
+import { monthlyPace } from "../lib/budget";
 import { friendlyError, useChanged } from "../lib/feedback";
 import { clientColor, tagColor } from "../lib/tags";
 import { cn } from "../lib/utils";
@@ -105,6 +106,7 @@ export default function BudgetsPage({
 
   const [year, setYear] = useState(currentYear);
   const [openProjects, setOpenProjects] = useState<Set<string>>(new Set());
+  const [showInvalid, setShowInvalid] = useState(false);
   const initial = budgetsCache.get(year);
   const [taxonomy, setTaxonomy] = useState<Taxonomy | null>(() => initial?.taxonomy ?? null);
   const [contracts, setContracts] = useState<Record<string, ClientContract>>(() => initial?.contracts ?? {});
@@ -294,6 +296,35 @@ export default function BudgetsPage({
 
       <ErrorText>{error}</ErrorText>
 
+      {report?.invalidRows && report.invalidRows.length > 0 && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs">
+          <button
+            type="button"
+            onClick={() => setShowInvalid((v) => !v)}
+            className="flex w-full items-center justify-between gap-2 text-left font-medium text-amber-800 dark:text-amber-300"
+          >
+            <span className="flex items-center gap-2">
+              <AlertTriangle className="size-3.5 shrink-0" />
+              Google Sheet'te {report.invalidRows.length} satırda saat hücresi geçersiz veya tarih formatında (hesaba
+              katılmadı)
+            </span>
+            <ChevronDown className={cn("size-3.5 shrink-0 transition-transform", !showInvalid && "-rotate-90")} />
+          </button>
+          {showInvalid && (
+            <ul className="mt-2 max-h-48 space-y-1 overflow-y-auto border-t border-amber-500/20 pt-2 text-[11px] text-amber-900/85 dark:text-amber-200/90">
+              {report.invalidRows.map((inv, idx) => (
+                <li key={`${inv.company}-${inv.row}-${idx}`} className="flex flex-wrap items-center gap-2 tabular">
+                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-medium">Satır {inv.row}</span>
+                  <span>{inv.company}</span>
+                  <span className="text-muted-foreground">· {fmtIsoDateTr(inv.date)}</span>
+                  {inv.details && <span className="truncate text-muted-foreground">— {inv.details}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
       {!loading && taxonomy && rows.length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-3 rounded-xl border bg-card px-6 py-12 text-center shadow-xs">
           <Wallet className="size-8 text-muted-foreground/60" />
@@ -346,6 +377,10 @@ export default function BudgetsPage({
             {rows.map((r) => {
               const totalStatus = r.periodBudget > 0 ? statusText(r.periodUsed, r.periodBudget) : null;
               const showProj = openProjects.has(r.client.id);
+              const pace =
+                year === currentYear && r.monthlyBudget > 0
+                  ? monthlyPace(r.monthlyUsed[currentMonth] ?? 0, r.monthlyBudget)
+                  : null;
               return (
                 <section key={r.client.id} className="overflow-hidden rounded-xl border bg-card shadow-xs">
                   {/* Müşteri kart başlığı */}
@@ -391,6 +426,21 @@ export default function BudgetsPage({
                       )}
                     </div>
                   </div>
+                  {pace && (
+                    <div
+                      className={cn(
+                        "flex items-center gap-2 border-b px-4 py-2 text-[11px]",
+                        pace.status === "over"
+                          ? "bg-destructive/10 text-destructive"
+                          : pace.status === "fast" || pace.status === "slow"
+                            ? "bg-amber-500/10 text-amber-800 dark:text-amber-300"
+                            : "bg-emerald-500/5 text-emerald-700 dark:text-emerald-400",
+                      )}
+                    >
+                      <Gauge className="size-3.5 shrink-0" />
+                      <span>{pace.message}</span>
+                    </div>
+                  )}
 
                   {/* Yatay kaydırmasız, ferah dikey ay-ay tablo */}
                   <table className="w-full border-collapse text-xs">
