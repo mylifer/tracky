@@ -6,13 +6,15 @@ import {
   type Budgets,
   type BudgetUsage,
   type Client,
+  type RhythmReport,
   type Tag,
   type Trends as TrendsData,
 } from "../api";
+import { RhythmPanel } from "../components/RhythmPanel";
 import { ErrorText, Page } from "../components/settings";
 import { Button } from "../components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
-import { addDays, formatDate } from "../lib/dates";
+import { addDays, formatDate, today } from "../lib/dates";
 import { UNCATEGORIZED, clientColor, tagColor } from "../lib/tags";
 import { budgetRatio, budgetState, burnDown, formatDays, weeksLeft } from "../lib/budget";
 import { cn } from "../lib/utils";
@@ -20,7 +22,7 @@ import { friendlyError } from "../lib/feedback";
 import { formatHours, timesheetWeekly } from "../lib/insights";
 
 const WEEK_OPTIONS = [8, 12, 26] as const;
-type Kind = "projects" | "categories";
+type Kind = "projects" | "categories" | "rhythm";
 
 /**
  * Eğilimler: proje ve kategorilerin son haftalardaki süresi. Her satır kendi renginde küçük bir
@@ -43,6 +45,7 @@ export default function Trends({
   // Proje → haftalık hedef (saniye).
   const [targets, setTargets] = useState<Map<string, number>>(new Map());
   const [budgets, setBudgets] = useState<Budgets | null>(null);
+  const [rhythm, setRhythm] = useState<RhythmReport | null>(null);
   const [clients, setClients] = useState<Client[]>([]);
   const [links, setLinks] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
@@ -57,16 +60,24 @@ export default function Trends({
         // Projelerde ana sayı zaman çizelgesine yazılan saat (aslolan); çizelge yoksa takip edilen.
         const sheet = await timesheetWeekly(d.periods).catch(() => null);
         const trends: TrendsData = sheet ? { ...d, projects: [...sheet].map(([id, seconds]) => ({ id, seconds })) } : d;
-        return Promise.all([trends, api.taxonomy(), api.goals(), api.budgets().catch(() => null), !!sheet] as const);
+        return Promise.all([
+          trends,
+          api.taxonomy(),
+          api.goals(),
+          api.budgets().catch(() => null),
+          api.rhythm(weeks * 7).catch(() => null),
+          !!sheet,
+        ] as const);
       })
       .then(
-        ([d, t, g, b, fromSheet]) => {
+        ([d, t, g, b, r, fromSheet]) => {
           setSheet(fromSheet);
           setTargets(new Map((g.projectGoals ?? []).map((x) => [x.projectId, x.minutes * 60])));
           if (!live) return;
           setData(d);
           setTags(new Map(t.tags.map((x) => [x.id, x])));
           setBudgets(b);
+          setRhythm(r);
           setClients(t.clients);
           setLinks(t.projectClients);
           const first = new Map<string, string>();
@@ -97,6 +108,9 @@ export default function Trends({
             <TabsTrigger value="categories" className="px-3">
               Kategoriler
             </TabsTrigger>
+            <TabsTrigger value="rhythm" className="px-3">
+              Ritim
+            </TabsTrigger>
           </TabsList>
         </Tabs>
         <Tabs value={String(weeks)} onValueChange={(v) => setWeeks(Number(v))}>
@@ -110,72 +124,78 @@ export default function Trends({
         </Tabs>
       </div>
       <ErrorText>{error}</ErrorText>
-      {data && data.projects.length === 0 && shownKind === "categories" && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed px-4 py-2.5 text-xs text-muted-foreground">
-          <span>Henüz proje yok: proje ya da müşteri bazında süreyi görmek için bir proje ekle.</span>
-          <Button size="sm" variant="outline" onClick={onAddProject}>
-            <Plus /> Proje ekle
-          </Button>
-        </div>
-      )}
+      {shownKind === "rhythm" ? (
+        <RhythmPanel rhythm={rhythm} tags={tags} weeks={weeks} />
+      ) : (
+        <>
+          {data && data.projects.length === 0 && shownKind === "categories" && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed px-4 py-2.5 text-xs text-muted-foreground">
+              <span>Henüz proje yok: proje ya da müşteri bazında süreyi görmek için bir proje ekle.</span>
+              <Button size="sm" variant="outline" onClick={onAddProject}>
+                <Plus /> Proje ekle
+              </Button>
+            </div>
+          )}
 
-      {data && series.length === 0 ? (
-        shownKind === "projects" ? (
-          <div className="space-y-3 rounded-xl border bg-card px-5 py-4 shadow-xs">
-            <p className="text-sm text-muted-foreground">
-              Henüz bir projeye düşen süre yok. Proje, pencere başlığında geçen bir sözcükle (örn. proje ya da müşteri
-              adı) uygulamalar arası çalışmayı toplar.
-            </p>
-            <Button size="sm" onClick={onAddProject}>
-              <Plus /> Proje ekle
-            </Button>
-          </div>
-        ) : (
-          <p className="px-1 text-sm text-muted-foreground">Bu dönemde kayıt yok.</p>
-        )
-      ) : data ? (
-        <section className="space-y-2">
-          <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)_88px_88px] items-end gap-3 px-4 text-[11px] text-muted-foreground">
-            <span>{shownKind === "projects" ? "Proje" : "Kategori"}</span>
-            <span className="flex justify-between tabular">
-              <span>{formatDate(new Date(data.periods[0]))}</span>
-              <span>bu hafta</span>
-            </span>
-            <span className="text-right">Bu hafta</span>
-            <span className="text-right" title="İlk kayıttan bu yana tamamlanmış haftaların ortalaması">
-              Haftalık ort.
-            </span>
-          </div>
-          <ul className="divide-y rounded-xl border bg-card shadow-xs">
-            {series.map((s) => {
-              const tag = s.id ? tags.get(s.id) : undefined;
-              const name = tag?.name ?? (shownKind === "projects" ? "Projesiz" : UNCATEGORIZED);
-              return (
-                <Row
-                  key={s.id ?? "\u0000none"}
-                  name={name}
-                  color={tagColor(tag)}
-                  seconds={s.seconds}
-                  format={shownKind === "projects" && sheet ? (v) => formatHours(v / 3600) : formatDuration}
-                  periods={data.periods}
-                  max={max}
-                  target={shownKind === "projects" && s.id ? targets.get(s.id) : undefined}
-                  // Kategoriler uygulama kurallarıyla tanımlı: adlarıyla aramak bir şey bulmaz.
-                  onSearch={tag?.kind === "project" ? () => onSearch(patterns.get(tag.id) ?? tag.name) : undefined}
-                />
-              );
-            })}
-          </ul>
-          <p className="px-1 text-xs text-muted-foreground">
-            {shownKind === "projects" && sheet
-              ? "Çubuklar haftalık zaman çizelgesi saati (tüm satırlarda aynı ölçek); soluk olan süren hafta."
-              : "Çubuklar haftalık süre (tüm satırlarda aynı ölçek); soluk olan süren hafta."}
-            {shownKind === "projects" && " Proje adına tıklayınca o projenin pencerelerini arar."}
-          </p>
-        </section>
-      ) : null}
-      {data && budgets && shownKind === "projects" && budgets.projects.length + budgets.clients.length > 0 && (
-        <BudgetSection data={data} budgets={budgets} tags={tags} clients={clients} links={links} weeks={weeks} />
+          {data && series.length === 0 ? (
+            shownKind === "projects" ? (
+              <div className="space-y-3 rounded-xl border bg-card px-5 py-4 shadow-xs">
+                <p className="text-sm text-muted-foreground">
+                  Henüz bir projeye düşen süre yok. Proje, pencere başlığında geçen bir sözcükle (örn. proje ya da
+                  müşteri adı) uygulamalar arası çalışmayı toplar.
+                </p>
+                <Button size="sm" onClick={onAddProject}>
+                  <Plus /> Proje ekle
+                </Button>
+              </div>
+            ) : (
+              <p className="px-1 text-sm text-muted-foreground">Bu dönemde kayıt yok.</p>
+            )
+          ) : data ? (
+            <section className="space-y-2">
+              <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)_88px_88px] items-end gap-3 px-4 text-[11px] text-muted-foreground">
+                <span>{shownKind === "projects" ? "Proje" : "Kategori"}</span>
+                <span className="flex justify-between tabular">
+                  <span>{formatDate(new Date(data.periods[0]))}</span>
+                  <span>bu hafta</span>
+                </span>
+                <span className="text-right">Bu hafta</span>
+                <span className="text-right" title="İlk kayıttan bu yana tamamlanmış haftaların ortalaması">
+                  Haftalık ort.
+                </span>
+              </div>
+              <ul className="divide-y rounded-xl border bg-card shadow-xs">
+                {series.map((s) => {
+                  const tag = s.id ? tags.get(s.id) : undefined;
+                  const name = tag?.name ?? (shownKind === "projects" ? "Projesiz" : UNCATEGORIZED);
+                  return (
+                    <Row
+                      key={s.id ?? "\u0000none"}
+                      name={name}
+                      color={tagColor(tag)}
+                      seconds={s.seconds}
+                      format={shownKind === "projects" && sheet ? (v) => formatHours(v / 3600) : formatDuration}
+                      periods={data.periods}
+                      max={max}
+                      target={shownKind === "projects" && s.id ? targets.get(s.id) : undefined}
+                      // Kategoriler uygulama kurallarıyla tanımlı: adlarıyla aramak bir şey bulmaz.
+                      onSearch={tag?.kind === "project" ? () => onSearch(patterns.get(tag.id) ?? tag.name) : undefined}
+                    />
+                  );
+                })}
+              </ul>
+              <p className="px-1 text-xs text-muted-foreground">
+                {shownKind === "projects" && sheet
+                  ? "Çubuklar haftalık zaman çizelgesi saati (tüm satırlarda aynı ölçek); soluk olan süren hafta."
+                  : "Çubuklar haftalık süre (tüm satırlarda aynı ölçek); soluk olan süren hafta."}
+                {shownKind === "projects" && " Proje adına tıklayınca o projenin pencerelerini arar."}
+              </p>
+            </section>
+          ) : null}
+          {data && budgets && shownKind === "projects" && budgets.projects.length + budgets.clients.length > 0 && (
+            <BudgetSection data={data} budgets={budgets} tags={tags} clients={clients} links={links} weeks={weeks} />
+          )}
+        </>
       )}
     </Page>
   );
@@ -353,6 +373,7 @@ function BurnRow({
   dayHours: number;
 }) {
   const [hover, setHover] = useState<number | null>(null);
+  const [simPace, setSimPace] = useState<number | null>(null);
   const points = burnDown(usage.budgetSeconds, usage.usedSeconds, weekly);
   const remaining = points[points.length - 1];
   const top = Math.max(usage.budgetSeconds, ...points);
@@ -361,6 +382,11 @@ function BurnRow({
   const x = (i: number) => (i / Math.max(1, points.length - 1)) * 100;
   const line = budgetState(usage) === "over" ? "var(--destructive)" : color;
   const left = weeksLeft(remaining, weekly);
+  const remainingDays = Math.max(0, remaining / (dayHours * 3600));
+  const actualPace = left && left > 0 ? Math.min(5, Math.max(0.25, Math.round((remainingDays / left) * 4) / 4)) : 1;
+  const pace = simPace ?? actualPace;
+  const simWeeks = remainingDays > 0 && pace > 0 ? remainingDays / pace : null;
+  const finishDate = simWeeks !== null ? formatDate(addDays(today(), Math.round(simWeeks * 7))) : null;
   const days = (v: number) => formatDays(Math.abs(v), dayHours);
   const status = (v: number) => `${days(v)} ag ${v < 0 ? "aşıldı" : "kaldı"}`;
   // Nokta 0 dönemin başı, i. nokta (i-1). haftanın sonu; son nokta şimdi.
@@ -371,70 +397,102 @@ function BurnRow({
         ? "şimdi"
         : `${formatDate(addDays(new Date(periods[i - 1]), 6))} sonu`;
   return (
-    <li className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)_88px_88px] items-center gap-3 px-4 py-2.5">
-      <span className="flex min-w-0 items-center gap-2">
-        <i className="size-2 shrink-0 rounded-full" style={{ background: color }} />
-        <span className="min-w-0">
-          <span className="block truncate text-[13px] font-medium">{name}</span>
-          <span className="block text-[11px] text-muted-foreground tabular">
-            {days(usage.usedSeconds)} / {days(usage.budgetSeconds)} ag · %{Math.round(budgetRatio(usage) * 100)}
+    <li className="space-y-2 px-4 py-2.5">
+      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)_88px_88px] items-center gap-3">
+        <span className="flex min-w-0 items-center gap-2">
+          <i className="size-2 shrink-0 rounded-full" style={{ background: color }} />
+          <span className="min-w-0">
+            <span className="block truncate text-[13px] font-medium">{name}</span>
+            <span className="block text-[11px] text-muted-foreground tabular">
+              {days(usage.usedSeconds)} / {days(usage.budgetSeconds)} ag · %{Math.round(budgetRatio(usage) * 100)}
+            </span>
           </span>
         </span>
-      </span>
-      <span className="relative h-9" onMouseLeave={() => setHover(null)}>
-        <svg viewBox="0 0 100 36" preserveAspectRatio="none" className="absolute inset-0 size-full overflow-visible">
-          {bottom < 0 && (
-            <line
-              x1={0}
-              x2={100}
-              y1={y(0)}
-              y2={y(0)}
-              stroke="var(--border)"
-              strokeDasharray="2 2"
+        <span className="relative h-9" onMouseLeave={() => setHover(null)}>
+          <svg viewBox="0 0 100 36" preserveAspectRatio="none" className="absolute inset-0 size-full overflow-visible">
+            {bottom < 0 && (
+              <line
+                x1={0}
+                x2={100}
+                y1={y(0)}
+                y2={y(0)}
+                stroke="var(--border)"
+                strokeDasharray="2 2"
+                vectorEffect="non-scaling-stroke"
+              />
+            )}
+            <polyline
+              points={points.map((v, i) => `${x(i)},${y(v)}`).join(" ")}
+              fill="none"
+              stroke={line}
+              strokeWidth={2}
+              strokeLinejoin="round"
+              strokeLinecap="round"
               vectorEffect="non-scaling-stroke"
             />
-          )}
-          <polyline
-            points={points.map((v, i) => `${x(i)},${y(v)}`).join(" ")}
-            fill="none"
-            stroke={line}
-            strokeWidth={2}
-            strokeLinejoin="round"
-            strokeLinecap="round"
-            vectorEffect="non-scaling-stroke"
-          />
-        </svg>
-        {hover !== null && (
-          <i
-            className="pointer-events-none absolute size-2 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-card"
-            style={{ left: `${x(hover)}%`, top: `${(y(points[hover]) / 36) * 100}%`, background: line }}
-          />
-        )}
-        <span className="absolute inset-0 flex">
-          {points.map((v, i) => (
-            <span
-              key={i}
-              className="h-full flex-1"
-              onMouseEnter={() => setHover(i)}
-              aria-label={`${pointLabel(i)}: ${status(v)}`}
+          </svg>
+          {hover !== null && (
+            <i
+              className="pointer-events-none absolute size-2 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-card"
+              style={{ left: `${x(hover)}%`, top: `${(y(points[hover]) / 36) * 100}%`, background: line }}
             />
-          ))}
-        </span>
-      </span>
-      {hover !== null ? (
-        <span className="col-span-2 text-right text-xs tabular">
-          <span className="text-muted-foreground">{pointLabel(hover)} · </span>
-          {status(points[hover])}
-        </span>
-      ) : (
-        <>
-          <span className={cn("text-right text-[13px] tabular", remaining < 0 && "text-destructive")}>
-            {remaining < 0 ? `−${days(remaining)}` : days(remaining)} ag
+          )}
+          <span className="absolute inset-0 flex">
+            {points.map((v, i) => (
+              <span
+                key={i}
+                className="h-full flex-1"
+                onMouseEnter={() => setHover(i)}
+                aria-label={`${pointLabel(i)}: ${status(v)}`}
+              />
+            ))}
           </span>
-          <span className="text-right text-[13px] text-muted-foreground tabular">
-            {left === null ? "—" : left < 1 ? "<1 hafta" : `~${Math.round(left)} hafta`}
+        </span>
+        {hover !== null ? (
+          <span className="col-span-2 text-right text-xs tabular">
+            <span className="text-muted-foreground">{pointLabel(hover)} · </span>
+            {status(points[hover])}
           </span>
-        </>
+        ) : (
+          <>
+            <span className={cn("text-right text-[13px] tabular", remaining < 0 && "text-destructive")}>
+              {remaining < 0 ? `−${days(remaining)}` : days(remaining)} ag
+            </span>
+            <span className="text-right text-[13px] text-muted-foreground tabular">
+              {left === null ? "—" : left < 1 ? "<1 hafta" : `~${Math.round(left)} hafta`}
+            </span>
+          </>
+        )}
+      </div>
+      {remaining > 0 && (
+        <div className="flex flex-wrap items-center gap-2.5 rounded-lg bg-muted/35 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+          <span>Simülatör:</span>
+          <input
+            type="range"
+            min={0.25}
+            max={5}
+            step={0.25}
+            value={pace}
+            onChange={(e) => setSimPace(Number(e.target.value))}
+            aria-label={`${name} haftalık çalışma hızı`}
+            className="h-1.5 w-28 accent-primary"
+          />
+          <span className="font-medium text-foreground tabular">{pace.toFixed(2).replace(".", ",")} ag/hafta</span>
+          {simWeeks !== null && finishDate && (
+            <span className="tabular">
+              → <b className="text-foreground">{finishDate}</b> (~{simWeeks < 1 ? "<1" : Math.round(simWeeks)} hafta)
+            </span>
+          )}
+          {simPace !== null && (
+            <button
+              type="button"
+              onClick={() => setSimPace(null)}
+              className="ml-auto underline underline-offset-2 hover:text-foreground"
+            >
+              gerçek hıza dön
+            </button>
+          )}
+        </div>
       )}
     </li>
   );

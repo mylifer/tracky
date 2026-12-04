@@ -944,6 +944,20 @@ pub async fn repair_data(app: AppHandle) -> CmdResult<tracky_core::store::Repair
     .map_err(err)?
 }
 
+/// Son `days` gündeki çalışma ritmi (7×24 ısı haritası) ve proje parçalanma maliyeti.
+#[tauri::command]
+pub async fn rhythm(app: AppHandle, days: u32) -> CmdResult<tracky_core::rhythm::RhythmReport> {
+    let days = i64::from(days.clamp(7, 180));
+    tauri::async_runtime::spawn_blocking(move || {
+        let to = chrono::Utc::now();
+        let from = to - chrono::Duration::days(days);
+        let shared = app.state::<Shared>();
+        lock(&shared.store).rhythm(from, to).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
 /// Verilen pencere başlığı, uygulama ya da web adresi için hangi kuralların öncelik sırasıyla
 /// eşleşeceğini gösterir (kural test / öncelik simülatörü).
 #[tauri::command]
