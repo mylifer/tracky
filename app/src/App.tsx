@@ -22,6 +22,7 @@ import {
 } from "./lib/dates";
 import { friendlyError } from "./lib/feedback";
 import { activeProjects } from "./lib/tags";
+import { prefetchInsights } from "./lib/insights";
 import { applyPlatform, useTheme, type ThemePref } from "./lib/theme";
 import { useUpdate } from "./lib/useUpdate";
 import type { Mode, View } from "./lib/views";
@@ -168,6 +169,16 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
       () => {},
     );
   }, [view]);
+  // Açılıştan kısa süre sonra Müşteriler, Projeler ve Eğilimler önbelleğini arka planda ısıt.
+  useEffect(() => {
+    const id = setTimeout(() => {
+      prefetchInsights("month");
+      void import("./pages/ClientsPage");
+      void import("./pages/ProjectsPage");
+      void import("./pages/Trends").then((m) => m.prefetchTrends(8));
+    }, 1200);
+    return () => clearTimeout(id);
+  }, []);
   const [projects, setProjects] = useState<Tag[]>([]);
   useEffect(() => {
     if (palette)

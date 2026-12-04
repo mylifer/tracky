@@ -269,6 +269,53 @@ function periodKey(period: Period): string {
   return typeof period === "string" ? period : `${period.start}:${period.end}`;
 }
 
+async function fetchInsights(period: Period): Promise<Insights> {
+  const now = new Date();
+  const { cur, prev, versus } = periodRanges(period, now);
+  const report = (r: Range) => api.report(isoDate(r.start), r.days, false, r.until?.toISOString());
+  const toMap = (buckets: { id: string | null; seconds: number }[]) =>
+    new Map(buckets.flatMap((b) => (b.id ? [[b.id, b.seconds] as const] : [])));
+  const expectedPeriods = weekPeriodStarts(WEEKS);
+  const [t, trends, budgets, c, p, sheet] = await Promise.all([
+    api.taxonomy(),
+    api.trends(WEEKS),
+    api.budgets().catch(() => null),
+    report(cur),
+    report(prev),
+    fromTimesheet(cur, prev, expectedPeriods, now).catch(() => null),
+  ]);
+  const weekly = new Map<string, number[]>();
+  for (const s of trends.projects) if (s.id) weekly.set(s.id, s.seconds);
+  const tracked = toMap(c.projects);
+  return {
+    tags: t.tags,
+    projects: t.tags.filter((x) => x.kind === "project"),
+    clients: t.clients,
+    links: t.projectClients,
+    rules: t.rules,
+    budgets,
+    source: sheet ? "timesheet" : "tracked",
+    periods: trends.periods,
+    weekly: sheet?.weekly ?? weekly,
+    cur: sheet?.cur ?? tracked,
+    prev: sheet?.prev ?? toMap(p.projects),
+    tracked,
+    versus,
+  };
+}
+
+/** Arka planda Müşteriler ve Projeler önbelleğini sessizce doldurur (ilk açılış 0 ms olsun). */
+export function prefetchInsights(period: Period = "month"): void {
+  const key = periodKey(period);
+  const cached = insightsCache.get(key);
+  if (cached && cached.version === insightsVersion && Date.now() - cached.at < FRESH_MS) return;
+  const fetchVersion = insightsVersion;
+  fetchInsights(period).then(
+    (next) => insightsCache.set(key, { data: next, version: fetchVersion, at: Date.now() }),
+    () => {},
+  );
+}
+
 /** Müşteriler ve Projeler sayfalarının verisi; önbellekten anında açılır, değişince arka planda yenilenir. */
 export function useInsights(period: Period) {
   const key = periodKey(period);
@@ -288,42 +335,11 @@ export function useInsights(period: Period) {
     if (cached && cached.version === insightsVersion && Date.now() - cached.at < FRESH_MS) return;
 
     let live = true;
-    const now = new Date();
-    const { cur, prev, versus } = periodRanges(period, now);
-    const report = (r: Range) => api.report(isoDate(r.start), r.days, false, r.until?.toISOString());
-    const toMap = (buckets: { id: string | null; seconds: number }[]) =>
-      new Map(buckets.flatMap((b) => (b.id ? [[b.id, b.seconds] as const] : [])));
-    const expectedPeriods = weekPeriodStarts(WEEKS);
     const fetchVersion = insightsVersion;
 
-    Promise.all([
-      api.taxonomy(),
-      api.trends(WEEKS),
-      api.budgets().catch(() => null),
-      report(cur),
-      report(prev),
-      fromTimesheet(cur, prev, expectedPeriods, now).catch(() => null),
-    ]).then(
-      ([t, trends, budgets, c, p, sheet]) => {
+    fetchInsights(period).then(
+      (next) => {
         if (!live) return;
-        const weekly = new Map<string, number[]>();
-        for (const s of trends.projects) if (s.id) weekly.set(s.id, s.seconds);
-        const tracked = toMap(c.projects);
-        const next: Insights = {
-          tags: t.tags,
-          projects: t.tags.filter((x) => x.kind === "project"),
-          clients: t.clients,
-          links: t.projectClients,
-          rules: t.rules,
-          budgets,
-          source: sheet ? "timesheet" : "tracked",
-          periods: trends.periods,
-          weekly: sheet?.weekly ?? weekly,
-          cur: sheet?.cur ?? tracked,
-          prev: sheet?.prev ?? toMap(p.projects),
-          tracked,
-          versus,
-        };
         insightsCache.set(key, { data: next, version: fetchVersion, at: Date.now() });
         setData(next);
         setError(null);
