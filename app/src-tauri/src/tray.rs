@@ -102,7 +102,7 @@ pub fn create(app: &AppHandle, autostart: bool) -> tauri::Result<()> {
             &MenuItem::with_id(app, "pause_tomorrow", "Yarına kadar", true, None::<&str>)?,
         ],
     )?;
-    let open = MenuItem::with_id(app, "open", "Raporu Aç", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "Uygulamayı Aç", true, None::<&str>)?;
     let review = MenuItem::with_id(
         app,
         "review",
@@ -134,13 +134,14 @@ pub fn create(app: &AppHandle, autostart: bool) -> tauri::Result<()> {
     let menu = Menu::with_items(
         app,
         &[
+            &open,
+            &PredefinedMenuItem::separator(app)?,
             &today,
             &current,
             &budget,
             &PredefinedMenuItem::separator(app)?,
             &pause,
             &pause_for,
-            &open,
             &review,
             &timesheet,
             &budgets_open,
