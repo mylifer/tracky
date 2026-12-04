@@ -168,7 +168,7 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
       (g) => setDailyHours(g.dailyHours),
       () => {},
     );
-  }, [view]);
+  }, []);
   // Açılıştan kısa süre sonra Müşteriler, Projeler ve Eğilimler önbelleğini arka planda ısıt.
   useEffect(() => {
     const id = setTimeout(() => {
