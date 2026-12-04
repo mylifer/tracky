@@ -90,12 +90,13 @@ pub const SYNCED_SETTINGS: &[&str] = &[
     "ignored_unassigned",
     "meeting_attendance",
     "closed_days",
+    "calendar_urls",
 ];
 
 /// Parça parça şekle ([`table_fingerprints`]) geçilmeden önce eklenmiş tablo ve ayarlar:
 /// [`legacy_fingerprint`] bunlarsız hesaplanır.
 const AFTER_LEGACY_TABLES: &[&str] = &["calls", "timesheet_marks", "plan_blocks"];
-const AFTER_LEGACY_SETTINGS: &[&str] = &["meeting_attendance", "closed_days"];
+const AFTER_LEGACY_SETTINGS: &[&str] = &["meeting_attendance", "closed_days", "calendar_urls"];
 /// Parça parça şekle geçildikten sonra eklenen sütunlar: [`legacy_fingerprint`] bunlarsız.
 const AFTER_LEGACY_COLUMNS: &[&str] = &["passive"];
 

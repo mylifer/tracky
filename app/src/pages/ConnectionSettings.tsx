@@ -34,8 +34,8 @@ export function ConnectionsSettings() {
       description="Toplantıların geldiği Outlook takvimi ve zaman çizelgesi tablolarını okuyan Google hesabı."
     >
       <SettingBlock
-        label="Outlook takvimi"
-        hint="Toplantılar zaman çizelgesine girer: konusu bir projenin kuralına uyan toplantı o projeye yazılır."
+        label="Takvimler (ICS)"
+        hint="Outlook, Google veya müşteri takvimlerinin ICS bağlantıları: konusu bir projenin kuralına uyan toplantılar o projeye yazılır."
       >
         <CalendarConnect />
       </SettingBlock>
@@ -49,7 +49,7 @@ export function ConnectionsSettings() {
   );
 }
 
-/** Outlook takviminin yayımlanan ICS bağlantısı: bağla, yenile, kaldır. */
+/** Takvimlerin yayımlanan ICS bağlantıları (birden çok takvim eklenebilir): ekle, yenile, kaldır. */
 export function CalendarConnect() {
   const [status, setStatus] = useState<CalendarStatus | null>(null);
   const [url, setUrl] = useState("");
@@ -57,74 +57,106 @@ export function CalendarConnect() {
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     api.calendarStatus().then(
-      (s) => {
-        setStatus(s);
-        setUrl(s.url ?? "");
-      },
+      (s) => setStatus(s),
       (e) => setError(friendlyError(e)),
     );
   }, []);
   useTauriEvent(api.onCalendar, setStatus);
-  const save = async (next: string | null) => {
+  const urls = status?.urls ?? (status?.url ? [status.url] : []);
+  const add = async () => {
     setBusy(true);
     setError(null);
     try {
-      const s = await api.setCalendarUrl(next);
+      const s = await api.addCalendarUrl(url);
       setStatus(s);
-      setUrl(s.url ?? "");
+      setUrl("");
     } catch (e) {
       setError(friendlyError(e));
     } finally {
       setBusy(false);
     }
   };
+  const remove = async (target: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      setStatus(await api.removeCalendarUrl(target));
+    } catch (e) {
+      setError(friendlyError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const hostOf = (u: string) => {
+    try {
+      const parsed = new URL(u);
+      const tail = parsed.pathname.split("/").filter(Boolean).pop() ?? "";
+      return `${parsed.host}${tail ? ` · …/${tail.slice(-16)}` : ""}`;
+    } catch {
+      return u.slice(0, 48);
+    }
+  };
   const last = status?.last;
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-2">
+      {urls.length > 0 && (
+        <ul className="space-y-1">
+          {urls.map((u, i) => (
+            <li
+              key={u}
+              className="flex items-center justify-between gap-2 rounded-md border bg-muted/30 px-2.5 py-1.5 text-xs"
+            >
+              <span className="min-w-0 truncate text-muted-foreground" title={u}>
+                <CalendarDays className="mr-1.5 inline size-3.5 align-[-2px]" />
+                <span className="font-medium text-foreground">Takvim {i + 1}</span> · {hostOf(u)}
+              </span>
+              <Button size="sm" variant="ghost" className="h-6 px-2 text-xs" disabled={busy} onClick={() => remove(u)}>
+                Kaldır
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         <Input
           className="h-8 min-w-0 flex-1 text-xs"
           placeholder="https://outlook.office365.com/owa/calendar/…/calendar.ics"
           value={url}
           onChange={(e) => setUrl(e.target.value)}
-          aria-label="Outlook takviminin ICS bağlantısı"
+          onKeyDown={(e) => e.key === "Enter" && url.trim() && !busy && add()}
+          aria-label="Takvim ICS bağlantısı"
         />
-        <Button size="sm" disabled={busy || !url.trim() || url === status?.url} onClick={() => save(url)}>
-          {busy ? "Okunuyor…" : status?.url ? "Değiştir" : "Bağla"}
+        <Button size="sm" disabled={busy || !url.trim()} onClick={add}>
+          {busy ? "Okunuyor…" : urls.length > 0 ? "Takvim ekle" : "Bağla"}
         </Button>
-        {status?.url && (
-          <>
-            <Button
-              size="sm"
-              variant="ghost"
-              aria-label="Takvimi yenile"
-              onClick={() => {
-                setError(null);
-                api.refreshCalendar().catch((e) => setError(friendlyError(e)));
-              }}
-            >
-              <RefreshCw />
-            </Button>
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => save(null)}>
-              Kaldır
-            </Button>
-          </>
+        {urls.length > 0 && (
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label="Takvimleri yenile"
+            onClick={() => {
+              setError(null);
+              api.refreshCalendar().catch((e) => setError(friendlyError(e)));
+            }}
+          >
+            <RefreshCw />
+          </Button>
         )}
       </div>
       <ErrorText>{error}</ErrorText>
-      {status?.url ? (
+      {urls.length > 0 ? (
         <p className={cn("text-[11px]", last && !last.ok ? "text-destructive" : "text-muted-foreground")}>
           <CalendarDays className="mr-1 inline size-3 align-[-2px]" />
           {last
             ? `${last.ok ? "Okundu" : "Okunamadı"} ${timeFmt.format(new Date(last.at))}: ${last.message}`
-            : `${status.events} etkinlik`}
+            : `${status?.events ?? 0} etkinlik`}
           {last && !last.ok
-            ? ` · Birkaç dakika içinde yeniden denenecek.${status.lastOk ? ` Toplantılar ${sinceFmt(status.lastOk)} okunan takvimden.` : ""}`
+            ? ` · Birkaç dakika içinde yeniden denenecek.${status?.lastOk ? ` Toplantılar ${sinceFmt(status.lastOk)} okunan takvimden.` : ""}`
             : " · 15 dakikada bir yenilenir. Projesi bulunamayan toplantılar zaman çizelgesinde gün kartında atanır."}
-          {status.ignored > 0 && (
+          {(status?.ignored ?? 0) > 0 && (
             <>
               {" "}
-              {status.ignored} toplantı yoksayıldı ·{" "}
+              {status!.ignored} toplantı yoksayıldı ·{" "}
               <button
                 className="underline underline-offset-2"
                 onClick={async () => {
@@ -143,9 +175,8 @@ export function CalendarConnect() {
         </p>
       ) : (
         <p className="text-[11px] text-muted-foreground">
-          Outlook web'de <b>Ayarlar → Takvim → Paylaşılan takvimler → Takvim yayımla</b>: takvimi seç, "Tüm ayrıntıları
-          görebilir", Yayımla; çıkan <b>ICS</b> bağlantısını buraya yapıştır. Bağlantıyı bilen herkes takvimi görebilir;
-          kimseyle paylaşma.
+          Outlook web'de <b>Ayarlar → Takvim → Paylaşılan takvimler → Takvim yayımla</b> (veya Google Takvim'de{" "}
+          <b>Gizli iCal adresi</b>): çıkan <b>ICS</b> bağlantısını buraya yapıştır. Birden fazla takvim ekleyebilirsin.
         </p>
       )}
     </div>
