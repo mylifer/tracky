@@ -658,12 +658,11 @@ impl Store {
         clients.sort_by(|a, b| a.0.cmp(&b.0));
         let project_clients = self.project_clients()?;
 
-        let contracts: HashMap<String, crate::budget::ClientContract> =
-            self.setting("client_contracts")?.unwrap_or_default();
-        let monthly_clients: HashSet<String> = contracts
-            .into_iter()
-            .filter(|(_, c)| c.period == crate::budget::BudgetPeriod::Monthly)
-            .map(|(id, _)| id)
+        // Tüm müşteri bütçeleri (ve bağlı projeleri) aylık yenilenen bütçe olarak hesaplanır.
+        let monthly_clients: HashSet<String> = clients
+            .iter()
+            .map(|(id, _)| id.clone())
+            .chain(project_clients.values().cloned())
             .collect();
 
         let used_all = if projects.is_empty() && clients.is_empty() {

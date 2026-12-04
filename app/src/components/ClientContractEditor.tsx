@@ -1,16 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
-import type { BudgetPeriod, BudgetUsage, Client, ClientContract, ContractExtraItem, Tag } from "../api";
+import type { BudgetUsage, Client, ClientContract, ContractExtraItem, Tag } from "../api";
 import { tagColor } from "../lib/tags";
 import { cn } from "../lib/utils";
-import { BudgetMeter, budgetPeriodLabel } from "./Budget";
+import { BudgetMeter } from "./Budget";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 
 const CURRENCIES = [
-  { code: "TRY", symbol: "₺", label: "TRY (₺)" },
-  { code: "USD", symbol: "$", label: "USD ($)" },
-  { code: "EUR", symbol: "€", label: "EUR (€)" },
+  { code: "TRY", label: "TRY (₺)" },
+  { code: "USD", label: "USD ($)" },
+  { code: "EUR", label: "EUR (€)" },
 ] as const;
 
 const WEEKS_PER_MONTH = 4.33;
@@ -75,11 +75,9 @@ export function ClientContractEditor({
   onSave: (contract: ClientContract | null) => Promise<void>;
   onOpenProject: (id: string) => void;
 }) {
-  const defaultPeriod: BudgetPeriod = contract?.period ?? (contract ? "total" : "monthly");
   const initialTotal = contract?.totalDays ?? client.budgetDays ?? null;
 
-  const [period, setPeriod] = useState<BudgetPeriod>(defaultPeriod);
-  const [totalDays, setTotalDays] = useState(numStr(initialTotal));
+  const [monthlyDays, setMonthlyDays] = useState(numStr(initialTotal));
   const [weeklyDays, setWeeklyDays] = useState(numStr(contract?.weeklyDays));
   const [dailyRate, setDailyRate] = useState(numStr(contract?.dailyRate));
   const [monthlyInvoice, setMonthlyInvoice] = useState(numStr(contract?.monthlyInvoice));
@@ -97,12 +95,9 @@ export function ClientContractEditor({
   );
   const [saving, setSaving] = useState(false);
 
-  // Müşteri veya başka cihazdan gelen sözleşme değiştiğinde formu eşitle.
   useEffect(() => {
-    const p: BudgetPeriod = contract?.period ?? (contract ? "total" : "monthly");
     const t = contract?.totalDays ?? client.budgetDays ?? null;
-    setPeriod(p);
-    setTotalDays(numStr(t));
+    setMonthlyDays(numStr(t));
     setWeeklyDays(numStr(contract?.weeklyDays));
     setDailyRate(numStr(contract?.dailyRate));
     setMonthlyInvoice(numStr(contract?.monthlyInvoice));
@@ -118,21 +113,15 @@ export function ClientContractEditor({
     );
   }, [client.id, client.budgetDays, contract]);
 
-  /** Aylık adam-gün hesabı: aylık modda girilen bütçe (yoksa haftalık × 4,33), toplam modda haftalık × 4,33. */
-  function monthlyDaysFor(p: BudgetPeriod, totalStr: string, weeklyStr: string): number | null {
-    const w = parseNum(weeklyStr);
-    const t = parseNum(totalStr);
-    if (p === "monthly") {
-      if (t != null && t > 0) return t;
-      if (w != null && w > 0) return round1(w * WEEKS_PER_MONTH);
-      return null;
-    }
+  function effectiveDays(mStr: string, wStr: string): number | null {
+    const m = parseNum(mStr);
+    if (m != null && m > 0) return m;
+    const w = parseNum(wStr);
     if (w != null && w > 0) return round1(w * WEEKS_PER_MONTH);
     return null;
   }
 
-  /** Gün sayısı değiştiğinde günlük ücret ↔ aylık fatura alanını çift yönlü güncelle. */
-  function syncPriceForDays(days: number | null, source: PriceSource, curDaily: string, curMonthly: string) {
+  function syncPrice(days: number | null, source: PriceSource, curDaily: string, curMonthly: string) {
     if (!days || days <= 0) return;
     if (source === "monthly") {
       const m = parseNum(curMonthly);
@@ -143,41 +132,34 @@ export function ClientContractEditor({
     }
   }
 
-  function handlePeriodChange(next: BudgetPeriod) {
-    setPeriod(next);
-    const w = parseNum(weeklyDays);
-    let nextTotal = totalDays;
-    if (next === "monthly" && w != null && w > 0 && !totalDays.trim()) {
-      nextTotal = numStr(round1(w * WEEKS_PER_MONTH));
-      setTotalDays(nextTotal);
-    }
-    const mDays = monthlyDaysFor(next, nextTotal, weeklyDays);
-    syncPriceForDays(mDays, priceSource, dailyRate, monthlyInvoice);
-  }
-
-  function handleWeeklyDaysChange(val: string) {
+  function handleWeeklyChange(val: string) {
     setWeeklyDays(val);
     const w = parseNum(val);
     if (w != null && w > 0) {
-      const autoMonthlyDays = round1(w * WEEKS_PER_MONTH);
-      let nextTotal = totalDays;
-      if (period === "monthly") {
-        nextTotal = numStr(autoMonthlyDays);
-        setTotalDays(nextTotal);
-      }
-      const effectiveMonthlyDays = period === "monthly" ? autoMonthlyDays : autoMonthlyDays;
-      syncPriceForDays(effectiveMonthlyDays, priceSource, dailyRate, monthlyInvoice);
+      const autoDays = round1(w * WEEKS_PER_MONTH);
+      setMonthlyDays(numStr(autoDays));
+      syncPrice(autoDays, priceSource, dailyRate, monthlyInvoice);
     }
   }
 
-  function handleTotalDaysChange(val: string) {
-    setTotalDays(val);
-    const t = parseNum(val);
-    if (period === "monthly" && t != null && t > 0) {
-      if (!weeklyDays.trim()) {
-        setWeeklyDays(numStr(round1(t / WEEKS_PER_MONTH)));
-      }
-      syncPriceForDays(t, priceSource, dailyRate, monthlyInvoice);
+  function handleMonthlyDaysChange(val: string) {
+    setMonthlyDays(val);
+    const d = parseNum(val);
+    if (d != null && d > 0) {
+      if (!weeklyDays.trim()) setWeeklyDays(numStr(round1(d / WEEKS_PER_MONTH)));
+      syncPrice(d, priceSource, dailyRate, monthlyInvoice);
+    }
+  }
+
+  function handleMonthlyInvoiceChange(val: string) {
+    setMonthlyInvoice(val);
+    setPriceSource("monthly");
+    const inv = parseNum(val);
+    const days = effectiveDays(monthlyDays, weeklyDays);
+    if (inv != null && inv > 0 && days != null && days > 0) {
+      setDailyRate(numStr(round2(inv / days)));
+    } else if (!val.trim()) {
+      setDailyRate("");
     }
   }
 
@@ -185,112 +167,73 @@ export function ClientContractEditor({
     setDailyRate(val);
     setPriceSource("daily");
     const r = parseNum(val);
-    const mDays = monthlyDaysFor(period, totalDays, weeklyDays);
-    if (r != null && r > 0 && mDays != null && mDays > 0) {
-      setMonthlyInvoice(numStr(round2(r * mDays)));
+    const days = effectiveDays(monthlyDays, weeklyDays);
+    if (r != null && r > 0 && days != null && days > 0) {
+      setMonthlyInvoice(numStr(round2(r * days)));
     } else if (!val.trim()) {
       setMonthlyInvoice("");
     }
   }
 
-  function handleMonthlyInvoiceChange(val: string) {
-    setMonthlyInvoice(val);
-    setPriceSource("monthly");
-    const m = parseNum(val);
-    const mDays = monthlyDaysFor(period, totalDays, weeklyDays);
-    if (m != null && m > 0 && mDays != null && mDays > 0) {
-      setDailyRate(numStr(round2(m / mDays)));
-    } else if (!val.trim()) {
-      setDailyRate("");
-    }
-  }
-
   const parsed = useMemo(() => {
-    const total = parseNum(totalDays);
+    const days = parseNum(monthlyDays);
     const weekly = parseNum(weeklyDays);
     const rate = parseNum(dailyRate);
-    const monthly = parseNum(monthlyInvoice);
+    const invoice = parseNum(monthlyInvoice);
     const vat = parseNum(vatRate) ?? 20;
     const extraItems: ContractExtraItem[] = items
       .map((it) => ({ label: it.label.trim(), amount: parseNum(it.amount) ?? 0 }))
       .filter((it) => it.label.length > 0 || it.amount > 0);
     const extraSum = extraItems.reduce((s, it) => s + it.amount, 0);
-    const effectiveMonthlyDays =
-      period === "monthly"
-        ? (total ?? (weekly ? round1(weekly * WEEKS_PER_MONTH) : null))
-        : weekly
-          ? round1(weekly * WEEKS_PER_MONTH)
-          : null;
-    const baseMonthly =
-      monthly ?? (rate != null && effectiveMonthlyDays != null ? round2(rate * effectiveMonthlyDays) : 0);
-    const monthlySubtotal = baseMonthly + extraSum;
-    const monthlyVat = monthlySubtotal * (vat / 100);
-    const monthlyGross = monthlySubtotal + monthlyVat;
-    const contractNet = period === "total" && total && rate ? total * rate : null;
-    const contractGross = contractNet != null ? contractNet * (1 + vat / 100) : null;
-    const estimatedWeeks = period === "total" && total && weekly && weekly > 0 ? total / weekly : null;
-    return {
-      total,
-      weekly,
-      rate,
-      monthly,
-      vat,
-      extraItems,
-      extraSum,
-      effectiveMonthlyDays,
-      baseMonthly,
-      monthlySubtotal,
-      monthlyVat,
-      monthlyGross,
-      contractNet,
-      contractGross,
-      estimatedWeeks,
-    };
-  }, [period, totalDays, weeklyDays, dailyRate, monthlyInvoice, vatRate, items]);
+    const calcDays = days ?? (weekly ? round1(weekly * WEEKS_PER_MONTH) : null);
+    const baseMonthly = invoice ?? (rate != null && calcDays != null ? round2(rate * calcDays) : 0);
+    const monthlyNet = baseMonthly + extraSum;
+    const monthlyVat = monthlyNet * (vat / 100);
+    const monthlyGross = monthlyNet + monthlyVat;
+    return { days, weekly, rate, invoice, vat, extraItems, calcDays, monthlyNet, monthlyVat, monthlyGross };
+  }, [monthlyDays, weeklyDays, dailyRate, monthlyInvoice, vatRate, items]);
 
   const dirty = useMemo(() => {
-    const prevPeriod: BudgetPeriod = contract?.period ?? (contract ? "total" : "monthly");
     const prevTotal = contract?.totalDays ?? client.budgetDays ?? null;
     const prevItems = contract?.extraItems ?? [];
     const itemsChanged =
       prevItems.length !== parsed.extraItems.length ||
       prevItems.some((p, i) => p.label !== parsed.extraItems[i]?.label || p.amount !== parsed.extraItems[i]?.amount);
     return (
-      period !== prevPeriod ||
-      (parsed.total ?? null) !== (prevTotal ?? null) ||
+      (parsed.days ?? null) !== (prevTotal ?? null) ||
       (parsed.weekly ?? null) !== (contract?.weeklyDays ?? null) ||
       (parsed.rate ?? null) !== (contract?.dailyRate ?? null) ||
-      (parsed.monthly ?? null) !== (contract?.monthlyInvoice ?? null) ||
+      (parsed.invoice ?? null) !== (contract?.monthlyInvoice ?? null) ||
       parsed.vat !== (contract?.vatRate ?? 20) ||
       currency !== (contract?.currency || "TRY") ||
       itemsChanged
     );
-  }, [contract, client.budgetDays, period, parsed, currency]);
+  }, [contract, client.budgetDays, parsed, currency]);
 
   const allocatedProjects = useMemo(() => projects.filter((p) => (p.budgetDays ?? 0) > 0), [projects]);
   const allocatedTotal = useMemo(
     () => allocatedProjects.reduce((s, p) => s + (p.budgetDays ?? 0), 0),
     [allocatedProjects],
   );
-  const effectiveTotalDays = parsed.total ?? 0;
-  const remainingDays = effectiveTotalDays - allocatedTotal;
+  const budgetDays = parsed.days ?? 0;
+  const remainingDays = budgetDays - allocatedTotal;
 
   async function handleSave() {
     setSaving(true);
     try {
       const hasAny =
-        parsed.total != null ||
+        parsed.days != null ||
         parsed.weekly != null ||
         parsed.rate != null ||
-        parsed.monthly != null ||
+        parsed.invoice != null ||
         parsed.extraItems.length > 0;
       const next: ClientContract | null = hasAny
         ? {
-            period,
-            totalDays: parsed.total,
+            period: "monthly",
+            totalDays: parsed.days,
             weeklyDays: parsed.weekly,
             dailyRate: parsed.rate,
-            monthlyInvoice: parsed.monthly,
+            monthlyInvoice: parsed.invoice,
             vatRate: parsed.vat,
             currency,
             extraItems: parsed.extraItems,
@@ -311,18 +254,14 @@ export function ClientContractEditor({
     }
   }
 
-  const hasFinancialSummary = parsed.monthlySubtotal > 0 || parsed.contractNet != null || parsed.estimatedWeeks != null;
   const hasExisting = !!contract || (client.budgetDays ?? 0) > 0;
-  const currentMonthLabel = budgetPeriodLabel("monthly");
 
   return (
     <div className="space-y-3 rounded-lg border bg-muted/20 p-3.5">
-      <div className="flex flex-wrap items-start justify-between gap-2">
+      <div className="flex items-center justify-between gap-2">
         <div>
-          <div className="text-xs font-medium text-foreground">Detaylı sözleşme bütçesi & fatura</div>
-          <div className="text-[11px] text-muted-foreground">
-            Haftalık gün, aylık fatura veya günlük ücretten ikisini gir — diğeri otomatik hesaplanır.
-          </div>
+          <div className="text-xs font-medium text-foreground">Aylık bütçe & fatura</div>
+          <div className="text-[11px] text-muted-foreground">Her ayın 1'inde otomatik yenilenir.</div>
         </div>
         <select
           value={currency}
@@ -338,58 +277,55 @@ export function ClientContractEditor({
         </select>
       </div>
 
-      {/* Bütçe dönemi seçici: Aylık vs Toplam sözleşme */}
-      <div className="flex flex-wrap items-center gap-1.5">
-        <span className="text-[11px] font-medium text-muted-foreground">Bütçe dönemi:</span>
-        <div className="inline-flex rounded-md border bg-background p-0.5 text-[11px]">
-          <button
-            type="button"
-            onClick={() => handlePeriodChange("monthly")}
-            className={cn(
-              "rounded-sm px-2.5 py-1 font-medium transition-colors",
-              period === "monthly"
-                ? "bg-primary text-primary-foreground"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            Aylık ({currentMonthLabel})
-          </button>
-          <button
-            type="button"
-            onClick={() => handlePeriodChange("total")}
-            className={cn(
-              "rounded-sm px-2.5 py-1 font-medium transition-colors",
-              period === "total" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            Toplam sözleşme (tüm zamanlar)
-          </button>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+      {/* Temiz 2x2 grid */}
+      <div className="grid grid-cols-2 gap-2.5">
         <label className="space-y-1">
           <span className="block text-[11px] font-medium text-muted-foreground">Haftalık çalışma günü</span>
           <Input
             inputMode="decimal"
             className="h-8 text-right text-xs tabular"
-            placeholder="ör. 3 veya 5"
+            placeholder="ör. 3"
             value={weeklyDays}
-            onChange={(e) => handleWeeklyDaysChange(e.target.value)}
+            onChange={(e) => handleWeeklyChange(e.target.value)}
           />
         </label>
         <label className="space-y-1">
-          <span className="block text-[11px] font-medium text-muted-foreground">
-            {period === "monthly" ? "Aylık bütçe (adam-gün)" : "Toplam bütçe (adam-gün)"}
-          </span>
+          <span className="block text-[11px] font-medium text-muted-foreground">Aylık bütçe (adam-gün)</span>
           <Input
             inputMode="decimal"
             className="h-8 text-right text-xs tabular"
-            placeholder={period === "monthly" ? "haftalık × 4,33" : "ör. 60"}
-            value={totalDays}
-            onChange={(e) => handleTotalDaysChange(e.target.value)}
+            placeholder="ör. 12"
+            value={monthlyDays}
+            onChange={(e) => handleMonthlyDaysChange(e.target.value)}
           />
         </label>
+        <div className="grid grid-cols-[1fr_4.5rem] gap-1.5">
+          <label className="space-y-1">
+            <span className="flex items-center justify-between text-[11px] font-medium text-muted-foreground">
+              <span>Aylık fatura</span>
+              {priceSource === "daily" && monthlyInvoice && (
+                <span className="text-[10px] font-normal text-primary">oto</span>
+              )}
+            </span>
+            <Input
+              inputMode="decimal"
+              className="h-8 text-right text-xs tabular"
+              placeholder="KDV hariç"
+              value={monthlyInvoice}
+              onChange={(e) => handleMonthlyInvoiceChange(e.target.value)}
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="block text-[11px] font-medium text-muted-foreground">KDV %</span>
+            <Input
+              inputMode="decimal"
+              className="h-8 text-right text-xs tabular"
+              placeholder="20"
+              value={vatRate}
+              onChange={(e) => setVatRate(e.target.value)}
+            />
+          </label>
+        </div>
         <label className="space-y-1">
           <span className="flex items-center justify-between text-[11px] font-medium text-muted-foreground">
             <span>Günlük ücret (KDV hariç)</span>
@@ -400,181 +336,96 @@ export function ClientContractEditor({
           <Input
             inputMode="decimal"
             className="h-8 text-right text-xs tabular"
-            placeholder="aylık ÷ gün"
+            placeholder="otomatik"
             value={dailyRate}
             onChange={(e) => handleDailyRateChange(e.target.value)}
           />
         </label>
-        <label className="col-span-2 space-y-1 sm:col-span-2">
-          <span className="flex items-center justify-between text-[11px] font-medium text-muted-foreground">
-            <span>Aylık toplam fatura (KDV hariç)</span>
-            {priceSource === "daily" && monthlyInvoice && (
-              <span className="text-[10px] font-normal text-primary">oto</span>
-            )}
-          </span>
-          <Input
-            inputMode="decimal"
-            className="h-8 text-right text-xs tabular"
-            placeholder="günlük × aylık gün"
-            value={monthlyInvoice}
-            onChange={(e) => handleMonthlyInvoiceChange(e.target.value)}
-          />
-        </label>
-        <label className="space-y-1">
-          <span className="block text-[11px] font-medium text-muted-foreground">KDV oranı (%)</span>
-          <Input
-            inputMode="decimal"
-            className="h-8 text-right text-xs tabular"
-            placeholder="20"
-            value={vatRate}
-            onChange={(e) => setVatRate(e.target.value)}
-          />
-        </label>
       </div>
 
-      {/* Ek fatura kalemleri */}
+      {/* Ek fatura kalemleri (boşsa tek satır) */}
       <div className="space-y-1.5">
-        <div className="flex items-center justify-between">
-          <span className="text-[11px] font-medium text-muted-foreground">Ek fatura kalemleri (KDV hariç)</span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-6 px-2 text-[11px]"
-            onClick={() =>
-              setItems((prev) => [...prev, { id: (prev[prev.length - 1]?.id ?? 0) + 1, label: "", amount: "" }])
-            }
-          >
-            <Plus className="size-3" /> Kalem ekle
-          </Button>
-        </div>
-        {items.length > 0 && (
-          <div className="space-y-1.5">
-            {items.map((it) => (
-              <div key={it.id} className="flex items-center gap-1.5">
-                <Input
-                  className="h-7 flex-1 text-xs"
-                  placeholder="Kalem adı (ör. Danışmanlık, lisans)"
-                  value={it.label}
-                  onChange={(e) =>
-                    setItems((prev) => prev.map((x) => (x.id === it.id ? { ...x, label: e.target.value } : x)))
-                  }
-                />
-                <Input
-                  inputMode="decimal"
-                  className="h-7 w-28 text-right text-xs tabular"
-                  placeholder="Tutar"
-                  value={it.amount}
-                  onChange={(e) =>
-                    setItems((prev) => prev.map((x) => (x.id === it.id ? { ...x, amount: e.target.value } : x)))
-                  }
-                />
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  className="size-7 text-muted-foreground hover:text-destructive"
-                  onClick={() => setItems((prev) => prev.filter((x) => x.id !== it.id))}
-                  aria-label="Kalemi kaldır"
-                >
-                  <Trash2 className="size-3.5" />
-                </Button>
-              </div>
-            ))}
+        {items.map((it) => (
+          <div key={it.id} className="flex items-center gap-1.5">
+            <Input
+              className="h-7 flex-1 text-xs"
+              placeholder="Ek kalem (ör. Lisans, danışmanlık)"
+              value={it.label}
+              onChange={(e) =>
+                setItems((prev) => prev.map((x) => (x.id === it.id ? { ...x, label: e.target.value } : x)))
+              }
+            />
+            <Input
+              inputMode="decimal"
+              className="h-7 w-28 text-right text-xs tabular"
+              placeholder="KDV hariç"
+              value={it.amount}
+              onChange={(e) =>
+                setItems((prev) => prev.map((x) => (x.id === it.id ? { ...x, amount: e.target.value } : x)))
+              }
+            />
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="size-7 text-muted-foreground hover:text-destructive"
+              onClick={() => setItems((prev) => prev.filter((x) => x.id !== it.id))}
+              aria-label="Kalemi kaldır"
+            >
+              <Trash2 className="size-3.5" />
+            </Button>
           </div>
-        )}
+        ))}
+        <button
+          type="button"
+          className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
+          onClick={() =>
+            setItems((prev) => [...prev, { id: (prev[prev.length - 1]?.id ?? 0) + 1, label: "", amount: "" }])
+          }
+        >
+          <Plus className="size-3" /> Ek fatura kalemi ekle
+        </button>
       </div>
 
-      {/* Canlı finansal özet */}
-      {hasFinancialSummary && (
+      {/* Kompakt aylık + yıllık özet */}
+      {parsed.monthlyNet > 0 && (
         <div className="space-y-1 rounded-md border bg-background/80 px-3 py-2 text-xs tabular">
-          {parsed.monthlySubtotal > 0 && (
-            <>
-              <div className="flex justify-between text-muted-foreground">
-                <span>
-                  Aylık ara toplam (KDV hariç
-                  {parsed.effectiveMonthlyDays != null ? ` · ${formatAg(parsed.effectiveMonthlyDays)} ag/ay` : ""})
-                </span>
-                <span>{formatMoney(parsed.monthlySubtotal, currency)}</span>
-              </div>
-              <div className="flex justify-between text-muted-foreground">
-                <span>KDV (%{formatAg(parsed.vat)})</span>
-                <span>{formatMoney(parsed.monthlyVat, currency)}</span>
-              </div>
-              <div className="flex justify-between border-t pt-1 font-medium text-foreground">
-                <span>KDV dahil aylık fatura</span>
-                <span>{formatMoney(parsed.monthlyGross, currency)}</span>
-              </div>
-            </>
-          )}
-          {parsed.contractNet != null && parsed.contractGross != null && (
-            <div className="flex justify-between pt-0.5 text-[11px] text-muted-foreground">
-              <span>Toplam sözleşme ({formatAg(parsed.total ?? 0)} ag)</span>
-              <span>
-                {formatMoney(parsed.contractNet, currency)} + KDV ={" "}
-                <strong className="font-medium text-foreground">{formatMoney(parsed.contractGross, currency)}</strong>
-              </span>
-            </div>
-          )}
-          {parsed.estimatedWeeks != null && (
-            <div className="flex justify-between text-[11px] text-muted-foreground">
-              <span>Tahmini sözleşme süresi ({formatAg(parsed.weekly ?? 0)} gün/hafta)</span>
-              <span>
-                ~{formatAg(parsed.estimatedWeeks)} hafta (~{formatAg(parsed.estimatedWeeks / WEEKS_PER_MONTH)} ay)
-              </span>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Gerçekleşen bütçe kullanımı */}
-      {budget && (
-        <div className="space-y-1">
-          <BudgetMeter usage={budget} dayHours={dayHours} color={color} />
-          <div className="text-[11px] text-muted-foreground">
-            {budget.period === "monthly"
-              ? `${budgetPeriodLabel("monthly")} içindeki gerçekleşen süre (her ayın 1'inde sıfırlanır).`
-              : "Tüm zamanlardaki toplam gerçekleşen süre. Yalnızca bu ayı ölçmek için yukarıdan Aylık seçip kaydet."}
+          <div className="flex justify-between">
+            <span className="text-muted-foreground">
+              Aylık ({formatMoney(parsed.monthlyNet, currency)} + %{formatAg(parsed.vat)} KDV)
+            </span>
+            <span className="font-medium text-foreground">{formatMoney(parsed.monthlyGross, currency)}</span>
+          </div>
+          <div className="flex justify-between text-[11px] text-muted-foreground">
+            <span>Yıllık (×12{parsed.calcDays ? ` · ${formatAg(parsed.calcDays * 12)} ag/yıl` : ""})</span>
+            <span>{formatMoney(parsed.monthlyGross * 12, currency)}</span>
           </div>
         </div>
       )}
 
-      {/* Proje dağıtım özeti */}
-      {(effectiveTotalDays > 0 || allocatedTotal > 0) && (
-        <div className="space-y-1.5 border-t pt-2.5">
+      {/* Bu ayki gerçekleşen kullanım */}
+      {budget && <BudgetMeter usage={budget} dayHours={dayHours} color={color} />}
+
+      {/* Proje bütçe dağılımı (yalnızca bütçe veya pay varsa) */}
+      {(budgetDays > 0 || allocatedTotal > 0) && (
+        <div className="space-y-1.5 border-t pt-2">
           <div className="flex items-center justify-between text-[11px]">
-            <span className="font-medium text-muted-foreground">
-              Proje bütçe dağılımı ({period === "monthly" ? "aylık" : "toplam"})
-            </span>
+            <span className="font-medium text-muted-foreground">Proje dağılımı</span>
             <span
               className={cn(
                 "tabular",
-                effectiveTotalDays > 0 && remainingDays < 0 ? "font-medium text-destructive" : "text-muted-foreground",
+                budgetDays > 0 && remainingDays < 0 ? "font-medium text-destructive" : "text-muted-foreground",
               )}
             >
               {formatAg(allocatedTotal)}
-              {effectiveTotalDays > 0 ? ` / ${formatAg(effectiveTotalDays)} ag ayrıldı` : " ag ayrıldı"}
-              {effectiveTotalDays > 0 &&
+              {budgetDays > 0 ? ` / ${formatAg(budgetDays)} ag` : " ag"}
+              {budgetDays > 0 &&
                 (remainingDays >= 0
                   ? ` · ${formatAg(remainingDays)} ag boşta`
-                  : ` · ${formatAg(-remainingDays)} ag aşım!`)}
+                  : ` · ${formatAg(-remainingDays)} ag aşım`)}
             </span>
           </div>
-          {effectiveTotalDays > 0 && (
-            <div className="flex h-2 w-full overflow-hidden rounded-full bg-muted">
-              {allocatedProjects.map((p) => {
-                const pct = Math.min(100, ((p.budgetDays ?? 0) / Math.max(effectiveTotalDays, allocatedTotal)) * 100);
-                return (
-                  <div
-                    key={p.id}
-                    style={{ width: `${pct}%`, background: tagColor(p) }}
-                    title={`${p.name}: ${formatAg(p.budgetDays ?? 0)} ag`}
-                  />
-                );
-              })}
-            </div>
-          )}
-          {allocatedProjects.length > 0 ? (
+          {allocatedProjects.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
               {allocatedProjects.map((p) => (
                 <button
@@ -582,7 +433,6 @@ export function ClientContractEditor({
                   type="button"
                   onClick={() => onOpenProject(p.id)}
                   className="inline-flex items-center gap-1.5 rounded-md border bg-background px-2 py-0.5 text-[11px] hover:bg-accent"
-                  title="Proje bütçe payını düzenle"
                 >
                   <i className="size-2 rounded-full" style={{ background: tagColor(p) }} />
                   <span className="max-w-32 truncate">{p.name}</span>
@@ -590,16 +440,11 @@ export function ClientContractEditor({
                 </button>
               ))}
             </div>
-          ) : (
-            <p className="text-[11px] text-muted-foreground">
-              Henüz hiçbir projeye pay ayrılmadı; yukarıdan bir projeye tıklayıp Kurallar ve ayarlar sekmesinden pay
-              ayırabilirsin.
-            </p>
           )}
         </div>
       )}
 
-      <div className="flex items-center justify-end gap-2 pt-1">
+      <div className="flex items-center justify-end gap-2">
         {hasExisting && (
           <Button
             type="button"
@@ -613,7 +458,7 @@ export function ClientContractEditor({
           </Button>
         )}
         <Button type="button" size="sm" className="h-7 text-xs" disabled={saving || !dirty} onClick={handleSave}>
-          {saving ? "Kaydediliyor…" : "Bütçeyi kaydet"}
+          {saving ? "Kaydediliyor…" : "Kaydet"}
         </Button>
       </div>
     </div>
