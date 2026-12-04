@@ -275,6 +275,7 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
       case "projects":
       case "categories":
       case "clients":
+      case "budgets":
         return setView(target);
     }
   }

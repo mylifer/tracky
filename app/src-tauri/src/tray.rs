@@ -23,11 +23,57 @@ const MAX_NAME: usize = 18;
 pub struct Items {
     today: MenuItem<Wry>,
     current: MenuItem<Wry>,
+    budget: MenuItem<Wry>,
     pause: MenuItem<Wry>,
     pause_for: Submenu<Wry>,
     pub autostart: CheckMenuItem<Wry>,
     update: MenuItem<Wry>,
     sync: MenuItem<Wry>,
+}
+
+/// Menü çubuğunda her tick'te SQLite kilitlememek için bütçe & hedef 60 sn önbelleklenir.
+type BudgetSnap = (
+    std::time::Instant,
+    tracky_core::budget::Budgets,
+    std::collections::HashMap<String, String>,
+    f64,
+);
+static TRAY_CACHE: Mutex<Option<BudgetSnap>> = Mutex::new(None);
+
+fn cached_budget_and_goal(
+    app: &AppHandle,
+) -> Option<(
+    tracky_core::budget::Budgets,
+    std::collections::HashMap<String, String>,
+    f64,
+)> {
+    {
+        let guard = TRAY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, b, links, goal)) = guard.as_ref()
+            && at.elapsed() < std::time::Duration::from_secs(60)
+        {
+            return Some((b.clone(), links.clone(), *goal));
+        }
+    }
+    let shared = app.try_state::<crate::tracking::Shared>()?;
+    let store = crate::lock(&shared.store);
+    let budgets = store.budgets(chrono::Utc::now()).ok()?;
+    let links = store.project_clients().unwrap_or_default();
+    let goal_hours = store
+        .setting::<serde_json::Value>("goals")
+        .ok()
+        .flatten()
+        .and_then(|v| v.get("dailyHours").and_then(|h| h.as_f64()))
+        .filter(|h| *h > 0.0 && *h <= 24.0)
+        .unwrap_or(8.0);
+    drop(store);
+    *TRAY_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((
+        std::time::Instant::now(),
+        budgets.clone(),
+        links.clone(),
+        goal_hours,
+    ));
+    Some((budgets, links, goal_hours))
 }
 
 pub struct TrayItems(pub Mutex<Option<Items>>);
@@ -43,6 +89,7 @@ pub fn items(app: &AppHandle) -> Option<Items> {
 pub fn create(app: &AppHandle, autostart: bool) -> tauri::Result<()> {
     let today = MenuItem::with_id(app, "today", "Bugün: —", false, None::<&str>)?;
     let current = MenuItem::with_id(app, "current", "Başlıyor…", false, None::<&str>)?;
+    let budget = MenuItem::with_id(app, "budget", "Bütçe: —", false, None::<&str>)?;
     let pause = MenuItem::with_id(app, "toggle_pause", "Duraklat", true, None::<&str>)?;
     let pause_for = Submenu::with_id_and_items(
         app,
@@ -65,6 +112,7 @@ pub fn create(app: &AppHandle, autostart: bool) -> tauri::Result<()> {
     )?;
     let timesheet =
         MenuItem::with_id(app, "timesheet", "Zaman Çizelgesini Aç", true, None::<&str>)?;
+    let budgets_open = MenuItem::with_id(app, "budgets", "Bütçeleri Aç", true, None::<&str>)?;
     let recent = MenuItem::with_id(
         app,
         "assign_recent",
@@ -88,12 +136,14 @@ pub fn create(app: &AppHandle, autostart: bool) -> tauri::Result<()> {
         &[
             &today,
             &current,
+            &budget,
             &PredefinedMenuItem::separator(app)?,
             &pause,
             &pause_for,
             &open,
             &review,
             &timesheet,
+            &budgets_open,
             &recent,
             &PredefinedMenuItem::separator(app)?,
             &autostart_item,
@@ -130,6 +180,7 @@ pub fn create(app: &AppHandle, autostart: bool) -> tauri::Result<()> {
         .unwrap_or_else(|e| e.into_inner()) = Some(Items {
         today,
         current,
+        budget,
         pause,
         pause_for,
         autostart: autostart_item,
@@ -150,6 +201,7 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
         "open" => crate::show_main_window(app),
         "review" => crate::navigate(app, "review"),
         "timesheet" => crate::navigate(app, "timesheet"),
+        "budgets" => crate::navigate(app, "budgets"),
         "assign_recent" => crate::navigate(app, "assign-recent"),
         "autostart" => {
             let enabled = items(app)
@@ -188,22 +240,79 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
 
 /// Menü çubuğu metnini ve menüyü duruma göre günceller.
 pub fn update(app: &AppHandle, status: &Status) {
-    let label = label(status);
+    let base_label = label(status);
+    let snap = cached_budget_and_goal(app);
+    let goal_hours = snap.as_ref().map_or(8.0, |(_, _, g)| *g);
+    let focus_pct = ((status.today_seconds as f64 / (goal_hours * 3600.0)) * 100.0).round() as i64;
+    let today_line = format!(
+        "Bugün: {} / {}sa (%{})",
+        format_duration(status.today_seconds),
+        tracky_core::budget::format_days(goal_hours),
+        focus_pct.clamp(0, 999)
+    );
+
+    // Aktif projenin (veya bağlı müşterisinin) aylık kalan bütçesi.
+    let active_budget = snap.as_ref().and_then(|(b, links, _)| {
+        let pid = status
+            .current
+            .as_ref()
+            .and_then(|c| c.project.as_ref())
+            .map(|p| p.id.as_str());
+        let usage = pid
+            .and_then(|id| b.projects.iter().find(|u| u.id == id))
+            .or_else(|| {
+                pid.and_then(|id| links.get(id))
+                    .and_then(|cid| b.clients.iter().find(|u| u.id == *cid))
+            })
+            .or_else(|| b.clients.first());
+        usage.map(|u| (u.clone(), b.day_hours))
+    });
+
+    let (title, budget_line) = if let Some((u, dh)) = active_budget {
+        let day_secs = tracky_core::budget::day_seconds(dh);
+        let used = u.used_seconds as f64 / day_secs;
+        let rem = u.budget_days - used;
+        let short_rem = if rem >= 0.0 {
+            format!("{} ag", tracky_core::budget::format_days(rem))
+        } else {
+            format!("+{} ag!", tracky_core::budget::format_days(-rem))
+        };
+        let detail = if rem >= 0.0 {
+            format!(
+                "Aylık bütçe: {} / {} ag ({} ag kaldı)",
+                tracky_core::budget::format_days(used),
+                tracky_core::budget::format_days(u.budget_days),
+                tracky_core::budget::format_days(rem)
+            )
+        } else {
+            format!(
+                "Aylık bütçe: {} / {} ag ({} ag aşıldı)",
+                tracky_core::budget::format_days(used),
+                tracky_core::budget::format_days(u.budget_days),
+                tracky_core::budget::format_days(-rem)
+            )
+        };
+        let t = if status.paused || status.current.is_none() {
+            base_label.clone()
+        } else {
+            format!("{base_label} · {short_rem}")
+        };
+        (t, detail)
+    } else {
+        (base_label.clone(), "Aylık bütçe: tanımlı değil".into())
+    };
+
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         // macOS'ta ikonun yanında yazı; Windows'ta yazı desteklenmez, ipucu kullanılır.
-        let _ = tray.set_title(Some(&label));
-        let _ = tray.set_tooltip(Some(format!(
-            "Kum — {label}\nBugün: {}",
-            format_duration(status.today_seconds)
-        )));
+        let _ = tray.set_title(Some(&title));
+        let _ = tray.set_tooltip(Some(format!("Kum — {title}\n{today_line}\n{budget_line}")));
     }
     let Some(items) = items(app) else { return };
-    let _ = items
-        .today
-        .set_text(format!("Bugün: {}", format_duration(status.today_seconds)));
+    let _ = items.today.set_text(today_line);
+    let _ = items.budget.set_text(budget_line);
     let _ = items.current.set_text(match &status.current {
         Some(c) => current_text(c),
-        None => label.clone(),
+        None => base_label,
     });
     let _ = items.pause_for.set_enabled(!status.paused);
     let _ = items.pause.set_text(if status.paused {

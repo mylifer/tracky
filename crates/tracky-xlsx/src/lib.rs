@@ -63,6 +63,9 @@ pub struct SheetRow {
     /// Başlangıç; hücre boşsa ya da saat değilse `None`.
     pub start: Option<NaiveTime>,
     pub hours: Option<f64>,
+    /// Saat hücresi boş değildi ama geçersiz (ör. Google Sheets'in tarihe çevirdiği `46143`).
+    #[serde(default)]
+    pub invalid_hours: bool,
     pub kind: String,
     pub details: String,
     pub party: String,
@@ -353,11 +356,15 @@ pub(crate) fn cell_hours(v: &str) -> Option<f64> {
 fn read_row(ws: &Worksheet, cols: Columns, r: u32) -> Option<SheetRow> {
     let date = serial_to_date(&ws.get_value((cols.date, r)))?;
     let text = |c: u32| ws.get_value((c, r)).trim().to_string();
+    let raw_hours = ws.get_value((cols.hours, r));
+    let hours = cell_hours(&raw_hours);
+    let invalid_hours = hours.is_none() && !raw_hours.trim().is_empty();
     let row = SheetRow {
         row: r,
         date,
         start: cell_time(&ws.get_value((cols.start, r))),
-        hours: cell_hours(&ws.get_value((cols.hours, r))),
+        hours,
+        invalid_hours,
         kind: text(cols.kind),
         details: text(cols.details),
         party: text(cols.party),
@@ -460,6 +467,7 @@ pub fn contains(path: &Path, consultant: &str, rows: &[Row]) -> Result<Vec<bool>
                 date: r.date,
                 start: Some(r.start),
                 hours: Some(r.hours),
+                invalid_hours: false,
                 kind: r.kind.clone(),
                 details: r.details.clone(),
                 party: r.party.clone(),
@@ -1044,6 +1052,7 @@ mod tests {
             date: d(2),
             start: NaiveTime::from_hms_opt(9, 0, 0),
             hours: Some(1.0),
+            invalid_hours: false,
             kind: "Working".into(),
             details: "Toplantı".into(),
             party: "ADBA".into(),

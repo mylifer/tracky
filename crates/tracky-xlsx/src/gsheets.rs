@@ -370,6 +370,19 @@ impl Sheet {
         let date = self.date_at(r)?;
         let cols = self.cols;
         let t = |c: u32| text(self.cell(c, r));
+        let raw_hours = self.cell(cols.hours, r);
+        let hours = match raw_hours {
+            Value::Number(n) => n
+                .as_f64()
+                .filter(|h| h.is_finite() && *h > 0.0 && *h <= 24.0),
+            v => cell_hours(&text(v)),
+        };
+        let invalid_hours = hours.is_none()
+            && match raw_hours {
+                Value::Null => false,
+                Value::Number(_) => true,
+                v => !text(v).is_empty(),
+            };
         let row = SheetRow {
             row: r,
             date,
@@ -377,12 +390,8 @@ impl Sheet {
                 Value::Null => None,
                 v => cell_time(&text(v)),
             },
-            hours: match self.cell(cols.hours, r) {
-                Value::Number(n) => n
-                    .as_f64()
-                    .filter(|h| h.is_finite() && *h > 0.0 && *h <= 24.0),
-                v => cell_hours(&text(v)),
-            },
+            hours,
+            invalid_hours,
             kind: t(cols.kind),
             details: t(cols.details),
             party: t(cols.party),
@@ -705,6 +714,7 @@ impl Sheet {
                 date: row.date,
                 start: Some(row.start),
                 hours: Some(row.hours),
+                invalid_hours: false,
                 kind: row.kind.clone(),
                 details: row.details.clone(),
                 party: row.party.clone(),
@@ -862,6 +872,7 @@ fn row_matches_live(
         date,
         start: cell_time(&text(cell(cols.start))),
         hours: cell_hours(&text(cell(cols.hours))),
+        invalid_hours: false,
         kind: text(cell(cols.kind)),
         details: text(cell(cols.details)),
         party: text(cell(cols.party)),

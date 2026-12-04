@@ -1381,6 +1381,8 @@ pub struct FileRow {
     pub date: NaiveDate,
     pub start: Option<NaiveTime>,
     pub hours: Option<f64>,
+    #[serde(default)]
+    pub invalid_hours: bool,
     pub kind: String,
     pub details: String,
     pub party: String,
@@ -1396,6 +1398,7 @@ impl FileRow {
             date: e.date,
             start: Some(e.start),
             hours: Some(e.hours),
+            invalid_hours: false,
             kind: e.kind.label().to_string(),
             details: e.details.trim().to_string(),
             party: e.party.trim().to_string(),

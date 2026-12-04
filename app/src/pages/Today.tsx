@@ -29,7 +29,7 @@ import { GoalRing } from "../components/Summary";
 import { HATCH } from "../components/Calendar";
 import { Button } from "../components/ui/button";
 import { Card, CardContent } from "../components/ui/card";
-import { budgetRatio, budgetState, formatDays } from "../lib/budget";
+import { budgetRatio, budgetState, formatDays, monthlyPace } from "../lib/budget";
 import { addDays, formatTime, isoDate, parseIsoDate, startOfWeek, today } from "../lib/dates";
 import { friendlyError, useChanged } from "../lib/feedback";
 import { tagColor, tagMap, UNASSIGNED } from "../lib/tags";
@@ -56,6 +56,7 @@ type Data = {
   pending: string[];
   suggestions: Suggestions | null;
   budgets: Budgets | null;
+  clients: { id: string; name: string }[];
   dailyHours: number;
   projectGoals: ProjectGoal[];
 };
@@ -65,7 +66,7 @@ type Props = {
   onTogglePause: () => void;
   onOpenDay: (iso: string) => void;
   onReview: (range: { start: string; days: number }) => void;
-  onNavigate: (view: "timesheet" | "projects" | "categories") => void;
+  onNavigate: (view: "timesheet" | "projects" | "categories" | "budgets") => void;
 };
 
 /**
@@ -84,7 +85,7 @@ export default function Today({ tracking, onTogglePause, onOpenDay, onReview, on
     const until = new Date(+yesterday + (+now - +parseIsoDate(day))).toISOString();
     const soft = <T,>(p: Promise<T>) => p.catch(() => null);
     try {
-      const [report, prev, prevFull, meetings, week, unassigned, pending, suggestions, budgets, goals] =
+      const [report, prev, prevFull, meetings, week, unassigned, pending, suggestions, budgets, goals, taxonomy] =
         await Promise.all([
           // Şerit için çalışma blokları gerekir (zaman çizelgesiyle gelir).
           api.report(day, 1, true),
@@ -97,6 +98,7 @@ export default function Today({ tracking, onTogglePause, onOpenDay, onReview, on
           soft(api.suggestions()),
           soft(api.budgets()),
           soft(api.goals()),
+          soft(api.taxonomy()),
         ]);
       setData({
         report,
@@ -108,6 +110,7 @@ export default function Today({ tracking, onTogglePause, onOpenDay, onReview, on
         pending: pending ?? [],
         suggestions,
         budgets,
+        clients: taxonomy?.clients ?? [],
         dailyHours: goals?.dailyHours ?? 8,
         projectGoals: goals?.projectGoals ?? [],
       });
@@ -432,6 +435,28 @@ function Queue({
       action: "Çizelgeyi aç",
       run: () => onNavigate("timesheet"),
     });
+  for (const b of data.budgets?.clients ?? []) {
+    const clientName = data.clients.find((c) => c.id === b.id)?.name;
+    if (!clientName) continue;
+    const dayHours = data.budgets?.dayHours ?? 8;
+    const usedAg = b.usedSeconds / (dayHours * 3600);
+    const pace = monthlyPace(usedAg, b.budgetDays);
+    if (!pace || pace.status === "on_track") continue;
+    tasks.push({
+      key: `pace-${b.id}`,
+      icon: <Wallet />,
+      tone: "warn",
+      title:
+        pace.status === "over"
+          ? `${clientName} aylık bütçesi aşıldı`
+          : pace.status === "fast"
+            ? `${clientName} bütçesi hızlı tükeniyor`
+            : `${clientName} aylık hedefin gerisinde`,
+      detail: pace.message,
+      action: "Bütçeler",
+      run: () => onNavigate("budgets"),
+    });
+  }
   for (const b of data.budgets?.projects ?? []) {
     const state = budgetState(b);
     if (state === "ok") continue;

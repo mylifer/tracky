@@ -922,27 +922,41 @@ pub async fn timesheet_details(app: AppHandle) -> CmdResult<Vec<String>> {
     Ok(out)
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InvalidSheetRow {
+    pub company: String,
+    pub row: u32,
+    pub date: String,
+    pub details: String,
+}
+
 /// Tüm bağlı zaman çizelgelerinin (Google Sheets / Excel) seçilen yıldaki satırlarını okur:
-/// müşteri bazlı 12 aylık toplam saniye (`sheet_clients`) ve ilk kayıt tarihi (`client_start_dates`).
+/// müşteri bazlı 12 aylık toplam saniye (`sheet_clients`), ilk kayıt tarihi (`client_start_dates`)
+/// ve saat hücresi geçersiz/tarihe dönmüş satırlar (`invalid_rows`).
 pub(crate) async fn sheet_year_totals(
     app: &AppHandle,
     year: i32,
-) -> (HashMap<String, Vec<i64>>, HashMap<String, String>) {
+) -> (
+    HashMap<String, Vec<i64>>,
+    HashMap<String, String>,
+    Vec<InvalidSheetRow>,
+) {
     use chrono::Datelike;
     use std::collections::HashSet;
 
     let Some(from) = NaiveDate::from_ymd_opt(year, 1, 1) else {
-        return (HashMap::new(), HashMap::new());
+        return (HashMap::new(), HashMap::new(), Vec::new());
     };
     let Some(to) = NaiveDate::from_ymd_opt(year, 12, 31) else {
-        return (HashMap::new(), HashMap::new());
+        return (HashMap::new(), HashMap::new(), Vec::new());
     };
 
     let jobs: Vec<(Timesheet, FileTarget, Vec<String>)> = {
         let shared = app.state::<Shared>();
         let store = lock(&shared.store);
         let Ok(config) = store.timesheet_config() else {
-            return (HashMap::new(), HashMap::new());
+            return (HashMap::new(), HashMap::new(), Vec::new());
         };
         let project_clients = store.project_clients().unwrap_or_default();
         let google = crate::google::load(&store);
@@ -968,6 +982,7 @@ pub(crate) async fn sheet_year_totals(
 
     let mut sheet_clients: HashMap<String, Vec<i64>> = HashMap::new();
     let mut client_start_dates: HashMap<String, String> = HashMap::new();
+    let mut invalid_rows: Vec<InvalidSheetRow> = Vec::new();
 
     for (sheet, target, client_ids) in jobs {
         let Ok(mut rows) = target.list(from, to).await else {
@@ -977,6 +992,17 @@ pub(crate) async fn sheet_year_totals(
         let mut months = vec![0i64; 12];
         let mut min_date: Option<NaiveDate> = None;
         for row in rows {
+            if row.invalid_hours {
+                if invalid_rows.len() < 50 {
+                    invalid_rows.push(InvalidSheetRow {
+                        company: sheet.company.clone(),
+                        row: row.row,
+                        date: row.date.format("%Y-%m-%d").to_string(),
+                        details: row.details.clone(),
+                    });
+                }
+                continue;
+            }
             let Some(hours) = row
                 .hours
                 .filter(|h| h.is_finite() && *h > 0.0 && *h <= 24.0)
@@ -1010,5 +1036,5 @@ pub(crate) async fn sheet_year_totals(
         }
     }
 
-    (sheet_clients, client_start_dates)
+    (sheet_clients, client_start_dates, invalid_rows)
 }

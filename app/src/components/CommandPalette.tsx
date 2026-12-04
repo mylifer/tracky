@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { CornerDownLeft, Search } from "lucide-react";
+import { CornerDownLeft, Search, Sparkles } from "lucide-react";
 import { fold } from "../lib/search";
+import { answerSmartQuery, looksLikeSmartQuery, type SmartAnswer } from "../lib/smartQuery";
 import { cn } from "../lib/utils";
 
 export type Command = {
@@ -50,6 +51,7 @@ export function CommandPalette({
 }) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
+  const [answer, setAnswer] = useState<SmartAnswer | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
 
@@ -57,10 +59,30 @@ export function CommandPalette({
     if (open) {
       setQuery("");
       setActive(0);
+      setAnswer(null);
       // Açılış animasyonu başlarken odak kaybolmasın.
       requestAnimationFrame(() => input.current?.focus());
     }
   }, [open]);
+
+  // Doğal dille soru sorulduğunda (ör. "bu ay kaç saat", "kalan bütçe", "geçen ay ADBA") anlık yanıt.
+  useEffect(() => {
+    if (!open || !looksLikeSmartQuery(query)) {
+      setAnswer(null);
+      return;
+    }
+    let live = true;
+    const id = setTimeout(() => {
+      answerSmartQuery(query).then(
+        (a) => live && setAnswer(a),
+        () => live && setAnswer(null),
+      );
+    }, 180);
+    return () => {
+      live = false;
+      clearTimeout(id);
+    };
+  }, [open, query]);
 
   const results = useMemo(() => {
     const q = fold(query.trim());
@@ -110,7 +132,7 @@ export function CommandPalette({
             ref={input}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Sayfa, eylem ya da proje ara…"
+            placeholder="Sayfa, proje ara ya da soru sor (ör. bu ay kaç saat, kalan bütçe)…"
             className="h-12 min-w-0 flex-1 bg-transparent text-[14px] outline-none placeholder:text-muted-foreground"
             aria-label="Komut ara"
             onKeyDown={(e) => {
@@ -133,6 +155,18 @@ export function CommandPalette({
           <kbd className="rounded border bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">esc</kbd>
         </div>
         <div ref={list} className="max-h-[min(420px,60vh)] overflow-y-auto p-1.5" role="listbox">
+          {answer && (
+            <div className="mx-1 mb-1.5 flex items-center justify-between gap-3 rounded-xl border border-primary/25 bg-primary/8 px-3.5 py-2.5">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-primary">
+                  <Sparkles className="size-3 shrink-0" />
+                  <span className="truncate">{answer.title}</span>
+                </div>
+                {answer.detail && <div className="mt-0.5 text-[11px] text-muted-foreground">{answer.detail}</div>}
+              </div>
+              <div className="shrink-0 text-sm font-semibold text-foreground tabular">{answer.value}</div>
+            </div>
+          )}
           {results.length === 0 && <p className="px-3 py-6 text-center text-xs text-muted-foreground">Sonuç yok</p>}
           {results.map((c, i) => {
             const header = grouped && c.group !== lastGroup;
