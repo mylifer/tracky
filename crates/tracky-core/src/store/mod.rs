@@ -227,6 +227,9 @@ impl Store {
              UPDATE rules SET synced_at = NULL;
              UPDATE clients SET synced_at = NULL;
              UPDATE timesheet_entries SET synced_at = NULL;
+             UPDATE calls SET synced_at = NULL;
+             UPDATE timesheet_marks SET synced_at = NULL;
+             UPDATE plan_blocks SET synced_at = NULL;
              UPDATE settings SET synced_at = NULL, updated_at = 0
              WHERE key IN ({}) OR key LIKE '{}%';",
             keys.join(", "),

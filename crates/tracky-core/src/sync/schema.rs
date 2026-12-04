@@ -122,6 +122,11 @@ pub const MIGRATIONS: &[Migration] = &[
         Some(("plan_blocks", "id")),
         "Gün planı eşitlenmez: her bilgisayar kendi planını görür."
     ),
+    migration!(
+        "0019_lww_state_merge.sql",
+        None,
+        "Eşzamanlı eşitlemede sunucu, oturum atamasını ya da çizelge aktarımını ezebilir (önerilir)."
+    ),
 ];
 
 /// Ayrı şemada (`kum`) kurulum: bütün göçlerin tek dosyalık hâli (tekrar çalıştırmak zararsız).
@@ -137,8 +142,9 @@ pub struct SchemaCheck {
 }
 
 impl SchemaCheck {
-    /// Çalıştırılacak SQL. `public` şemasında eksik göçler sırayla (yoklanamayanlar dahil
-    /// değil); ayrı şemada `kum_schema.sql` bütünüyle. Eksik yoksa boş.
+    /// Çalıştırılacak SQL. `public` şemasında eksik göçler sırayla (ilk kurulumda
+    /// `0001` eksikse yoklanamayanlar da sırasıyla dahil edilir); ayrı şemada `kum_schema.sql`
+    /// bütünüyle. Eksik yoksa boş.
     pub fn sql(&self, custom_schema: bool) -> String {
         if self.missing.is_empty() {
             return String::new();
@@ -146,8 +152,13 @@ impl SchemaCheck {
         if custom_schema {
             return KUM_SCHEMA_SQL.to_string();
         }
-        self.missing
-            .iter()
+        let fresh = self.missing.iter().any(|m| m.file == "0001_kum_sync.sql");
+        let list: Vec<&Migration> = if fresh {
+            MIGRATIONS.iter().collect()
+        } else {
+            self.missing.clone()
+        };
+        list.iter()
             .map(|m| format!("-- ===== {} =====\n{}", m.file, m.sql.trim_end()))
             .collect::<Vec<_>>()
             .join("\n\n")
@@ -221,7 +232,11 @@ mod tests {
         assert!(got.missing.is_empty());
         assert_eq!(
             names(&got.unchecked),
-            ["0006_domain_rules.sql", "0009_harden_grants.sql"]
+            [
+                "0006_domain_rules.sql",
+                "0009_harden_grants.sql",
+                "0019_lww_state_merge.sql",
+            ]
         );
         assert_eq!(got.sql(false), "");
     }

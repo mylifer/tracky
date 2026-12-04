@@ -116,6 +116,7 @@ pub fn parse(text: &str) -> Event {
             Some("ok") => Event::Joined,
             _ => Event::Failed(reason(payload)),
         },
+        "phx_reply" if payload["status"] == "error" => Event::Failed(reason(payload)),
         "system" if payload["status"] == "error" => Event::Failed(reason(payload)),
         "phx_error" | "phx_close" => Event::Failed(format!("kanal kapandı ({})", v["event"])),
         "postgres_changes" => {
@@ -126,6 +127,16 @@ pub fn parse(text: &str) -> Event {
             }
         }
         _ => Event::Other,
+    }
+}
+
+/// `phx_reply` mesajının `ref` numarası (`status == "ok"`).
+fn ok_reply_ref(text: &str) -> Option<u64> {
+    let v = serde_json::from_str::<Value>(text).ok()?;
+    if v["event"] == "phx_reply" && v["payload"]["status"] == "ok" {
+        v["ref"].as_str()?.parse().ok()
+    } else {
+        None
     }
 }
 
@@ -147,6 +158,7 @@ fn set_poll(socket: &mut WebSocket<MaybeTlsStream<TcpStream>>) {
         _ => return,
     };
     let _ = stream.set_read_timeout(Some(POLL));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
 }
 
 /// Bağlanır ve durdurulana, oturum kapanana ya da bilgisayar uykudan uyanana kadar dinler
@@ -166,6 +178,7 @@ pub fn listen(l: Listen) -> Result<Ended, String> {
     };
     send(&mut socket, join_message(l.config, l.user_id, &token))?;
     let mut n = 1;
+    let mut pending_beat: Option<u64> = None;
     let mut beat = Instant::now();
     let mut wall = SystemTime::now();
     loop {
@@ -180,8 +193,13 @@ pub fn listen(l: Listen) -> Result<Ended, String> {
         }
         wall = now;
         if beat.elapsed() >= HEARTBEAT {
+            if pending_beat.is_some() {
+                let _ = socket.close(None);
+                return Err("Realtime: kalp atışı yanıtlanmadı".into());
+            }
             beat = Instant::now();
             n += 1;
+            pending_beat = Some(n);
             send(&mut socket, message("phoenix", "heartbeat", json!({}), n))?;
             // Jeton yenilendiyse kanal yeni jetonla sürer (eskisi bitince kanal kapanırdı).
             match (l.token)() {
@@ -199,12 +217,17 @@ pub fn listen(l: Listen) -> Result<Ended, String> {
             }
         }
         match socket.read() {
-            Ok(Message::Text(text)) => match parse(&text) {
-                Event::Nudge(writer) => (l.on_nudge)(&writer),
-                Event::Joined => (l.on_joined)(),
-                Event::Failed(why) => return Err(why),
-                Event::Other => {}
-            },
+            Ok(Message::Text(text)) => {
+                if pending_beat.is_some() && ok_reply_ref(&text) == pending_beat {
+                    pending_beat = None;
+                }
+                match parse(&text) {
+                    Event::Nudge(writer) => (l.on_nudge)(&writer),
+                    Event::Joined => (l.on_joined)(),
+                    Event::Failed(why) => return Err(why),
+                    Event::Other => {}
+                }
+            }
             Ok(Message::Close(_)) => return Err("Realtime: sunucu bağlantıyı kapattı".into()),
             Ok(_) => {}
             Err(tungstenite::Error::Io(e))

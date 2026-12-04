@@ -608,11 +608,19 @@ fn push_table(
     let mut total = 0;
     // Bu çalıştırmada isteğe bağlı sütunlar sunucuda yok mu?
     let mut full = true;
+    let mut after: Option<(i64, String)> = None;
+    let mut all_partial: Vec<Pending> = Vec::new();
     for _ in 0..MAX_BATCHES {
-        let rows = unsynced(&lock(store), table, PUSH_BATCH)?;
+        let rows = unsynced(
+            &lock(store),
+            table,
+            PUSH_BATCH,
+            after.as_ref().map(|(u, id)| (*u, id.as_str())),
+        )?;
         if rows.is_empty() {
             break;
         }
+        let next_after = rows.last().map(|(_, id, u)| (*u, id.clone()));
         let payload = |writer: Option<&str>, full: bool| -> Vec<Value> {
             rows.iter()
                 .map(|(row, _, _)| {
@@ -671,15 +679,17 @@ fn push_table(
                         .is_none_or(|v| v.is_null() || *v == Value::Bool(false))
                 })
             });
-        let marked = mark_synced(&lock(store), table, &complete)?;
-        // Diğer cihazlar eksik sürümü aynı `updated_at` ile aldı; tam sürüm onlara ancak daha
-        // yeniyse uygulanır. Bu yüzden bir milisaniye ilerletilir.
-        bump(&lock(store), table, &partial)?;
+        let _marked = mark_synced(&lock(store), table, &complete)?;
+        all_partial.extend(partial);
         total += rows.len();
-        if rows.len() < PUSH_BATCH || marked == 0 || !partial.is_empty() {
+        if rows.len() < PUSH_BATCH {
             break;
         }
+        after = next_after;
     }
+    // Diğer cihazlar eksik sürümü aynı `updated_at` ile aldı; tam sürüm onlara ancak daha
+    // yeniyse uygulanır. Bu yüzden bir milisaniye ilerletilir (döngü sonunda: sayfalama etkilenmez).
+    bump(&lock(store), table, &all_partial)?;
     Ok(total)
 }
 
@@ -782,17 +792,37 @@ fn pull_pages(
 /// Gönderilmeyi bekleyen satır: (JSON, id, updated_at ms).
 type Pending = (Map<String, Value>, String, i64);
 
-fn unsynced(store: &Store, table: &Table, limit: usize) -> Result<Vec<Pending>, SyncError> {
+fn unsynced(
+    store: &Store,
+    table: &Table,
+    limit: usize,
+    after: Option<(i64, &str)>,
+) -> Result<Vec<Pending>, SyncError> {
     let names: Vec<&str> = table.cols.iter().map(|c| table.local(c.0)).collect();
+    let key = table.key;
+    let cursor = if after.is_some() {
+        format!(" AND (updated_at > ?2 OR (updated_at = ?2 AND {key} > ?3))")
+    } else {
+        String::new()
+    };
     let sql = format!(
-        "SELECT {} FROM {} WHERE (synced_at IS NULL OR synced_at < updated_at){}
-         ORDER BY updated_at LIMIT ?1",
+        "SELECT {} FROM {} WHERE (synced_at IS NULL OR synced_at < updated_at){}{}
+         ORDER BY updated_at, {key} LIMIT ?1",
         names.join(", "),
         table.name,
-        table.filter()
+        table.filter(),
+        cursor
     );
     let mut stmt = store.conn().prepare(&sql)?;
-    let rows = stmt.query_map([limit as i64], |r| {
+    let params: Vec<SqlValue> = match after {
+        Some((u, id)) => vec![
+            SqlValue::Integer(limit as i64),
+            SqlValue::Integer(u),
+            SqlValue::Text(id.into()),
+        ],
+        None => vec![SqlValue::Integer(limit as i64)],
+    };
+    let rows = stmt.query_map(params_from_iter(params), |r| {
         let mut obj = Map::new();
         let mut id = String::new();
         let mut updated = 0;
@@ -1078,7 +1108,7 @@ fn merge_row(
             std::cmp::Ordering::Less if frozen(&local) => false,
             _ => iu > lu,
         };
-    let merged: Vec<SqlValue> = names
+    let mut merged: Vec<SqlValue> = names
         .iter()
         .enumerate()
         .map(|(i, name)| {
@@ -1094,6 +1124,12 @@ fn merge_row(
             }
         })
         .collect();
+    if table == "sessions"
+        && let (Some(start), Some(end)) = (int(&merged, "started_at"), int(&merged, "ended_at"))
+        && end < start
+    {
+        merged[at("ended_at")] = SqlValue::Integer(start);
+    }
     let same = |row: &[SqlValue]| {
         names
             .iter()
