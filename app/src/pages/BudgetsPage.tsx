@@ -1,18 +1,15 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
-import { ChevronLeft, ChevronRight, ChevronDown, Wallet } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Wallet } from "lucide-react";
 import { api, type BudgetYearReport, type Client, type ClientContract, type Tag, type Taxonomy } from "../api";
 import { Stat } from "../components/charts";
 import { ErrorText } from "../components/settings";
 import { Button } from "../components/ui/button";
-import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { friendlyError, useChanged } from "../lib/feedback";
 import { clientColor, tagColor } from "../lib/tags";
 import { cn } from "../lib/utils";
 
 const MONTHS = ["Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara"] as const;
 const WEEKS_PER_MONTH = 4.33;
-
-type CellMode = "used" | "diff";
 
 function round1(n: number): number {
   return Math.round(n * 10) / 10;
@@ -22,10 +19,18 @@ function fmtAg(v: number): string {
   return round1(v).toLocaleString("tr-TR", { maximumFractionDigits: 1 });
 }
 
-function fmtSignedAg(v: number): string {
-  const r = round1(v);
-  if (Math.abs(r) < 0.05) return "0";
-  return `${r > 0 ? "+" : "−"}${Math.abs(r).toLocaleString("tr-TR", { maximumFractionDigits: 1 })}`;
+function fmtIsoDateTr(iso: string): string {
+  const [y, m, d] = iso.split("-").map(Number);
+  if (!y || !m || !d) return iso;
+  return new Intl.DateTimeFormat("tr-TR", { day: "numeric", month: "long", year: "numeric" }).format(
+    new Date(y, m - 1, d),
+  );
+}
+
+function monthOfIso(iso: string | null | undefined): number | null {
+  if (!iso) return null;
+  const m = Number(iso.split("-")[1]);
+  return m >= 1 && m <= 12 ? m - 1 : null;
 }
 
 function fmtMoney(amount: number, currency: string): string {
@@ -45,13 +50,21 @@ function monthlyGrossOf(c: ClientContract | undefined): number {
   const days = c.totalDays ?? (c.weeklyDays ? round1(c.weeklyDays * WEEKS_PER_MONTH) : null);
   const base = c.monthlyInvoice ?? (c.dailyRate && days ? c.dailyRate * days : 0);
   const extras = (c.extraItems ?? []).reduce((s, it) => s + (it.amount || 0), 0);
-  const net = base + extras;
-  return net * (1 + (c.vatRate ?? 20) / 100);
+  return (base + extras) * (1 + (c.vatRate ?? 20) / 100);
+}
+
+/** Sade durum metni: "+/-" yerine açık Türkçe ("0,5 aşıldı" / "1,5 kaldı" / "Tam"). */
+function statusText(used: number, budget: number): { label: string; tone: "over" | "ok" | "under" } {
+  const diff = round1(used - budget);
+  if (diff > 0.05) return { label: `${fmtAg(diff)} aşıldı`, tone: "over" };
+  if (diff < -0.05) return { label: `${fmtAg(-diff)} kaldı`, tone: used / budget >= 0.8 ? "ok" : "under" };
+  return { label: "Tam", tone: "ok" };
 }
 
 /**
- * Bütçeler sayfası: seçilen yılın 12 ayı boyunca her müşterinin (ve bağlı projelerinin)
- * aylık bütçesini ne kadar karşıladığını / aştığını ve yıl içi net dengesini gösterir.
+ * Bütçeler sayfası: Google Sheet (veya ilk takip kaydı) başlangıcından itibaren
+ * yalnızca kayıtlı ayları gösterir; her ayın ne kadar karşılandığını ve aşıldığını
+ * açık Türkçe ifadelerle sunar.
  */
 export default function BudgetsPage({
   onOpenClients,
@@ -62,14 +75,14 @@ export default function BudgetsPage({
 }) {
   const now = new Date();
   const currentYear = now.getFullYear();
-  const currentMonth = now.getMonth(); // 0..11
+  const currentMonth = now.getMonth();
 
   const [year, setYear] = useState(currentYear);
-  const [cellMode, setCellMode] = useState<CellMode>("used");
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [taxonomy, setTaxonomy] = useState<Taxonomy | null>(null);
   const [contracts, setContracts] = useState<Record<string, ClientContract>>({});
   const [report, setReport] = useState<BudgetYearReport | null>(null);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
   const reload = useCallback(() => setTick((t) => t + 1), []);
@@ -77,6 +90,7 @@ export default function BudgetsPage({
 
   useEffect(() => {
     let live = true;
+    setLoading(true);
     Promise.all([api.taxonomy(), api.clientContracts(), api.budgetYearReport(year)]).then(
       ([t, c, r]) => {
         if (!live) return;
@@ -84,8 +98,13 @@ export default function BudgetsPage({
         setContracts(c);
         setReport(r);
         setError(null);
+        setLoading(false);
       },
-      (e) => live && setError(friendlyError(e)),
+      (e) => {
+        if (!live) return;
+        setError(friendlyError(e));
+        setLoading(false);
+      },
     );
     return () => {
       live = false;
@@ -93,8 +112,15 @@ export default function BudgetsPage({
   }, [year, tick]);
 
   const daySeconds = (report?.dayHours ?? 8) * 3600;
-  // Seçilen yılda kaç ayın bütçesi kıyaslamaya dahil (geçmiş yıl: 12, bu yıl: 0..currentMonth, gelecek yıl: 0).
-  const elapsedMonths = year < currentYear ? 12 : year > currentYear ? 0 : currentMonth + 1;
+  const endMonth = year < currentYear ? 11 : year > currentYear ? -1 : currentMonth;
+  const globalStartMonth = monthOfIso(report?.earliestDate) ?? (endMonth >= 0 ? endMonth : 0);
+  const visibleMonths = useMemo(() => {
+    if (endMonth < 0) return [];
+    const start = Math.min(globalStartMonth, endMonth);
+    return Array.from({ length: endMonth - start + 1 }, (_, i) => start + i);
+  }, [globalStartMonth, endMonth]);
+
+  const hasSheetSource = report ? Object.keys(report.sheetClients).length > 0 : false;
 
   const rows = useMemo(() => {
     if (!taxonomy || !report) return [];
@@ -106,71 +132,72 @@ export default function BudgetsPage({
         const contract = contracts[client.id];
         const monthlyBudget = client.budgetDays ?? contract?.totalDays ?? 0;
         const linked = projects.filter((p) => projectClients[p.id] === client.id);
+        const sheetArr = report.sheetClients[client.id];
+        const fromSheet = !!sheetArr;
+
         const monthlyUsed = Array.from({ length: 12 }, (_, m) => {
+          if (sheetArr) return (sheetArr[m] ?? 0) / daySeconds;
           const map = report.monthlyProjects[m] ?? {};
-          const secs = linked.reduce((s, p) => s + (map[p.id] ?? 0), 0);
-          return secs / daySeconds;
+          return linked.reduce((s, p) => s + (map[p.id] ?? 0), 0) / daySeconds;
         });
-        const yearUsed = monthlyUsed.reduce((s, v) => s + v, 0);
-        // Sadece aktif olmuş ayları (veya çalışma olan ayları) hesaba kat:
-        const activeBudgetMonths =
-          monthlyBudget > 0
-            ? monthlyUsed.reduce(
-                (count, v, m) =>
-                  m < elapsedMonths && (v > 0.01 || (m === currentMonth && year === currentYear)) ? count + 1 : count,
-                0,
-              )
-            : 0;
-        const expectedBudget = monthlyBudget * elapsedMonths;
-        const netDiff = monthlyBudget > 0 ? yearUsed - expectedBudget : 0;
+
+        // Bu müşterinin değerlendirme başlangıç ayı (önce Google Sheet'teki ilk günü, yoksa ilk aktif ayı).
+        const firstActiveMonth = monthlyUsed.findIndex((v) => v > 0.04);
+        const clientStartMonth =
+          monthOfIso(report.clientStartDates[client.id]) ??
+          (firstActiveMonth >= 0 ? firstActiveMonth : globalStartMonth);
+
+        const activeMonths = visibleMonths.filter((m) => m >= clientStartMonth);
+        const periodUsed = activeMonths.reduce((s, m) => s + monthlyUsed[m], 0);
+        const periodBudget = monthlyBudget * activeMonths.length;
         const gross = monthlyGrossOf(contract);
         const currency = contract?.currency || "TRY";
 
         const projectRows = linked.map((p: Tag) => {
           const pBudget = p.budgetDays ?? 0;
           const pMonthly = Array.from({ length: 12 }, (_, m) => (report.monthlyProjects[m]?.[p.id] ?? 0) / daySeconds);
-          const pYearUsed = pMonthly.reduce((s, v) => s + v, 0);
-          const pNet = pBudget > 0 ? pYearUsed - pBudget * elapsedMonths : 0;
-          return { project: p, budget: pBudget, monthly: pMonthly, yearUsed: pYearUsed, netDiff: pNet };
+          const pUsed = activeMonths.reduce((s, m) => s + pMonthly[m], 0);
+          return {
+            project: p,
+            budget: pBudget,
+            monthly: pMonthly,
+            periodUsed: pUsed,
+            periodBudget: pBudget * activeMonths.length,
+          };
         });
 
         return {
           client,
-          contract,
           color: clientColor(clients, client.id),
           monthlyBudget,
           monthlyUsed,
-          yearUsed,
-          expectedBudget,
-          netDiff,
-          activeBudgetMonths,
+          clientStartMonth,
+          startDateIso: report.clientStartDates[client.id] ?? null,
+          fromSheet,
+          periodUsed,
+          periodBudget,
           gross,
           currency,
           projectRows,
         };
       })
-      .filter((r) => r.monthlyBudget > 0 || r.yearUsed > 0.01 || r.gross > 0)
-      .sort((a, b) => b.monthlyBudget - a.monthlyBudget || b.yearUsed - a.yearUsed);
-  }, [taxonomy, contracts, report, daySeconds, elapsedMonths, currentMonth, year, currentYear]);
+      .filter((r) => r.monthlyBudget > 0 || r.periodUsed > 0.04 || r.gross > 0)
+      .sort((a, b) => b.monthlyBudget - a.monthlyBudget || b.periodUsed - a.periodUsed);
+  }, [taxonomy, contracts, report, daySeconds, visibleMonths, globalStartMonth]);
 
   const summary = useMemo(() => {
     const budgeted = rows.filter((r) => r.monthlyBudget > 0);
     const monthlyBudgetTotal = budgeted.reduce((s, r) => s + r.monthlyBudget, 0);
-    const yearUsedTotal = budgeted.reduce((s, r) => s + r.yearUsed, 0);
-    const expectedTotal = monthlyBudgetTotal * elapsedMonths;
-    const netDiff = yearUsedTotal - expectedTotal;
-    const overMonths = budgeted.reduce(
-      (count, r) => count + r.monthlyUsed.filter((u, m) => m < elapsedMonths && u > r.monthlyBudget + 0.05).length,
-      0,
-    );
+    const periodUsedTotal = budgeted.reduce((s, r) => s + r.periodUsed, 0);
+    const periodBudgetTotal = budgeted.reduce((s, r) => s + r.periodBudget, 0);
     const invoicesByCurrency = new Map<string, number>();
     for (const r of rows) {
       if (r.gross > 0) {
         invoicesByCurrency.set(r.currency, (invoicesByCurrency.get(r.currency) ?? 0) + r.gross);
       }
     }
-    return { monthlyBudgetTotal, yearUsedTotal, expectedTotal, netDiff, overMonths, invoicesByCurrency };
-  }, [rows, elapsedMonths]);
+    return { monthlyBudgetTotal, periodUsedTotal, periodBudgetTotal, invoicesByCurrency };
+  }, [rows]);
 
   function toggleExpand(id: string) {
     setExpanded((prev) => {
@@ -181,10 +208,19 @@ export default function BudgetsPage({
     });
   }
 
+  const periodRangeLabel =
+    visibleMonths.length === 0
+      ? String(year)
+      : visibleMonths.length === 1
+        ? `${MONTHS[visibleMonths[0]]} ${year}`
+        : `${MONTHS[visibleMonths[0]]} – ${MONTHS[visibleMonths[visibleMonths.length - 1]]} ${year}`;
+
+  const periodStatus =
+    summary.periodBudgetTotal > 0 ? statusText(summary.periodUsedTotal, summary.periodBudgetTotal) : null;
   const invoiceEntries = [...summary.invoicesByCurrency.entries()];
 
   return (
-    <div className="mx-auto w-full max-w-7xl space-y-5 px-6 pt-2 pb-10">
+    <div className="mx-auto w-full max-w-6xl space-y-5 px-6 pt-2 pb-10">
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-lg font-semibold tracking-tight">Bütçeler</h1>
         <div className="inline-flex items-center gap-1 rounded-lg border bg-card p-0.5">
@@ -209,34 +245,24 @@ export default function BudgetsPage({
             <ChevronRight className="size-4" />
           </Button>
         </div>
-        {year !== currentYear && (
-          <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={() => setYear(currentYear)}>
-            Bu yıl
-          </Button>
+        {report?.earliestDate && (
+          <span className="text-xs text-muted-foreground">
+            Başlangıç: <strong className="font-medium text-foreground">{fmtIsoDateTr(report.earliestDate)}</strong>
+            {hasSheetSource ? " · Google Sheet" : " · Takip kayıtları"}
+          </span>
         )}
-        <div className="flex-1" />
-        <Tabs value={cellMode} onValueChange={(v) => setCellMode(v as CellMode)}>
-          <TabsList aria-label="Hücre görünümü">
-            <TabsTrigger value="used" className="px-2.5 text-xs">
-              Gerçekleşen
-            </TabsTrigger>
-            <TabsTrigger value="diff" className="px-2.5 text-xs">
-              Fark (+/-)
-            </TabsTrigger>
-          </TabsList>
-        </Tabs>
       </div>
 
       <ErrorText>{error}</ErrorText>
 
-      {taxonomy && rows.length === 0 ? (
+      {!loading && taxonomy && rows.length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-3 rounded-xl border bg-card px-6 py-12 text-center shadow-xs">
           <Wallet className="size-8 text-muted-foreground/60" />
           <div className="space-y-1">
             <div className="text-sm font-medium">Henüz müşteri bütçesi tanımlı değil</div>
             <p className="max-w-md text-xs text-muted-foreground">
-              Müşteriler sayfasından aylık adam-gün bütçesi ve fatura tutarını tanımladığında, burada yılın 12 ayı
-              boyunca karşılama ve aşım durumunu takip edebilirsin.
+              Müşteriler sayfasından aylık adam-gün bütçesi girdiğinde, Google Sheet başlangıç tarihinden itibaren ay ay
+              karşılama ve aşım durumunu burada görebilirsin.
             </p>
           </div>
           <Button size="sm" onClick={onOpenClients}>
@@ -245,27 +271,20 @@ export default function BudgetsPage({
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <Stat
-              label="Aylık toplam bütçe"
+              label="Aylık bütçe"
               value={`${fmtAg(summary.monthlyBudgetTotal)} ag`}
-              hint={`Yıllık ×12: ${fmtAg(summary.monthlyBudgetTotal * 12)} ag`}
+              hint="Her ayın 1'inde yenilenir"
             />
             <Stat
-              label={`${year} gerçekleşen`}
-              value={`${fmtAg(summary.yearUsedTotal)} ag`}
-              hint={`${elapsedMonths} aylık hedef: ${fmtAg(summary.expectedTotal)} ag`}
-            />
-            <Stat
-              label="Yıl içi net denge"
-              value={`${fmtSignedAg(summary.netDiff)} ag`}
-              hint={
-                summary.overMonths > 0
-                  ? `${summary.overMonths} ayda bütçe aşıldı`
-                  : summary.netDiff > 0.05
-                    ? "Bütçe üzerinde"
-                    : "Bütçe dahilinde"
+              label={`Dönem toplamı (${periodRangeLabel})`}
+              value={
+                summary.periodBudgetTotal > 0
+                  ? `${fmtAg(summary.periodUsedTotal)} / ${fmtAg(summary.periodBudgetTotal)} ag`
+                  : `${fmtAg(summary.periodUsedTotal)} ag`
               }
+              hint={periodStatus ? periodStatus.label : "Bütçe girilmemiş"}
             />
             <Stat
               label="Aylık fatura (KDV dahil)"
@@ -274,7 +293,7 @@ export default function BudgetsPage({
               }
               hint={
                 invoiceEntries.length > 0
-                  ? `Yıllık ×12: ${invoiceEntries.map(([cur, amt]) => fmtMoney(amt * 12, cur)).join(" + ")}`
+                  ? `Yıllık: ${invoiceEntries.map(([cur, amt]) => fmtMoney(amt * 12, cur)).join(" + ")}`
                   : "Müşteriler'den fatura gir"
               }
             />
@@ -284,34 +303,33 @@ export default function BudgetsPage({
             <table className="w-full border-collapse text-xs">
               <thead>
                 <tr className="border-b bg-muted/30 text-[11px] text-muted-foreground">
-                  <th className="sticky left-0 z-10 min-w-44 bg-card px-3 py-2.5 text-left font-medium">Müşteri</th>
-                  <th className="px-2.5 py-2.5 text-right font-medium whitespace-nowrap">Aylık</th>
-                  {MONTHS.map((label, m) => {
+                  <th className="sticky left-0 z-10 min-w-44 bg-card px-3.5 py-2.5 text-left font-medium">Müşteri</th>
+                  {visibleMonths.map((m) => {
                     const isCurrent = year === currentYear && m === currentMonth;
                     return (
                       <th
-                        key={label}
+                        key={m}
                         className={cn(
-                          "min-w-14 px-2 py-2.5 text-center font-medium",
+                          "min-w-24 px-3 py-2.5 text-center font-medium",
                           isCurrent && "bg-primary/5 text-foreground",
                         )}
                       >
-                        {label}
+                        {MONTHS[m]}
                       </th>
                     );
                   })}
-                  <th className="px-2.5 py-2.5 text-right font-medium whitespace-nowrap">Toplam</th>
-                  <th className="px-3 py-2.5 text-right font-medium whitespace-nowrap">Net denge</th>
+                  <th className="min-w-32 px-3.5 py-2.5 text-right font-medium whitespace-nowrap">Dönem toplamı</th>
                 </tr>
               </thead>
               <tbody className="divide-y">
                 {rows.map((r) => {
                   const isOpen = expanded.has(r.client.id);
                   const hasProjects = r.projectRows.length > 0;
+                  const totalStatus = r.periodBudget > 0 ? statusText(r.periodUsed, r.periodBudget) : null;
                   return (
                     <Fragment key={r.client.id}>
-                      <tr className="hover:bg-accent/30">
-                        <td className="sticky left-0 z-10 bg-card px-3 py-2.5 font-medium">
+                      <tr className="hover:bg-accent/25">
+                        <td className="sticky left-0 z-10 bg-card px-3.5 py-3">
                           <button
                             type="button"
                             className="flex w-full items-center gap-2 text-left"
@@ -328,114 +346,112 @@ export default function BudgetsPage({
                               <span className="size-3.5 shrink-0" />
                             )}
                             <i className="size-2.5 shrink-0 rounded-full" style={{ background: r.color }} />
-                            <span className="truncate">{r.client.name}</span>
+                            <div className="min-w-0">
+                              <div className="truncate font-medium text-foreground">{r.client.name}</div>
+                              <div className="text-[11px] text-muted-foreground tabular">
+                                {r.monthlyBudget > 0 ? `Aylık ${fmtAg(r.monthlyBudget)} ag` : "Bütçe yok"}
+                                {r.startDateIso ? ` · ${fmtIsoDateTr(r.startDateIso)}'ten` : ""}
+                              </div>
+                            </div>
                           </button>
                         </td>
-                        <td className="px-2.5 py-2.5 text-right text-muted-foreground tabular whitespace-nowrap">
-                          {r.monthlyBudget > 0 ? `${fmtAg(r.monthlyBudget)} ag` : "—"}
-                        </td>
-                        {r.monthlyUsed.map((used, m) => {
-                          const isFuture = year === currentYear && m > currentMonth;
-                          const isCurrent = year === currentYear && m === currentMonth;
-                          return (
-                            <MonthCell
-                              key={m}
-                              used={used}
-                              budget={r.monthlyBudget}
-                              mode={cellMode}
-                              isFuture={isFuture}
-                              isCurrent={isCurrent}
-                            />
-                          );
-                        })}
-                        <td className="px-2.5 py-2.5 text-right font-medium tabular whitespace-nowrap">
-                          {r.yearUsed > 0.04 ? `${fmtAg(r.yearUsed)} ag` : "—"}
-                        </td>
-                        <td
-                          className={cn(
-                            "px-3 py-2.5 text-right font-medium tabular whitespace-nowrap",
-                            r.monthlyBudget <= 0
-                              ? "text-muted-foreground"
-                              : r.netDiff > 0.05
-                                ? "text-destructive"
-                                : "text-emerald-600 dark:text-emerald-400",
+                        {visibleMonths.map((m) => (
+                          <MonthCell
+                            key={m}
+                            used={r.monthlyUsed[m]}
+                            budget={r.monthlyBudget}
+                            beforeStart={m < r.clientStartMonth}
+                            isCurrent={year === currentYear && m === currentMonth}
+                          />
+                        ))}
+                        <td className="px-3.5 py-3 text-right tabular whitespace-nowrap">
+                          <div className="font-medium text-foreground">
+                            {r.periodBudget > 0
+                              ? `${fmtAg(r.periodUsed)} / ${fmtAg(r.periodBudget)} ag`
+                              : r.periodUsed > 0.04
+                                ? `${fmtAg(r.periodUsed)} ag`
+                                : "—"}
+                          </div>
+                          {totalStatus && (
+                            <div
+                              className={cn(
+                                "text-[11px]",
+                                totalStatus.tone === "over"
+                                  ? "font-medium text-destructive"
+                                  : totalStatus.tone === "ok"
+                                    ? "text-emerald-600 dark:text-emerald-400"
+                                    : "text-muted-foreground",
+                              )}
+                            >
+                              {totalStatus.label}
+                            </div>
                           )}
-                        >
-                          {r.monthlyBudget > 0 ? `${fmtSignedAg(r.netDiff)} ag` : "—"}
                         </td>
                       </tr>
                       {isOpen &&
-                        r.projectRows.map((pr) => (
-                          <tr key={pr.project.id} className="bg-muted/15 text-[11px] hover:bg-accent/25">
-                            <td className="sticky left-0 z-10 bg-muted/15 py-2 pr-3 pl-9">
-                              <button
-                                type="button"
-                                onClick={() => onOpenProject(pr.project.id)}
-                                className="flex items-center gap-1.5 text-left hover:underline"
-                              >
-                                <i
-                                  className="size-2 shrink-0 rounded-full"
-                                  style={{ background: tagColor(pr.project) }}
-                                />
-                                <span className="truncate text-muted-foreground">{pr.project.name}</span>
-                              </button>
-                            </td>
-                            <td className="px-2.5 py-2 text-right text-muted-foreground tabular whitespace-nowrap">
-                              {pr.budget > 0 ? `${fmtAg(pr.budget)} ag` : "—"}
-                            </td>
-                            {pr.monthly.map((used, m) => {
-                              const isFuture = year === currentYear && m > currentMonth;
-                              const isCurrent = year === currentYear && m === currentMonth;
-                              return (
+                        r.projectRows.map((pr) => {
+                          const pStatus = pr.periodBudget > 0 ? statusText(pr.periodUsed, pr.periodBudget) : null;
+                          return (
+                            <tr key={pr.project.id} className="bg-muted/15 text-[11px] hover:bg-accent/20">
+                              <td className="sticky left-0 z-10 bg-muted/15 py-2.5 pr-3.5 pl-10">
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenProject(pr.project.id)}
+                                  className="flex items-center gap-1.5 text-left hover:underline"
+                                >
+                                  <i
+                                    className="size-2 shrink-0 rounded-full"
+                                    style={{ background: tagColor(pr.project) }}
+                                  />
+                                  <span className="truncate text-muted-foreground">{pr.project.name}</span>
+                                  {pr.budget > 0 && (
+                                    <span className="text-[10px] text-muted-foreground/70 tabular">
+                                      ({fmtAg(pr.budget)} ag/ay)
+                                    </span>
+                                  )}
+                                </button>
+                              </td>
+                              {visibleMonths.map((m) => (
                                 <MonthCell
                                   key={m}
-                                  used={used}
+                                  used={pr.monthly[m]}
                                   budget={pr.budget}
-                                  mode={cellMode}
-                                  isFuture={isFuture}
-                                  isCurrent={isCurrent}
+                                  beforeStart={m < r.clientStartMonth}
+                                  isCurrent={year === currentYear && m === currentMonth}
                                   subtle
                                 />
-                              );
-                            })}
-                            <td className="px-2.5 py-2 text-right text-muted-foreground tabular whitespace-nowrap">
-                              {pr.yearUsed > 0.04 ? `${fmtAg(pr.yearUsed)} ag` : "—"}
-                            </td>
-                            <td
-                              className={cn(
-                                "px-3 py-2 text-right tabular whitespace-nowrap",
-                                pr.budget <= 0
-                                  ? "text-muted-foreground"
-                                  : pr.netDiff > 0.05
-                                    ? "text-destructive"
-                                    : "text-emerald-600 dark:text-emerald-400",
-                              )}
-                            >
-                              {pr.budget > 0 ? `${fmtSignedAg(pr.netDiff)} ag` : "—"}
-                            </td>
-                          </tr>
-                        ))}
+                              ))}
+                              <td className="px-3.5 py-2.5 text-right tabular whitespace-nowrap">
+                                <div className="text-muted-foreground">
+                                  {pr.periodBudget > 0
+                                    ? `${fmtAg(pr.periodUsed)} / ${fmtAg(pr.periodBudget)} ag`
+                                    : pr.periodUsed > 0.04
+                                      ? `${fmtAg(pr.periodUsed)} ag`
+                                      : "—"}
+                                </div>
+                                {pStatus && (
+                                  <div
+                                    className={cn(
+                                      "text-[10px]",
+                                      pStatus.tone === "over"
+                                        ? "font-medium text-destructive"
+                                        : pStatus.tone === "ok"
+                                          ? "text-emerald-600 dark:text-emerald-400"
+                                          : "text-muted-foreground/80",
+                                    )}
+                                  >
+                                    {pStatus.label}
+                                  </div>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
                     </Fragment>
                   );
                 })}
               </tbody>
             </table>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-4 text-[11px] text-muted-foreground">
-            <span className="inline-flex items-center gap-1.5">
-              <i className="size-2.5 rounded-sm bg-emerald-500/25 ring-1 ring-emerald-500/40" />
-              Bütçe karşılandı (%80–%100)
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <i className="size-2.5 rounded-sm bg-destructive/20 ring-1 ring-destructive/40" />
-              Bütçe aşıldı (&gt;%100)
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <i className="size-2.5 rounded-sm bg-muted ring-1 ring-border" />
-              Bütçe altında (&lt;%80)
-            </span>
-            <span className="ml-auto">Bir adam-gün = {String(report?.dayHours ?? 8).replace(".", ",")} saat</span>
           </div>
         </>
       )}
@@ -446,71 +462,48 @@ export default function BudgetsPage({
 function MonthCell({
   used,
   budget,
-  mode,
-  isFuture,
+  beforeStart,
   isCurrent,
   subtle,
 }: {
   used: number;
   budget: number;
-  mode: CellMode;
-  isFuture: boolean;
+  beforeStart: boolean;
   isCurrent: boolean;
   subtle?: boolean;
 }) {
-  if (isFuture && used < 0.05) {
-    return (
-      <td className={cn("px-2 py-2 text-center text-muted-foreground/40 tabular", isCurrent && "bg-primary/5")}>—</td>
-    );
+  if (beforeStart && used < 0.05) {
+    return <td className="px-3 py-2.5 text-center text-muted-foreground/40 tabular">—</td>;
   }
-  const hasUsed = used >= 0.05;
+
   const hasBudget = budget > 0;
-  const diff = hasBudget ? used - budget : 0;
-  const ratio = hasBudget ? used / budget : 0;
-  const isOver = hasBudget && diff > 0.05;
-  const isMet = hasBudget && !isOver && ratio >= 0.8;
-
-  const tone = isOver
-    ? "bg-destructive/10 text-destructive"
-    : isMet
-      ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
-      : isCurrent
-        ? "bg-primary/5"
-        : "";
-
-  const title = hasBudget
-    ? `Gerçekleşen: ${fmtAg(used)} ag · Bütçe: ${fmtAg(budget)} ag · Fark: ${fmtSignedAg(diff)} ag (%${Math.round(ratio * 100)})`
-    : `Gerçekleşen: ${fmtAg(used)} ag`;
-
-  if (!hasUsed && !hasBudget) {
-    return <td className={cn("px-2 py-2 text-center text-muted-foreground/40 tabular", tone)}>—</td>;
-  }
+  const st = hasBudget ? statusText(used, budget) : null;
+  const toneBg =
+    st?.tone === "over"
+      ? "bg-destructive/10"
+      : st?.tone === "ok"
+        ? "bg-emerald-500/10"
+        : isCurrent
+          ? "bg-primary/5"
+          : "";
 
   return (
-    <td className={cn("px-1.5 py-1.5 text-center tabular", tone)} title={title}>
-      {mode === "used" ? (
-        <div className="leading-tight">
-          <div className={cn(!subtle && hasUsed && "font-medium", !hasUsed && "text-muted-foreground/50")}>
-            {hasUsed ? fmtAg(used) : "0"}
-          </div>
-          {hasBudget && (hasUsed || !isFuture) && (
-            <div
-              className={cn(
-                "text-[10px]",
-                isOver
-                  ? "font-medium text-destructive"
-                  : isMet
-                    ? "text-emerald-600/80 dark:text-emerald-400/80"
-                    : "text-muted-foreground/70",
-              )}
-            >
-              {fmtSignedAg(diff)}
-            </div>
+    <td className={cn("px-3 py-2.5 text-center tabular whitespace-nowrap", toneBg)}>
+      <div className={cn(!subtle && "font-medium text-foreground", subtle && "text-muted-foreground")}>
+        {hasBudget ? `${fmtAg(used)} / ${fmtAg(budget)}` : used >= 0.05 ? `${fmtAg(used)} ag` : "—"}
+      </div>
+      {st && (
+        <div
+          className={cn(
+            "text-[10px]",
+            st.tone === "over"
+              ? "font-medium text-destructive"
+              : st.tone === "ok"
+                ? "text-emerald-600 dark:text-emerald-400"
+                : "text-muted-foreground",
           )}
-        </div>
-      ) : (
-        <div className={cn("font-medium", !hasBudget && "font-normal text-muted-foreground/50")}>
-          {hasBudget ? fmtSignedAg(diff) : hasUsed ? fmtAg(used) : "—"}
+        >
+          {st.label}
         </div>
       )}
     </td>

@@ -316,6 +316,33 @@ impl Store {
         Ok(months_ms)
     }
 
+    /// Seçilen yıldaki ilk takip oturumunun yerel tarihi (`YYYY-MM-DD`); yoksa `None`.
+    pub fn earliest_session_date_in_year(&self, year: i32) -> Result<Option<String>> {
+        use chrono::{Local, TimeZone};
+        let Some(start) = Local.with_ymd_and_hms(year, 1, 1, 0, 0, 0).earliest() else {
+            return Ok(None);
+        };
+        let Some(end) = Local.with_ymd_and_hms(year + 1, 1, 1, 0, 0, 0).earliest() else {
+            return Ok(None);
+        };
+        let ts: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT MIN(started_at) FROM sessions WHERE started_at >= ?1 AND started_at < ?2 AND app_id != ?3",
+                params![
+                    start.with_timezone(&Utc).timestamp_millis(),
+                    end.with_timezone(&Utc).timestamp_millis(),
+                    IDLE_APP_ID,
+                ],
+                |r| r.get(0),
+            )
+            .ok()
+            .flatten();
+        Ok(ts
+            .and_then(DateTime::<Utc>::from_timestamp_millis)
+            .map(|dt| dt.with_timezone(&Local).format("%Y-%m-%d").to_string()))
+    }
+
     /// `cutoff`'tan önce başlayan oturumlar ve sınıflandırmayı belirleyen etiket ve kurallar
     /// değişince değişen özet. Her satır değişikliği `updated_at`'i değiştirir; toplamlar
     /// taşmasın diye zaman damgaları bir asal sayıya göre kalanla toplanır.

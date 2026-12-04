@@ -366,19 +366,35 @@ pub struct BudgetYearReport {
     pub day_hours: f64,
     /// 12 eleman (0 = Ocak .. 11 = Aralık): proje kimliği -> o aydaki süre (saniye).
     pub monthly_projects: Vec<std::collections::HashMap<String, i64>>,
+    /// Google Sheet / Excel çizelgesinden okunan müşteri bazlı 12 aylık süre (saniye).
+    pub sheet_clients: std::collections::HashMap<String, Vec<i64>>,
+    /// Müşteri kimliği -> değerlendirme başlangıç tarihi ("YYYY-MM-DD", çizelgedeki ilk kayıt).
+    pub client_start_dates: std::collections::HashMap<String, String>,
+    /// Yıl içindeki en erken kayıt tarihi ("YYYY-MM-DD"; çizelge veya ilk oturum).
+    pub earliest_date: Option<String>,
 }
 
-/// Seçilen yılın 12 ayı için proje bazlı süreler (Bütçeler sayfası matrisi için).
+/// Seçilen yılın 12 ayı için proje & çizelge bazlı süreler (Bütçeler sayfası için).
 #[tauri::command]
 pub async fn get_budget_year_report(app: AppHandle, year: i32) -> CmdResult<BudgetYearReport> {
+    let (sheet_clients, client_start_dates) = crate::timesheet::sheet_year_totals(&app, year).await;
     let shared = app.state::<Shared>();
     let store = lock(&shared.store);
     let day_hours = store.timesheet_config().map_err(err)?.day_hours;
     let monthly_projects = store.monthly_project_totals(year).map_err(err)?;
+    let earliest_session = store.earliest_session_date_in_year(year).map_err(err)?;
+    let earliest_date = client_start_dates
+        .values()
+        .min()
+        .cloned()
+        .or(earliest_session);
     Ok(BudgetYearReport {
         year,
         day_hours,
         monthly_projects,
+        sheet_clients,
+        client_start_dates,
+        earliest_date,
     })
 }
 
