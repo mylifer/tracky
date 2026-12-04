@@ -159,12 +159,14 @@ export function FileRowItem({
   row,
   sheet,
   divisions,
+  parties,
   runFile,
   patchFile,
 }: {
   row: SheetRowView;
   sheet: TimesheetInfo;
   divisions: string[];
+  parties: string[];
   runFile: Run;
   patchFile: PatchFile;
 }) {
@@ -379,14 +381,38 @@ export function FileRowItem({
           onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
           aria-label="Açıklama"
         />
-        <Input
-          className={cell}
-          list="timesheet-parties"
-          value={draft.party}
-          onChange={(e) => setDraft({ ...draft, party: e.target.value })}
-          onBlur={() => save(draft)}
-          aria-label="Taraf"
-        />
+        {parties.length > 0 || draft.party ? (
+          <Select
+            value={draft.party}
+            onValueChange={(party) => {
+              const next = { ...draft, party };
+              setDraft(next);
+              save(next);
+            }}
+          >
+            <SelectTrigger size="sm" className="h-7 min-w-0 text-xs" aria-label="Taraf">
+              <SelectValue placeholder="Taraf seç" />
+            </SelectTrigger>
+            <SelectContent>
+              {(parties.some((p) => p === draft.party) || !draft.party ? parties : [...parties, draft.party]).map(
+                (p) => (
+                  <SelectItem key={p} value={p}>
+                    {p}
+                  </SelectItem>
+                ),
+              )}
+            </SelectContent>
+          </Select>
+        ) : (
+          <Input
+            className={cell}
+            list="timesheet-parties"
+            value={draft.party}
+            onChange={(e) => setDraft({ ...draft, party: e.target.value })}
+            onBlur={() => save(draft)}
+            aria-label="Taraf"
+          />
+        )}
         <Select
           value={draft.division}
           onValueChange={(division) => {

@@ -137,6 +137,48 @@ function inspect_(sheet) {
     }
     return Object.keys(counts).sort((a, b) => counts[b] - counts[a] || (a < b ? -1 : a > b ? 1 : 0));
   };
+  // Veri doğrulama (açılır liste) seçenekleri: henüz hiçbir satırda kullanılmamış olanlar da gelsin.
+  const validationOptions = (col) => {
+    const out = [];
+    const seen = new Set();
+    const push = (v) => {
+      const s = String(v).trim();
+      const k = s.toLowerCase();
+      if (s && !seen.has(k)) {
+        seen.add(k);
+        out.push(s);
+      }
+    };
+    const check = Math.min(Math.max(n, 1), 50);
+    const rules = sheet.getRange(HEADER_ROW + 1, col, check, 1).getDataValidations();
+    for (const [rule] of rules) {
+      if (!rule) continue;
+      const type = rule.getCriteriaType();
+      const args = rule.getCriteriaValues();
+      if (type === SpreadsheetApp.DataValidationCriteria.VALUE_IN_LIST && Array.isArray(args[0])) {
+        for (const item of args[0]) push(item);
+      } else if (type === SpreadsheetApp.DataValidationCriteria.VALUE_IN_RANGE && args[0] && args[0].getValues) {
+        for (const r of args[0].getValues()) {
+          for (const cell of r) push(cell);
+        }
+      }
+      if (out.length) break;
+    }
+    return out;
+  };
+  const mergeUnique = (a, b) => {
+    const out = [];
+    const seen = new Set();
+    for (const s of [...a, ...b]) {
+      const t = String(s).trim();
+      const k = t.toLowerCase();
+      if (t && !seen.has(k)) {
+        seen.add(k);
+        out.push(t);
+      }
+    }
+    return out;
+  };
   // Birim sütununun başlığından firma: "Togg Division" → "Togg".
   const company = [];
   for (const w of String(sheet.getRange(HEADER_ROW, cols.division).getValue()).split(/\s+/).filter(Boolean)) {
@@ -146,8 +188,8 @@ function inspect_(sheet) {
   return {
     company: company.join(" ") || null,
     consultant: cols.consultant ? ranked(cols.consultant)[0] || null : null,
-    parties: ranked(cols.party),
-    divisions: ranked(cols.division),
+    parties: mergeUnique(validationOptions(cols.party), ranked(cols.party)),
+    divisions: mergeUnique(validationOptions(cols.division), ranked(cols.division)),
     details: ranked(cols.details),
   };
 }

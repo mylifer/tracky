@@ -69,35 +69,56 @@ fn encode(s: &str) -> String {
 
 fn call(token: &str, method: &str, url: &str, body: Option<Value>) -> Result<Value> {
     let auth = format!("Bearer {token}");
-    let sent = match (method, body) {
-        ("GET", _) => agent().get(url).header("Authorization", &auth).call(),
-        (_, body) => agent()
-            .post(url)
-            .header("Authorization", &auth)
-            .send_json(body.unwrap_or_else(|| json!({}))),
-    };
-    let mut resp = sent.map_err(|e| Error::Sheets(format!("bağlantı hatası: {e}")))?;
-    let status = resp.status().as_u16();
-    let text = resp
-        .body_mut()
-        .read_to_string()
-        .map_err(|e| Error::Sheets(format!("yanıt okunamadı: {e}")))?;
-    let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-    if status < 400 {
-        return Ok(value);
+    for attempt in 0..3 {
+        let sent = match (method, body.clone()) {
+            ("GET", _) => agent().get(url).header("Authorization", &auth).call(),
+            (_, body) => agent()
+                .post(url)
+                .header("Authorization", &auth)
+                .send_json(body.unwrap_or_else(|| json!({}))),
+        };
+        let mut resp = sent.map_err(|e| Error::Sheets(format!("bağlantı hatası: {e}")))?;
+        let status = resp.status().as_u16();
+        let text = resp
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| Error::Sheets(format!("yanıt okunamadı: {e}")))?;
+        let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        if status < 400 {
+            return Ok(value);
+        }
+        if matches!(status, 429 | 500 | 502 | 503 | 504) && attempt < 2 {
+            std::thread::sleep(Duration::from_secs(attempt as u64 + 1));
+            continue;
+        }
+        let msg = value["error"]["message"]
+            .as_str()
+            .unwrap_or("bilinmeyen hata")
+            .to_string();
+        return Err(Error::Sheets(match status {
+            401 => {
+                "Google oturumu geçersiz; Ayarlar → Zaman çizelgeleri'nden Google'a yeniden bağlan"
+                    .into()
+            }
+            403 => forbidden(&value, &msg),
+            404 => "tablo bulunamadı; tablonun bağlantısını kontrol et".into(),
+            429 => "Google istek sınırına ulaşıldı; biraz sonra tekrar dene".into(),
+            _ => format!("HTTP {status}: {msg}"),
+        }));
     }
-    let msg = value["error"]["message"]
-        .as_str()
-        .unwrap_or("bilinmeyen hata")
-        .to_string();
-    Err(Error::Sheets(match status {
-        401 => "Google oturumu geçersiz; Ayarlar → Zaman çizelgeleri'nden Google'a yeniden bağlan"
-            .into(),
-        403 => forbidden(&value, &msg),
-        404 => "tablo bulunamadı; tablonun bağlantısını kontrol et".into(),
-        429 => "Google istek sınırına ulaşıldı; biraz sonra tekrar dene".into(),
-        _ => format!("HTTP {status}: {msg}"),
-    }))
+    unreachable!()
+}
+
+/// Aynı tabloya eşzamanlı okuma-yazma işlemlerini sıraya koyar.
+fn sheet_lock(id: &str) -> std::sync::Arc<Mutex<()>> {
+    static LOCKS: std::sync::OnceLock<Mutex<HashMap<String, std::sync::Arc<Mutex<()>>>>> =
+        std::sync::OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .entry(id.to_string())
+        .or_insert_with(|| std::sync::Arc::new(Mutex::new(())))
+        .clone()
 }
 
 /// 403'ün nedeni: Google aynı kodla üç ayrı durumu bildirir; ayrıntılardaki `reason` ayırır.
@@ -787,8 +808,69 @@ pub fn list(token: &str, id: &str, from: NaiveDate, to: NaiveDate) -> Result<Vec
         .collect())
 }
 
+fn last_col(c: Columns) -> u32 {
+    [
+        c.date, c.start, c.hours, c.kind, c.details, c.party, c.division,
+    ]
+    .into_iter()
+    .chain(c.day)
+    .chain(c.consultant)
+    .max()
+    .unwrap_or(1)
+}
+
+/// Yazma öncesi hedefteki tek satırı canlı tablodan tekrar okuyup `expect` ile hâlâ aynı
+/// olduğunu doğrular (paylaşımlı tabloda başka biri satır eklediyse yanlış satır ezilmesin).
+fn row_matches_live(
+    token: &str,
+    id: &str,
+    sheet: &Sheet,
+    row_num: u32,
+    expect: &SheetRow,
+) -> Result<bool> {
+    let range = format!(
+        "'{}'!A{}:{}{}",
+        sheet.title.replace('\'', "''"),
+        row_num,
+        col_letter(last_col(sheet.cols)),
+        row_num
+    );
+    let url = format!(
+        "{API}/{id}/values/{}?valueRenderOption=UNFORMATTED_VALUE",
+        encode(&range)
+    );
+    let v = call(token, "GET", &url, None)?;
+    let cells = v["values"]
+        .as_array()
+        .and_then(|rows| rows.first())
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let cell = |c: u32| {
+        cells
+            .get(c.saturating_sub(1) as usize)
+            .unwrap_or(&Value::Null)
+    };
+    let cols = sheet.cols;
+    let Some(date) = serial_to_date(&text(cell(cols.date))) else {
+        return Ok(false);
+    };
+    let live = SheetRow {
+        row: row_num,
+        date,
+        start: cell_time(&text(cell(cols.start))),
+        hours: cell_hours(&text(cell(cols.hours))),
+        kind: text(cell(cols.kind)),
+        details: text(cell(cols.details)),
+        party: text(cell(cols.party)),
+        division: text(cell(cols.division)),
+        consultant: cols.consultant.map(|c| text(cell(c))).unwrap_or_default(),
+    };
+    Ok(live.same(expect))
+}
+
 /// `expect` satırını `row` değerleriyle değiştirir (tarih değiştiyse satır yeni gününe taşınır);
-/// yazılan satırın numarası.
+/// yazılan satırın numarası. Paylaşımlı tabloda satır kaydıysa bir kez yeniden açıp dener.
 pub fn update(
     token: &str,
     id: &str,
@@ -796,27 +878,38 @@ pub fn update(
     expect: &SheetRow,
     row: &Row,
 ) -> Result<u32> {
-    let mut sheet = Sheet::open(token, id)?;
-    // Satır taşınabilir (yeni gün ya da gün içinde sırası bozan saat): Day formülü taşınmadan
-    // önce okunmalı; sonradan okunan formüller satırların eski yerlerine göredir.
-    if row.date != expect.date || expect.start != Some(row.start) {
-        sheet.load_formulas(token, id)?;
+    let lock_arc = sheet_lock(id);
+    let _guard = lock_arc.lock().unwrap_or_else(|e| e.into_inner());
+    for attempt in 0..2 {
+        let mut sheet = Sheet::open(token, id)?;
+        let target_row = sheet.locate(expect)?;
+        if row.date != expect.date || expect.start != Some(row.start) {
+            sheet.load_formulas(token, id)?;
+        }
+        let r = sheet.plan_update(consultant, expect, row)?;
+        if row.date == expect.date
+            && sheet.cols.day.is_some_and(|d| blank(sheet.cell(d, r)))
+            && sheet.day_formulas.is_none()
+        {
+            sheet.load_formulas(token, id)?;
+            sheet.day(r, row.date);
+        }
+        if !row_matches_live(token, id, &sheet, target_row, expect)? {
+            if attempt == 0 {
+                continue;
+            }
+            return Err(Error::Changed);
+        }
+        sheet.commit(token, id)?;
+        return Ok(r);
     }
-    let r = sheet.plan_update(consultant, expect, row)?;
-    // Yerinde değişiklikte Day hücresi boşsa formüller sonradan okunur (satır kaymadı).
-    if row.date == expect.date
-        && sheet.cols.day.is_some_and(|d| blank(sheet.cell(d, r)))
-        && sheet.day_formulas.is_none()
-    {
-        sheet.load_formulas(token, id)?;
-        sheet.day(r, row.date);
-    }
-    sheet.commit(token, id)?;
-    Ok(r)
+    Err(Error::Changed)
 }
 
 /// Tek kaydı gününe ekler (silmenin geri alınması); son aktarımın işaretlerine dokunmaz.
 pub fn insert(token: &str, id: &str, consultant: &str, row: &Row) -> Result<u32> {
+    let lock_arc = sheet_lock(id);
+    let _guard = lock_arc.lock().unwrap_or_else(|e| e.into_inner());
     let mut sheet = Sheet::open(token, id)?;
     sheet.load_formulas(token, id)?;
     let r = sheet.plan_insert(consultant, row);
@@ -824,12 +917,25 @@ pub fn insert(token: &str, id: &str, consultant: &str, row: &Row) -> Result<u32>
     Ok(r)
 }
 
-/// `expect` satırını kaldırır (günün tek satırıysa boşaltır).
+/// `expect` satırını kaldırır (günün tek satırıysa boşaltır). Satır kaydıysa bir kez yeniden dener.
 pub fn remove(token: &str, id: &str, expect: &SheetRow) -> Result<()> {
-    let mut sheet = Sheet::open(token, id)?;
-    let found = markers(token, id, sheet.sheet_id)?;
-    sheet.plan_remove(expect, &found)?;
-    sheet.commit(token, id)
+    let lock_arc = sheet_lock(id);
+    let _guard = lock_arc.lock().unwrap_or_else(|e| e.into_inner());
+    for attempt in 0..2 {
+        let mut sheet = Sheet::open(token, id)?;
+        let target_row = sheet.locate(expect)?;
+        let found = markers(token, id, sheet.sheet_id)?;
+        sheet.plan_remove(expect, &found)?;
+        if !row_matches_live(token, id, &sheet, target_row, expect)? {
+            if attempt == 0 {
+                continue;
+            }
+            return Err(Error::Changed);
+        }
+        sheet.commit(token, id)?;
+        return Ok(());
+    }
+    Err(Error::Changed)
 }
 
 /// `(kimlik, satır)` kayıtlarını ekler.
@@ -839,6 +945,8 @@ pub fn append(
     consultant: &str,
     rows: &[(String, Row)],
 ) -> Result<SheetAppended> {
+    let lock_arc = sheet_lock(id);
+    let _guard = lock_arc.lock().unwrap_or_else(|e| e.into_inner());
     let mut sheet = Sheet::open(token, id)?;
     sheet.load_formulas(token, id)?;
     let found = markers(token, id, sheet.sheet_id)?;
@@ -849,6 +957,8 @@ pub fn append(
 
 /// Son aktarımda yazılan `ids` kayıtlarının satırlarını geri alır.
 pub fn undo(token: &str, id: &str, ids: &[String]) -> Result<SheetUndone> {
+    let lock_arc = sheet_lock(id);
+    let _guard = lock_arc.lock().unwrap_or_else(|e| e.into_inner());
     let mut sheet = Sheet::open(token, id)?;
     let found = markers(token, id, sheet.sheet_id)?;
     let done = sheet.plan_undo(ids, &found);
@@ -862,13 +972,119 @@ pub fn inspect(token: &str, id: &str) -> Result<Template> {
     let cols = sheet.cols;
     let column =
         |c: u32| ranked(((HEADER_ROW + 1)..=sheet.last_row()).map(|r| text(sheet.cell(c, r))));
+    let (val_parties, val_divisions) =
+        validation_lists(token, id, &sheet, cols.party, cols.division);
+    let merge = |mut a: Vec<String>, b: Vec<String>| {
+        for item in b {
+            if !a.iter().any(|x| x.eq_ignore_ascii_case(&item)) {
+                a.push(item);
+            }
+        }
+        a
+    };
     Ok(Template {
         company: company_of(&text(sheet.cell(cols.division, HEADER_ROW))),
         consultant: cols.consultant.and_then(|c| column(c).into_iter().next()),
-        parties: column(cols.party),
-        divisions: column(cols.division),
+        parties: merge(val_parties, column(cols.party)),
+        divisions: merge(val_divisions, column(cols.division)),
         details: column(cols.details),
     })
+}
+
+/// İlk veri satırlarındaki Google Sheets veri doğrulama (açılır liste) seçeneklerini okur.
+/// Okunamazsa boş döner (şablon incelemesi başarısız olmaz).
+fn validation_lists(
+    token: &str,
+    id: &str,
+    sheet: &Sheet,
+    party_col: u32,
+    division_col: u32,
+) -> (Vec<String>, Vec<String>) {
+    let end_row = (HEADER_ROW + 10).min(sheet.last_row().max(HEADER_ROW + 1));
+    let range = format!(
+        "'{}'!A{}:{}{}",
+        sheet.title.replace('\'', "''"),
+        HEADER_ROW + 1,
+        col_letter(last_col(sheet.cols)),
+        end_row
+    );
+    let url = format!(
+        "{API}/{id}?ranges={}&fields=sheets.data.rowData.values.dataValidation",
+        encode(&range)
+    );
+    let Ok(v) = call(token, "GET", &url, None) else {
+        return (Vec::new(), Vec::new());
+    };
+    let rows = v["sheets"][0]["data"][0]["rowData"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let extract = |col: u32| -> Vec<String> {
+        let idx = col.saturating_sub(1) as usize;
+        for row in rows {
+            let Some(cond) = row["values"]
+                .as_array()
+                .and_then(|vals| vals.get(idx))
+                .and_then(|c| c["dataValidation"]["condition"].as_object())
+            else {
+                continue;
+            };
+            let kind = cond.get("type").and_then(Value::as_str).unwrap_or("");
+            if kind == "ONE_OF_LIST" {
+                let list: Vec<String> = cond
+                    .get("values")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|x| x["userEnteredValue"].as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if !list.is_empty() {
+                    return list;
+                }
+            } else if kind == "ONE_OF_RANGE"
+                && let Some(raw_ref) = cond
+                    .get("values")
+                    .and_then(Value::as_array)
+                    .and_then(|a| a.first())
+                    .and_then(|x| x["userEnteredValue"].as_str())
+            {
+                let a1 = raw_ref.trim().trim_start_matches('=');
+                let ref_url = format!(
+                    "{API}/{id}/values/{}?valueRenderOption=FORMATTED_VALUE",
+                    encode(a1)
+                );
+                if let Ok(rv) = call(token, "GET", &ref_url, None) {
+                    let list: Vec<String> = rv["values"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_array)
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if !list.is_empty() {
+                        return list;
+                    }
+                }
+            }
+        }
+        Vec::new()
+    };
+    (extract(party_col), extract(division_col))
+}
+
+fn col_letter(mut col: u32) -> String {
+    let mut out = String::new();
+    while col > 0 {
+        let rem = ((col - 1) % 26) as u8;
+        out.insert(0, (b'A' + rem) as char);
+        col = (col - 1) / 26;
+    }
+    out
 }
 
 #[cfg(test)]

@@ -106,6 +106,7 @@ pub(super) fn apply_template(
         sheet.default_party = p.clone();
     }
     sheet.divisions.extend(template.divisions.iter().cloned());
+    sheet.parties.extend(template.parties.iter().cloned());
     let company = sheet.company.trim().to_string();
     let mut created = Vec::new();
     if new {
