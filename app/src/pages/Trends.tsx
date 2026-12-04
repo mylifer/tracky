@@ -47,6 +47,47 @@ const rhythmCache = new Map<number, { report: RhythmReport; version: number; at:
 let trendsVersion = 0;
 const TRENDS_FRESH_MS = 30_000;
 
+async function fetchTrendsSnapshot(weeks: number, fetchVersion: number): Promise<TrendsSnapshot> {
+  const expectedPeriods = weekPeriodStarts(weeks);
+  const [rawTrends, sheetMap, t, g, b] = await Promise.all([
+    api.trends(weeks),
+    timesheetWeekly(expectedPeriods).catch(() => null),
+    api.taxonomy(),
+    api.goals(),
+    api.budgets().catch(() => null),
+  ]);
+  const d: TrendsData = sheetMap
+    ? { ...rawTrends, projects: [...sheetMap].map(([id, seconds]) => ({ id, seconds })) }
+    : rawTrends;
+  const nextTargets = new Map((g.projectGoals ?? []).map((x) => [x.projectId, x.minutes * 60]));
+  const nextTags = new Map(t.tags.map((x) => [x.id, x]));
+  const first = new Map<string, string>();
+  for (const r of t.rules) if (r.field === "title" && !first.has(r.tagId)) first.set(r.tagId, r.pattern);
+  return {
+    data: d,
+    tags: nextTags,
+    patterns: first,
+    targets: nextTargets,
+    budgets: b,
+    clients: t.clients,
+    links: t.projectClients,
+    sheet: !!sheetMap,
+    version: fetchVersion,
+    at: Date.now(),
+  };
+}
+
+/** Arka planda Eğilimler önbelleğini sessizce doldurur (ilk açılış 0 ms olsun). */
+export function prefetchTrends(weeks = 8): void {
+  const cached = trendsCache.get(weeks);
+  if (cached && cached.version === trendsVersion && Date.now() - cached.at < TRENDS_FRESH_MS) return;
+  const fetchVersion = trendsVersion;
+  fetchTrendsSnapshot(weeks, fetchVersion).then(
+    (snap) => trendsCache.set(weeks, snap),
+    () => {},
+  );
+}
+
 export default function Trends({
   onSearch,
   onAddProject,

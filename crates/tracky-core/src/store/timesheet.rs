@@ -636,6 +636,15 @@ impl Store {
         pieces: &TimesheetPieces,
     ) -> Result<DayRows> {
         let saved = self.saved_rows(date, date)?;
+        Ok(Self::timesheet_day_with_saved(ctx, sheet, saved, pieces))
+    }
+
+    fn timesheet_day_with_saved(
+        ctx: &TimesheetContext,
+        sheet: &Timesheet,
+        saved: Vec<SavedEntry>,
+        pieces: &TimesheetPieces,
+    ) -> DayRows {
         let mut covered: HashMap<String, Vec<Vec<Interval>>> = HashMap::new();
         let mut legacy = Vec::new();
         // Yapılmamış sayılan toplantının silinmiş satırı başka işi kapsamaz.
@@ -695,11 +704,11 @@ impl Store {
                 .cmp(&b.entry.start)
                 .then(a.entry.division.cmp(&b.entry.division))
         });
-        Ok(DayRows {
+        DayRows {
             rows,
             hidden,
             hidden_hours,
-        })
+        }
     }
 
     /// `days` günlerinde (`day_starts`: yerel gün sınırları, `days.len() + 1` öğe) bütün zaman
@@ -712,30 +721,162 @@ impl Store {
         day_starts: &[DateTime<Utc>],
         meetings: &[Meeting],
     ) -> Result<Vec<TimesheetEntry>> {
+        let (Some(&first_day), Some(&last_day)) = (days.first(), days.last()) else {
+            return Ok(Vec::new());
+        };
+        if day_starts.len() < days.len() + 1 {
+            return Ok(Vec::new());
+        }
+        let range_from = day_starts[0];
+        let range_to = day_starts[days.len()];
         let ctx = self.timesheet_context()?;
+        let plan_since = super::plan_since();
+
+        // N+1 yerine tüm aralığın kayıtları tek seferde okunur ve bellekte günlere dağıtılır.
+        let mut saved_by_day: HashMap<NaiveDate, Vec<SavedEntry>> = HashMap::new();
+        for s in self.saved_rows(first_day, last_day)? {
+            saved_by_day.entry(s.entry.date).or_default().push(s);
+        }
+        let has_sheets = !ctx.config.timesheets.is_empty();
+        let all_sessions = if has_sheets {
+            self.merged_sessions_between(range_from, range_to)?
+        } else {
+            Vec::new()
+        };
+        let all_plan = if has_sheets && range_to > plan_since {
+            self.plan_between(range_from.max(plan_since), range_to)?
+        } else {
+            Vec::new()
+        };
+        let all_sent = if has_sheets && range_from < plan_since {
+            self.timesheet_sent(range_from, range_to.min(plan_since))?
+        } else {
+            timesheet::Sent::all()
+        };
+
         let mut out = Vec::new();
         for (date, bounds) in days.iter().zip(day_starts.windows(2)) {
             let (from, to) = (bounds[0], bounds[1]);
-            if !ctx.config.timesheets.is_empty() {
+            let day_saved = saved_by_day.get(date).map(Vec::as_slice).unwrap_or(&[]);
+
+            if has_sheets {
                 let todays: Vec<Meeting> = meetings
                     .iter()
                     .filter(|m| m.start < to && m.end > from)
                     .cloned()
                     .collect();
-                let pieces = self.timesheet_pieces(&ctx, from, to, &todays)?;
-                // Bir proje iki çizelgede olabilir: aynı satır iki kez sayılmasın.
-                let mut seen = HashSet::new();
-                for sheet in &ctx.config.timesheets {
-                    let day = self.timesheet_day(&ctx, sheet, *date, &pieces)?;
-                    out.extend(sent_day(day.rows).filter_map(|r| {
-                        let key = r.id.clone().unwrap_or_else(|| r.key.clone());
-                        seen.insert(key).then_some(r.entry)
-                    }));
+                let day_sessions: Vec<crate::Session> = all_sessions
+                    .iter()
+                    .filter(|s| s.started_at < to && s.ended_at > from)
+                    .cloned()
+                    .collect();
+                let day_plan_empty =
+                    from < plan_since || !all_plan.iter().any(|b| b.start < to && b.end > from);
+
+                // Hiç kayıt, oturum, plan bloğu ve toplantı yoksa günü sıfır maliyetle atla.
+                if !day_saved.is_empty()
+                    || !day_sessions.is_empty()
+                    || !todays.is_empty()
+                    || !day_plan_empty
+                {
+                    let pieces = if from >= plan_since {
+                        let blocks: Vec<(timesheet::Interval, String, String)> = all_plan
+                            .iter()
+                            .filter(|b| b.start < to && b.end > from)
+                            .filter_map(|b| {
+                                let project = b
+                                    .project_id
+                                    .as_ref()
+                                    .filter(|p| p.as_str() != crate::classify::NO_PROJECT)?
+                                    .clone();
+                                Some(((b.start.max(from), b.end.min(to)), project, b.note.clone()))
+                            })
+                            .collect();
+                        TimesheetPieces {
+                            pieces: timesheet::plan_pieces(&blocks, &day_sessions, &todays),
+                            skipped: HashSet::new(),
+                        }
+                    } else {
+                        let (dismissed, kept): (Vec<&SavedEntry>, Vec<&SavedEntry>) = day_saved
+                            .iter()
+                            .filter(|s| s.entry.kind != EntryKind::Working)
+                            .partition(|s| s.dismissed);
+                        let mut skipped = HashSet::new();
+                        let known: Vec<(Meeting, String)> = todays
+                            .iter()
+                            .filter_map(|m| {
+                                match timesheet::meeting_project(m, &ctx.classifier, &ctx.assigned)
+                                {
+                                    MeetingProject::Project(p) => Some((m.clone(), p)),
+                                    _ => None,
+                                }
+                            })
+                            .filter(|(m, p)| {
+                                let of_meeting = |s: &&SavedEntry| {
+                                    s.entry.project_id == *p && meeting_row(m, &s.entry)
+                                };
+                                if kept.iter().any(&of_meeting) {
+                                    return true;
+                                }
+                                let rows: Vec<&SavedEntry> =
+                                    dismissed.iter().copied().filter(of_meeting).collect();
+                                skipped.extend(rows.iter().map(|s| s.id.clone()));
+                                rows.is_empty()
+                            })
+                            .collect();
+                        let att = if todays.is_empty() {
+                            Vec::new()
+                        } else {
+                            self.meeting_attendance(&ctx.config, &todays)?
+                        };
+                        let known = attendance::apply(known, &att);
+                        let open: Vec<(Meeting, String)> = todays
+                            .iter()
+                            .filter(|m| {
+                                timesheet::meeting_project(m, &ctx.classifier, &ctx.assigned)
+                                    == MeetingProject::Unassigned
+                            })
+                            .map(|m| (m.clone(), String::new()))
+                            .collect();
+                        let held: Vec<Meeting> = known
+                            .iter()
+                            .chain(&attendance::apply(open, &att))
+                            .map(|(m, _)| m.clone())
+                            .collect();
+                        TimesheetPieces {
+                            pieces: timesheet::pieces_with(
+                                &day_sessions,
+                                &known,
+                                &held,
+                                &ctx.classifier,
+                                &ctx.config,
+                                (from, to),
+                                &all_sent,
+                            ),
+                            skipped,
+                        }
+                    };
+
+                    // Bir proje iki çizelgede olabilir: aynı satır iki kez sayılmasın.
+                    let mut seen = HashSet::new();
+                    for sheet in &ctx.config.timesheets {
+                        let day = Self::timesheet_day_with_saved(
+                            &ctx,
+                            sheet,
+                            day_saved.to_vec(),
+                            &pieces,
+                        );
+                        out.extend(sent_day(day.rows).filter_map(|r| {
+                            let key = r.id.clone().unwrap_or_else(|| r.key.clone());
+                            seen.insert(key).then_some(r.entry)
+                        }));
+                    }
                 }
             }
+
             out.extend(
-                self.saved_rows(*date, *date)?
-                    .into_iter()
+                day_saved
+                    .iter()
                     .filter(|s| {
                         !s.dismissed
                             && s.exported_at.is_some()
@@ -743,7 +884,7 @@ impl Store {
                                 .as_deref()
                                 .is_some_and(|t| ctx.config.timesheet(t).is_none())
                     })
-                    .map(|s| s.entry),
+                    .map(|s| s.entry.clone()),
             );
         }
         Ok(out)
