@@ -1,9 +1,12 @@
 import { useEffect, useState } from "react";
 import { CalendarDays, Check, Copy, Loader2, RefreshCw, Sheet } from "lucide-react";
-import { api, type GoogleStatus, type CalendarStatus } from "../api";
+import { api, type CalendarSource, type CalendarStatus, type GoogleStatus, type Tag } from "../api";
+import { ProjectSelect } from "../components/ProjectSelect";
 import { ErrorText, SettingBlock, SettingsGroup } from "../components/settings";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
+import { Switch } from "../components/ui/switch";
+import { activeProjects } from "../lib/tags";
 import { useTauriEvent } from "../lib/useTauriEvent";
 import { cn } from "../lib/utils";
 import { friendlyError } from "../lib/feedback";
@@ -52,6 +55,7 @@ export function ConnectionsSettings() {
 /** Takvimlerin yayımlanan ICS bağlantıları (birden çok takvim eklenebilir): ekle, yenile, kaldır. */
 export function CalendarConnect() {
   const [status, setStatus] = useState<CalendarStatus | null>(null);
+  const [projects, setProjects] = useState<Tag[]>([]);
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -60,9 +64,14 @@ export function CalendarConnect() {
       (s) => setStatus(s),
       (e) => setError(friendlyError(e)),
     );
+    api.taxonomy().then(
+      (t) => setProjects(activeProjects(t.tags)),
+      () => {},
+    );
   }, []);
   useTauriEvent(api.onCalendar, setStatus);
-  const urls = status?.urls ?? (status?.url ? [status.url] : []);
+  const sources: CalendarSource[] =
+    status?.sources ?? (status?.urls ?? (status?.url ? [status.url] : [])).map((u) => ({ url: u, onlyAccepted: true }));
   const add = async () => {
     setBusy(true);
     setError(null);
@@ -87,6 +96,14 @@ export function CalendarConnect() {
       setBusy(false);
     }
   };
+  const updateSource = async (next: CalendarSource) => {
+    setError(null);
+    try {
+      setStatus(await api.updateCalendarSource(next));
+    } catch (e) {
+      setError(friendlyError(e));
+    }
+  };
   const hostOf = (u: string) => {
     try {
       const parsed = new URL(u);
@@ -99,21 +116,19 @@ export function CalendarConnect() {
   const last = status?.last;
   return (
     <div className="space-y-2">
-      {urls.length > 0 && (
-        <ul className="space-y-1">
-          {urls.map((u, i) => (
-            <li
-              key={u}
-              className="flex items-center justify-between gap-2 rounded-md border bg-muted/30 px-2.5 py-1.5 text-xs"
-            >
-              <span className="min-w-0 truncate text-muted-foreground" title={u}>
-                <CalendarDays className="mr-1.5 inline size-3.5 align-[-2px]" />
-                <span className="font-medium text-foreground">Takvim {i + 1}</span> · {hostOf(u)}
-              </span>
-              <Button size="sm" variant="ghost" className="h-6 px-2 text-xs" disabled={busy} onClick={() => remove(u)}>
-                Kaldır
-              </Button>
-            </li>
+      {sources.length > 0 && (
+        <ul className="space-y-2">
+          {sources.map((src, i) => (
+            <CalendarSourceCard
+              key={src.url}
+              index={i}
+              source={src}
+              host={hostOf(src.url)}
+              projects={projects}
+              busy={busy}
+              onUpdate={updateSource}
+              onRemove={() => remove(src.url)}
+            />
           ))}
         </ul>
       )}
@@ -127,9 +142,9 @@ export function CalendarConnect() {
           aria-label="Takvim ICS bağlantısı"
         />
         <Button size="sm" disabled={busy || !url.trim()} onClick={add}>
-          {busy ? "Okunuyor…" : urls.length > 0 ? "Takvim ekle" : "Bağla"}
+          {busy ? "Okunuyor…" : sources.length > 0 ? "Takvim ekle" : "Bağla"}
         </Button>
-        {urls.length > 0 && (
+        {sources.length > 0 && (
           <Button
             size="sm"
             variant="ghost"
@@ -144,7 +159,7 @@ export function CalendarConnect() {
         )}
       </div>
       <ErrorText>{error}</ErrorText>
-      {urls.length > 0 ? (
+      {sources.length > 0 ? (
         <p className={cn("text-[11px]", last && !last.ok ? "text-destructive" : "text-muted-foreground")}>
           <CalendarDays className="mr-1 inline size-3 align-[-2px]" />
           {last
@@ -152,7 +167,7 @@ export function CalendarConnect() {
             : `${status?.events ?? 0} etkinlik`}
           {last && !last.ok
             ? ` · Birkaç dakika içinde yeniden denenecek.${status?.lastOk ? ` Toplantılar ${sinceFmt(status.lastOk)} okunan takvimden.` : ""}`
-            : " · 15 dakikada bir yenilenir. Projesi bulunamayan toplantılar zaman çizelgesinde gün kartında atanır."}
+            : " · 15 dakikada bir yenilenir. Proje seçilen takvimin toplantıları sormadan zaman çizelgesine yazılır."}
           {(status?.ignored ?? 0) > 0 && (
             <>
               {" "}
@@ -176,10 +191,96 @@ export function CalendarConnect() {
       ) : (
         <p className="text-[11px] text-muted-foreground">
           Outlook web'de <b>Ayarlar → Takvim → Paylaşılan takvimler → Takvim yayımla</b> (veya Google Takvim'de{" "}
-          <b>Gizli iCal adresi</b>): çıkan <b>ICS</b> bağlantısını buraya yapıştır. Birden fazla takvim ekleyebilirsin.
+          <b>Gizli iCal adresi</b>): çıkan <b>ICS</b> bağlantısını buraya yapıştır. Birden fazla takvim ekleyip her
+          birini bir projeye bağlayabilirsin.
         </p>
       )}
     </div>
+  );
+}
+
+function CalendarSourceCard({
+  index,
+  source,
+  host,
+  projects,
+  busy,
+  onUpdate,
+  onRemove,
+}: {
+  index: number;
+  source: CalendarSource;
+  host: string;
+  projects: Tag[];
+  busy: boolean;
+  onUpdate: (next: CalendarSource) => void;
+  onRemove: () => void;
+}) {
+  const [label, setLabel] = useState(source.label ?? "");
+  const [email, setEmail] = useState(source.email ?? "");
+  useEffect(() => {
+    setLabel(source.label ?? "");
+    setEmail(source.email ?? "");
+  }, [source.label, source.email]);
+
+  const commitMeta = () => {
+    const nextLabel = label.trim() || null;
+    const nextEmail = email.trim().toLowerCase() || null;
+    if (nextLabel !== (source.label ?? null) || nextEmail !== (source.email ?? null)) {
+      onUpdate({ ...source, label: nextLabel, email: nextEmail });
+    }
+  };
+
+  return (
+    <li className="space-y-2 rounded-lg border bg-muted/25 p-2.5 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <span className="min-w-0 truncate text-muted-foreground" title={source.url}>
+          <CalendarDays className="mr-1.5 inline size-3.5 align-[-2px]" />
+          <span className="font-medium text-foreground">{source.label || `Takvim ${index + 1}`}</span> · {host}
+        </span>
+        <Button size="sm" variant="ghost" className="h-6 px-2 text-xs" disabled={busy} onClick={onRemove}>
+          Kaldır
+        </Button>
+      </div>
+      <div className="grid gap-2 sm:grid-cols-3">
+        <Input
+          className="h-7 text-xs"
+          placeholder="Takvim adı (örn. ADBA)"
+          value={label}
+          onChange={(e) => setLabel(e.target.value)}
+          onBlur={commitMeta}
+          aria-label="Takvim adı"
+        />
+        <ProjectSelect
+          value={source.projectId ?? ""}
+          projects={projects}
+          extra={[{ value: "", label: "Otomatik atama yok" }]}
+          placeholder="Sormadan projeye yaz…"
+          className="h-7 w-full text-xs"
+          aria-label="Bu takvimin varsayılan projesi"
+          onChange={(projectId) => onUpdate({ ...source, projectId: projectId || null })}
+        />
+        <Input
+          className="h-7 text-xs"
+          placeholder="İş e-postan (LCV için, isteğe bağlı)"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          onBlur={commitMeta}
+          aria-label="LCV e-posta adresi"
+        />
+      </div>
+      {source.projectId && (
+        <label className="flex items-center gap-2 text-[11px] text-muted-foreground">
+          <Switch
+            checked={source.onlyAccepted}
+            onCheckedChange={(onlyAccepted) => onUpdate({ ...source, onlyAccepted })}
+          />
+          <span>
+            Yalnızca LCV'de <b>Katıldım</b> (ACCEPTED / Meşgul) görünen toplantıları otomatik yaz
+          </span>
+        </label>
+      )}
+    </li>
   );
 }
 

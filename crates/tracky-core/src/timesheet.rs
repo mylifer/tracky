@@ -289,8 +289,55 @@ pub struct Meeting {
     /// Katılımcıların e-posta adresleri (küçük harf, düzenleyen dahil olabilir).
     #[serde(skip)]
     pub attendees: Vec<String>,
+    /// Katılımcı LCV durumları (`e-posta → ACCEPTED | DECLINED | TENTATIVE | NEEDS-ACTION`).
+    #[serde(skip)]
+    pub attendee_status: HashMap<String, String>,
+    /// Outlook `X-MICROSOFT-CDO-BUSYSTATUS:TENTATIVE` ya da `STATUS:TENTATIVE`.
+    #[serde(skip)]
+    pub tentative: bool,
+    /// Takvim varsayılan projesinden otomatik atanan proje (kural yoksa kullanılır).
+    #[serde(skip)]
+    pub calendar_project_id: Option<String>,
     /// Davet metninden gündem (Teams bloğu, bağlantılar atılmış); yoksa boş.
     pub agenda: String,
+}
+
+impl Meeting {
+    /// Bu toplantı kullanıcının LCV'sinde "Katıldım" (`ACCEPTED` / Outlook `BUSY`) görünüyor mu?
+    pub fn is_accepted(&self, owner_email: Option<&str>) -> bool {
+        let owner = owner_email
+            .map(|e| e.trim().to_lowercase())
+            .filter(|e| !e.is_empty());
+        if let Some(ref email) = owner {
+            if let Some(stat) = self.attendee_status.get(email) {
+                return stat == "ACCEPTED";
+            }
+            if self.organizer.as_deref() == Some(email.as_str()) {
+                return !self.tentative;
+            }
+        }
+        if self.tentative {
+            return false;
+        }
+        if owner.is_none() && !self.attendee_status.is_empty() {
+            return self.attendee_status.values().any(|s| s == "ACCEPTED");
+        }
+        true
+    }
+
+    /// Kullanıcının açıkça reddettiği (`DECLINED`) toplantı mı?
+    pub fn is_declined(&self, owner_email: Option<&str>) -> bool {
+        let owner = owner_email
+            .map(|e| e.trim().to_lowercase())
+            .filter(|e| !e.is_empty());
+        if let Some(ref email) = owner {
+            return self
+                .attendee_status
+                .get(email)
+                .is_some_and(|s| s == "DECLINED");
+        }
+        false
+    }
 }
 
 /// Toplantıların proje kuralları bu uygulama kimliğiyle denenir (yalnızca başlık kuralları uyar).
@@ -319,6 +366,7 @@ pub fn meeting_project(
         None => classifier
             .classify_parts(CALENDAR_APP_ID, &meeting.subject)
             .project
+            .or_else(|| meeting.calendar_project_id.clone())
             .map_or(MeetingProject::Unassigned, MeetingProject::Project),
     }
 }

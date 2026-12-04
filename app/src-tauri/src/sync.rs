@@ -130,6 +130,7 @@ const EDIT_COMMANDS: &[&str] = &[
     "undo",
     "undo_last_export",
     "unmerge_timesheet_entries",
+    "update_calendar_source",
 ];
 
 /// Komut eşitlenen veriyi değiştiriyorsa birkaç saniye içinde eşitlenir.

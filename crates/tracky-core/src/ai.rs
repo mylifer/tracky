@@ -603,6 +603,7 @@ mod tests {
             organizer: None,
             attendees: Vec::new(),
             agenda: "Kapasite ve LOY-214 kapsamı".into(),
+            ..Default::default()
         };
         let day = vec![row(10, 0, EntryKind::Online, "Sprint planlama")];
         let a = row_activity(
