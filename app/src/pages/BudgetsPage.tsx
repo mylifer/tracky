@@ -1,11 +1,20 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, ChevronDown, ChevronLeft, ChevronRight, Gauge, Wallet } from "lucide-react";
-import { api, type BudgetYearReport, type Client, type ClientContract, type Tag, type Taxonomy } from "../api";
+import { AlertTriangle, Check, ChevronDown, ChevronLeft, ChevronRight, Gauge, Loader2, Wallet } from "lucide-react";
+import {
+  api,
+  type BudgetYearReport,
+  type Client,
+  type ClientContract,
+  type InvalidSheetRow,
+  type Tag,
+  type Taxonomy,
+} from "../api";
 import { Stat } from "../components/charts";
 import { ErrorText } from "../components/settings";
 import { Button } from "../components/ui/button";
+import { Input } from "../components/ui/input";
 import { monthlyPace } from "../lib/budget";
-import { friendlyError, useChanged } from "../lib/feedback";
+import { friendlyError, toast, useChanged } from "../lib/feedback";
 import { clientColor, tagColor } from "../lib/tags";
 import { cn } from "../lib/utils";
 
@@ -107,6 +116,8 @@ export default function BudgetsPage({
   const [year, setYear] = useState(currentYear);
   const [openProjects, setOpenProjects] = useState<Set<string>>(new Set());
   const [showInvalid, setShowInvalid] = useState(false);
+  const [fixDrafts, setFixDrafts] = useState<Record<string, string>>({});
+  const [fixingKey, setFixingKey] = useState<string | null>(null);
   const initial = budgetsCache.get(year);
   const [taxonomy, setTaxonomy] = useState<Taxonomy | null>(() => initial?.taxonomy ?? null);
   const [contracts, setContracts] = useState<Record<string, ClientContract>>(() => initial?.contracts ?? {});
@@ -248,6 +259,41 @@ export default function BudgetsPage({
     });
   }
 
+  function invalidRowKey(inv: InvalidSheetRow): string {
+    return `${inv.timesheetId}:${inv.row}:${inv.date}`;
+  }
+
+  function invalidDraftOf(inv: InvalidSheetRow): string {
+    const key = invalidRowKey(inv);
+    if (key in fixDrafts) return fixDrafts[key];
+    return inv.suggestedHours != null ? fmtNum(inv.suggestedHours) : "";
+  }
+
+  function parseHoursDraft(raw: string): number | null {
+    const n = Number(raw.trim().replace(",", "."));
+    return Number.isFinite(n) && n > 0 && n <= 24 ? n : null;
+  }
+
+  async function handleFixInvalidRow(inv: InvalidSheetRow) {
+    const key = invalidRowKey(inv);
+    const hours = parseHoursDraft(invalidDraftOf(inv));
+    if (hours == null) {
+      toast("0 ile 24 arasında geçerli bir saat gir", { tone: "error" });
+      return;
+    }
+    setFixingKey(key);
+    try {
+      await api.fixInvalidSheetHours(inv.timesheetId, inv.row, inv.date, hours);
+      toast(`${inv.company} · Satır ${inv.row} düzeltildi (${fmtNum(hours)} sa)`, { tone: "success" });
+      budgetsCache.delete(year);
+      reload();
+    } catch (e) {
+      toast(friendlyError(e), { tone: "error" });
+    } finally {
+      setFixingKey(null);
+    }
+  }
+
   const start = Math.min(globalStartMonth, Math.max(0, endMonth));
   const periodRangeLabel =
     endMonth < 0
@@ -305,21 +351,61 @@ export default function BudgetsPage({
           >
             <span className="flex items-center gap-2">
               <AlertTriangle className="size-3.5 shrink-0" />
-              Google Sheet'te {report.invalidRows.length} satırda saat hücresi geçersiz veya tarih formatında (hesaba
-              katılmadı)
+              Google Sheet'te {report.invalidRows.length} satırda saat hücresi geçersiz veya tarih formatında — tıkla ve
+              düzelt
             </span>
             <ChevronDown className={cn("size-3.5 shrink-0 transition-transform", !showInvalid && "-rotate-90")} />
           </button>
           {showInvalid && (
-            <ul className="mt-2 max-h-48 space-y-1 overflow-y-auto border-t border-amber-500/20 pt-2 text-[11px] text-amber-900/85 dark:text-amber-200/90">
-              {report.invalidRows.map((inv, idx) => (
-                <li key={`${inv.company}-${inv.row}-${idx}`} className="flex flex-wrap items-center gap-2 tabular">
-                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-medium">Satır {inv.row}</span>
-                  <span>{inv.company}</span>
-                  <span className="text-muted-foreground">· {fmtIsoDateTr(inv.date)}</span>
-                  {inv.details && <span className="truncate text-muted-foreground">— {inv.details}</span>}
-                </li>
-              ))}
+            <ul className="mt-2 max-h-60 space-y-1.5 overflow-y-auto border-t border-amber-500/20 pt-2 text-[11px] text-amber-900/85 dark:text-amber-200/90">
+              {report.invalidRows.map((inv, idx) => {
+                const key = invalidRowKey(inv);
+                const draft = invalidDraftOf(inv);
+                const parsed = parseHoursDraft(draft);
+                const busy = fixingKey === key;
+                return (
+                  <li
+                    key={`${key}-${idx}`}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md px-1 py-0.5 tabular hover:bg-amber-500/10"
+                  >
+                    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                      <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-medium">Satır {inv.row}</span>
+                      <span className="font-medium">{inv.company}</span>
+                      <span className="text-muted-foreground">· {fmtIsoDateTr(inv.date)}</span>
+                      {inv.details && <span className="truncate text-muted-foreground">— {inv.details}</span>}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <Input
+                        type="text"
+                        inputMode="decimal"
+                        value={draft}
+                        disabled={fixingKey !== null}
+                        placeholder="saat"
+                        aria-label={`Satır ${inv.row} saat`}
+                        onChange={(e) => setFixDrafts((prev) => ({ ...prev, [key]: e.target.value }))}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && parsed != null && fixingKey === null) {
+                            e.preventDefault();
+                            void handleFixInvalidRow(inv);
+                          }
+                        }}
+                        className="h-6 w-16 bg-background/85 px-1.5 text-right text-[11px] text-foreground tabular"
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        disabled={fixingKey !== null || parsed == null}
+                        onClick={() => void handleFixInvalidRow(inv)}
+                        className="h-6 gap-1 px-2 text-[11px]"
+                      >
+                        {busy ? <Loader2 className="size-3 animate-spin" /> : <Check className="size-3" />}
+                        Düzelt
+                      </Button>
+                    </div>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>

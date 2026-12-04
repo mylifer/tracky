@@ -19,7 +19,7 @@ pub mod sheets;
 
 use std::path::{Path, PathBuf};
 
-use chrono::{Local, NaiveDate, NaiveTime, Timelike};
+use chrono::{Datelike, Local, NaiveDate, NaiveTime, Timelike};
 use umya_spreadsheet::{Spreadsheet, Worksheet};
 
 /// Excel'e yazılacak bir satır.
@@ -66,6 +66,9 @@ pub struct SheetRow {
     /// Saat hücresi boş değildi ama geçersiz (ör. Google Sheets'in tarihe çevirdiği `46143`).
     #[serde(default)]
     pub invalid_hours: bool,
+    /// Bozuk saat hücresi tarih serisiyse (ör. `1 Mayıs` → `1.5`) muhtemel saat tahmini.
+    #[serde(default)]
+    pub suggested_hours: Option<f64>,
     pub kind: String,
     pub details: String,
     pub party: String,
@@ -353,18 +356,38 @@ pub(crate) fn cell_hours(v: &str) -> Option<f64> {
         .filter(|h| h.is_finite() && *h > 0.0 && *h <= 24.0)
 }
 
+/// Tarihe dönüşmüş saat hücresinden (ör. Türkçe Sheets'te `"1.5"` → `1 Mayıs` seri `46143`)
+/// muhtemel saat tahmini. Yalnızca makul tarih serileri ve 1–23 gün / 1–9 ay için önerir.
+pub(crate) fn suggest_hours_from_raw(raw: &str) -> Option<f64> {
+    let n: f64 = raw.trim().replace(',', ".").parse().ok()?;
+    if !(30_000.0..80_000.0).contains(&n) {
+        return None;
+    }
+    let d = serial_to_date(&n.to_string())?;
+    let (day, month) = (d.day(), d.month());
+    if day <= 23 && (1..=9).contains(&month) {
+        Some(day as f64 + f64::from(month) / 10.0)
+    } else {
+        None
+    }
+}
+
 fn read_row(ws: &Worksheet, cols: Columns, r: u32) -> Option<SheetRow> {
     let date = serial_to_date(&ws.get_value((cols.date, r)))?;
     let text = |c: u32| ws.get_value((c, r)).trim().to_string();
     let raw_hours = ws.get_value((cols.hours, r));
     let hours = cell_hours(&raw_hours);
     let invalid_hours = hours.is_none() && !raw_hours.trim().is_empty();
+    let suggested_hours = invalid_hours
+        .then(|| suggest_hours_from_raw(&raw_hours))
+        .flatten();
     let row = SheetRow {
         row: r,
         date,
         start: cell_time(&ws.get_value((cols.start, r))),
         hours,
         invalid_hours,
+        suggested_hours,
         kind: text(cols.kind),
         details: text(cols.details),
         party: text(cols.party),
@@ -468,6 +491,7 @@ pub fn contains(path: &Path, consultant: &str, rows: &[Row]) -> Result<Vec<bool>
                 start: Some(r.start),
                 hours: Some(r.hours),
                 invalid_hours: false,
+                suggested_hours: None,
                 kind: r.kind.clone(),
                 details: r.details.clone(),
                 party: r.party.clone(),
@@ -530,6 +554,28 @@ pub fn remove(path: &Path, expect: &SheetRow) -> Result<()> {
     let cols = columns(ws)?;
     let r = locate(ws, cols, expect)?;
     vacate(ws, cols, r, expect.date);
+    edit_backup(path)?;
+    umya_spreadsheet::writer::xlsx::write(&book, path).map_err(|e| Error::Write(e.to_string()))?;
+    Ok(())
+}
+
+/// Belirli bir satırın yalnızca saat hücresini sayı olarak yazar ve biçimini `General` yapar.
+/// Satırın tarihi `expected_date` ile uyuşmuyorsa (dosya kaymışsa) dokunmaz.
+pub fn set_hours_cell(path: &Path, row: u32, expected_date: NaiveDate, hours: f64) -> Result<()> {
+    if !(hours.is_finite() && hours > 0.0 && hours <= 24.0) {
+        return Err(Error::Write("saat 0 ile 24 arasında olmalı".into()));
+    }
+    let mut book =
+        umya_spreadsheet::reader::xlsx::read(path).map_err(|e| Error::Read(e.to_string()))?;
+    let ws = book.get_sheet_mut(&0).ok_or(Error::NoSheet)?;
+    let cols = columns(ws)?;
+    if row <= HEADER_ROW || serial_to_date(&ws.get_value((cols.date, row))) != Some(expected_date) {
+        return Err(Error::Changed);
+    }
+    ws.get_cell_mut((cols.hours, row)).set_value_number(hours);
+    ws.get_style_mut((cols.hours, row))
+        .get_number_format_mut()
+        .set_format_code("General");
     edit_backup(path)?;
     umya_spreadsheet::writer::xlsx::write(&book, path).map_err(|e| Error::Write(e.to_string()))?;
     Ok(())
@@ -1053,6 +1099,7 @@ mod tests {
             start: NaiveTime::from_hms_opt(9, 0, 0),
             hours: Some(1.0),
             invalid_hours: false,
+            suggested_hours: None,
             kind: "Working".into(),
             details: "Toplantı".into(),
             party: "ADBA".into(),
@@ -1089,6 +1136,48 @@ mod tests {
         assert_eq!(cell_hours("46143"), None);
         assert_eq!(cell_hours("0"), None);
         assert_eq!(cell_hours(""), None);
+        // 2026-05-01 = 46143 -> 1.5; 2026-05-02 = 46144 -> 2.5; 2026-12-25 -> ay > 9 (önerilmez)
+        assert_eq!(suggest_hours_from_raw("46143"), Some(1.5));
+        assert_eq!(suggest_hours_from_raw("46144"), Some(2.5));
+        assert_eq!(
+            suggest_hours_from_raw(
+                &date_to_serial(NaiveDate::from_ymd_opt(2026, 12, 25).unwrap()).to_string()
+            ),
+            None
+        );
+        assert_eq!(suggest_hours_from_raw("abc"), None);
+    }
+
+    #[test]
+    fn set_hours_cell_fixes_corrupted_date_cell() {
+        let dir = std::env::temp_dir().join(format!("kum-xlsx-fix-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.xlsx");
+        template(&path);
+        // Satır 2'nin saat hücresine tarih serisi (1 Mayıs 2026 = 46143) yaz.
+        let mut book = umya_spreadsheet::reader::xlsx::read(&path).unwrap();
+        book.get_sheet_mut(&0)
+            .unwrap()
+            .get_cell_mut((6, 2))
+            .set_value_number(46143.0);
+        umya_spreadsheet::writer::xlsx::write(&book, &path).unwrap();
+
+        let rows = list(&path, d(1), d(1)).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].invalid_hours);
+        assert_eq!(rows[0].suggested_hours, Some(1.5));
+
+        // Yanlış tarihle reddedilir.
+        assert!(matches!(
+            set_hours_cell(&path, 2, d(2), 1.5),
+            Err(Error::Changed)
+        ));
+        // Doğru tarihle düzeltilir.
+        set_hours_cell(&path, 2, d(1), 1.5).unwrap();
+        let fixed = list(&path, d(1), d(1)).unwrap();
+        assert!(!fixed[0].invalid_hours);
+        assert_eq!(fixed[0].hours, Some(1.5));
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

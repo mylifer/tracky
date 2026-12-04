@@ -1383,6 +1383,8 @@ pub struct FileRow {
     pub hours: Option<f64>,
     #[serde(default)]
     pub invalid_hours: bool,
+    #[serde(default)]
+    pub suggested_hours: Option<f64>,
     pub kind: String,
     pub details: String,
     pub party: String,
@@ -1399,6 +1401,7 @@ impl FileRow {
             start: Some(e.start),
             hours: Some(e.hours),
             invalid_hours: false,
+            suggested_hours: None,
             kind: e.kind.label().to_string(),
             details: e.details.trim().to_string(),
             party: e.party.trim().to_string(),

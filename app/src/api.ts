@@ -84,10 +84,12 @@ export type Budgets = {
   clients: BudgetUsage[];
 };
 export type InvalidSheetRow = {
+  timesheetId: string;
   company: string;
   row: number;
   date: string;
   details: string;
+  suggestedHours: number | null;
 };
 export type BudgetYearReport = {
   year: number;
@@ -826,6 +828,9 @@ export const api = {
     invoke<number>("restore_sheet_row", { timesheetId, row: plainFileRow(row) }),
   deleteSheetRow: (timesheetId: string, expect: FileRow) =>
     invoke<void>("delete_sheet_row", { timesheetId, expect: plainFileRow(expect) }),
+  /** Google Sheet / Excel'deki bozuk (ör. tarihe dönmüş) bir saat hücresini tek tıkla düzeltir. */
+  fixInvalidSheetHours: (timesheetId: string, row: number, date: string, hours: number) =>
+    invoke<void>("fix_invalid_sheet_hours", { timesheetId, row, date, hours }),
   undismissTimesheetEntries: (ids: string[]) => invoke<void>("undismiss_timesheet_entries", { ids }),
   /** Takvim bloğunu zaman çizelgesine gönderir: işi satır olur, blok değiştikçe satırı da değişir. */
   sendBlockToTimesheet: (start: string, end: string, projectId: string | null) =>

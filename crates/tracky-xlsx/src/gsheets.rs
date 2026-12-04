@@ -22,7 +22,7 @@ use crate::sheets::{SheetAppended, SheetUndone};
 use crate::{
     Columns, DAY_FORMULA, Error, HEADER_ROW, Line, Result, Row, SheetRow, Template, cell_hours,
     cell_time, columns_of, company_of, date_to_serial, in_order, ranked, serial_to_date, slot,
-    time_to_fraction,
+    suggest_hours_from_raw, time_to_fraction,
 };
 
 const API: &str = "https://sheets.googleapis.com/v4/spreadsheets";
@@ -383,6 +383,9 @@ impl Sheet {
                 Value::Number(_) => true,
                 v => !text(v).is_empty(),
             };
+        let suggested_hours = invalid_hours
+            .then(|| suggest_hours_from_raw(&text(raw_hours)))
+            .flatten();
         let row = SheetRow {
             row: r,
             date,
@@ -392,6 +395,7 @@ impl Sheet {
             },
             hours,
             invalid_hours,
+            suggested_hours,
             kind: t(cols.kind),
             details: t(cols.details),
             party: t(cols.party),
@@ -715,6 +719,7 @@ impl Sheet {
                 start: Some(row.start),
                 hours: Some(row.hours),
                 invalid_hours: false,
+                suggested_hours: None,
                 kind: row.kind.clone(),
                 details: row.details.clone(),
                 party: row.party.clone(),
@@ -873,6 +878,7 @@ fn row_matches_live(
         start: cell_time(&text(cell(cols.start))),
         hours: cell_hours(&text(cell(cols.hours))),
         invalid_hours: false,
+        suggested_hours: None,
         kind: text(cell(cols.kind)),
         details: text(cell(cols.details)),
         party: text(cell(cols.party)),
@@ -880,6 +886,35 @@ fn row_matches_live(
         consultant: cols.consultant.map(|c| text(cell(c))).unwrap_or_default(),
     };
     Ok(live.same(expect))
+}
+
+/// Belirli bir satırın yalnızca saat hücresini sayı olarak yazar ve sayı biçimini otomatik
+/// (tarih değil) yapar. Satırın tarihi `expected_date` ile uyuşmuyorsa dokunmaz.
+pub fn set_hours_cell(
+    token: &str,
+    id: &str,
+    row: u32,
+    expected_date: NaiveDate,
+    hours: f64,
+) -> Result<()> {
+    if !(hours.is_finite() && hours > 0.0 && hours <= 24.0) {
+        return Err(Error::Sheets("saat 0 ile 24 arasında olmalı".into()));
+    }
+    let lock_arc = sheet_lock(id);
+    let _guard = lock_arc.lock().unwrap_or_else(|e| e.into_inner());
+    let mut sheet = Sheet::open(token, id)?;
+    if row <= HEADER_ROW || sheet.date_at(row) != Some(expected_date) {
+        return Err(Error::Changed);
+    }
+    let col = sheet.cols.hours;
+    sheet.write(
+        row,
+        col,
+        json!({ "userEnteredValue": { "numberValue": hours }, "userEnteredFormat": {} }),
+        "userEnteredValue,userEnteredFormat.numberFormat",
+        json!(hours),
+    );
+    sheet.commit(token, id)
 }
 
 /// `expect` satırını `row` değerleriyle değiştirir (tarih değiştiyse satır yeni gününe taşınır);
