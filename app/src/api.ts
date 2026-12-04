@@ -65,7 +65,8 @@ export type Rule = { id: string; tagId: string; field: RuleField; pattern: strin
 export type RuleMatch = { rule: Rule; kind: TagKind; winner: boolean };
 export type RuleExplanation = { category: string | null; project: string | null; matches: RuleMatch[] };
 export type Client = { id: string; name: string; budgetDays?: number | null };
-/** Proje ya da müşterinin bütçesi ve bugüne kadar harcanan süre. */
+export type BudgetPeriod = "monthly" | "total";
+/** Proje ya da müşterinin bütçesi ve ilgili dönemde harcanan süre. */
 export type BudgetUsage = {
   id: string;
   budgetDays: number;
@@ -73,6 +74,8 @@ export type BudgetUsage = {
   usedSeconds: number;
   /** Eşik (çekirdekteki `BUDGET_WARN_RATIO`'ya göre): %80'i geçti ya da doldu. */
   level: "near" | "reached" | null;
+  /** Bütçe dönemi: "monthly" (bu ay) veya "total" (tüm zamanlar). */
+  period?: BudgetPeriod;
 };
 export type Budgets = {
   /** Bir adam-günün saati (zaman çizelgesi ayarı; yoksa 8). */
@@ -82,7 +85,9 @@ export type Budgets = {
 };
 export type ContractExtraItem = { label: string; amount: number };
 export type ClientContract = {
-  /** Toplam sözleşme bütçesi (adam-gün). */
+  /** Bütçe dönemi: "monthly" (aylık) veya "total" (tüm zamanlar). */
+  period?: BudgetPeriod;
+  /** Bütçe adam-gün (döneme göre aylık veya toplam sözleşme). */
   totalDays: number | null;
   /** Haftalık çalışma günü (örn. 3, 4, 5). */
   weeklyDays: number | null;

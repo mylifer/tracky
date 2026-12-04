@@ -28,11 +28,25 @@ pub struct ContractExtraItem {
     pub amount: f64,
 }
 
+/// Bütçenin kapsadığı dönem: her ay yenilenen aylık bütçe ya da tüm zamanlar sözleşmesi.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BudgetPeriod {
+    /// İçinde bulunulan takvim ayı (her ay sıfırlanır).
+    Monthly,
+    /// Tüm zamanlar (toplam sözleşme).
+    #[default]
+    Total,
+}
+
 /// Müşteri bazlı detaylı sözleşme ve fatura bütçesi.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientContract {
-    /// Toplam sözleşme bütçesi (adam-gün); `clients.budget_days` ile eşitlenir.
+    /// Bütçe dönemi: "monthly" (aylık) veya "total" (tüm zamanlar).
+    #[serde(default)]
+    pub period: BudgetPeriod,
+    /// Bütçe adam-gün (döneme göre aylık veya toplam sözleşme); `clients.budget_days` ile eşitlenir.
     #[serde(default)]
     pub total_days: Option<f64>,
     /// Haftalık anlaşılan çalışma günü (örn. 3, 4, 5 gün/hafta).
@@ -73,8 +87,10 @@ pub struct BudgetUsage {
     pub id: String,
     pub budget_days: f64,
     pub budget_seconds: i64,
-    /// Bugüne kadar yazılan süre (müşteride projelerinin toplamı).
+    /// İlgili dönemdeki (aylık ya da tüm zamanlar) harcanan süre (müşteride projelerinin toplamı).
     pub used_seconds: i64,
+    /// Bütçenin dönemi ("monthly" = bu ay, "total" = tüm zamanlar).
+    pub period: BudgetPeriod,
 }
 
 #[derive(Serialize)]
@@ -85,6 +101,7 @@ struct UsageView {
     budget_seconds: i64,
     used_seconds: i64,
     level: Option<BudgetLevel>,
+    period: BudgetPeriod,
 }
 
 impl From<BudgetUsage> for UsageView {
@@ -95,6 +112,7 @@ impl From<BudgetUsage> for UsageView {
             budget_days: u.budget_days,
             budget_seconds: u.budget_seconds,
             used_seconds: u.used_seconds,
+            period: u.period,
         }
     }
 }
@@ -130,8 +148,8 @@ pub struct Budgets {
     pub clients: Vec<BudgetUsage>,
 }
 
-/// Bütçeleri harcanan süreyle birleştirir. `projects`/`clients` (kimlik, adam-gün); `used`
-/// proje başına bugüne kadarki süre (saniye); müşterinin harcaması bağlı projelerinin toplamıdır.
+/// Bütçeleri harcanan süreyle birleştirir (tüm zamanlar). `projects`/`clients` (kimlik, adam-gün);
+/// `used` proje başına bugüne kadarki süre (saniye); müşterinin harcaması bağlı projelerinin toplamıdır.
 pub fn budgets(
     day_hours: f64,
     projects: &[(String, f64)],
@@ -139,28 +157,67 @@ pub fn budgets(
     project_clients: &HashMap<String, String>,
     used: &HashMap<String, i64>,
 ) -> Budgets {
+    budgets_with_periods(
+        day_hours,
+        projects,
+        clients,
+        project_clients,
+        used,
+        used,
+        &HashSet::new(),
+    )
+}
+
+/// Aylık ve tüm-zamanlar dönemlerini ayrı hesaplayan bütçe birleştirici.
+/// `monthly_clients` içindeki müşteriler ve onlara bağlı projeler `used_month` üzerinden hesaplanır.
+pub fn budgets_with_periods(
+    day_hours: f64,
+    projects: &[(String, f64)],
+    clients: &[(String, f64)],
+    project_clients: &HashMap<String, String>,
+    used_all: &HashMap<String, i64>,
+    used_month: &HashMap<String, i64>,
+    monthly_clients: &HashSet<String>,
+) -> Budgets {
     let day = day_seconds(day_hours);
-    let usage = |id: &String, days: f64, used: i64| BudgetUsage {
+    let usage = |id: &String, days: f64, used: i64, period: BudgetPeriod| BudgetUsage {
         id: id.clone(),
         budget_days: days,
         budget_seconds: (days * day).round() as i64,
         used_seconds: used,
+        period,
     };
     Budgets {
         day_hours: day / 3600.0,
         projects: projects
             .iter()
-            .map(|(id, days)| usage(id, *days, used.get(id).copied().unwrap_or(0)))
+            .map(|(id, days)| {
+                let is_monthly = project_clients
+                    .get(id)
+                    .is_some_and(|cid| monthly_clients.contains(cid));
+                let (src, period) = if is_monthly {
+                    (used_month, BudgetPeriod::Monthly)
+                } else {
+                    (used_all, BudgetPeriod::Total)
+                };
+                usage(id, *days, src.get(id).copied().unwrap_or(0), period)
+            })
             .collect(),
         clients: clients
             .iter()
             .map(|(id, days)| {
+                let is_monthly = monthly_clients.contains(id);
+                let (src, period) = if is_monthly {
+                    (used_month, BudgetPeriod::Monthly)
+                } else {
+                    (used_all, BudgetPeriod::Total)
+                };
                 let spent = project_clients
                     .iter()
                     .filter(|(_, c)| *c == id)
-                    .map(|(p, _)| used.get(p).copied().unwrap_or(0))
+                    .map(|(p, _)| src.get(p).copied().unwrap_or(0))
                     .sum();
-                usage(id, *days, spent)
+                usage(id, *days, spent, period)
             })
             .collect(),
     }

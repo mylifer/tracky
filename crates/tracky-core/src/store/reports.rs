@@ -248,6 +248,18 @@ impl Store {
         Ok(out)
     }
 
+    /// Belirli bir zaman aralığındaki (`from`..`now`) proje bazlı toplam süreler (saniye).
+    pub fn project_totals_since(
+        &self,
+        from: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Result<HashMap<String, i64>> {
+        let pick: fn(crate::classify::Classification) -> Option<String> = |c| c.project;
+        let mut out = self.tag_totals_ms(from, now, pick)?;
+        out.values_mut().for_each(|v| *v /= 1000);
+        Ok(out)
+    }
+
     /// `cutoff`'tan önce başlayan oturumlar ve sınıflandırmayı belirleyen etiket ve kurallar
     /// değişince değişen özet. Her satır değişikliği `updated_at`'i değiştirir; toplamlar
     /// taşmasın diye zaman damgaları bir asal sayıya göre kalanla toplanır.
