@@ -93,6 +93,7 @@ export default function ProjectDetail({
             apps={apps}
             clients={data.clients}
             clientId={data.links[project.id] ?? null}
+            projectClients={data.links}
             budget={data.budgets?.projects.find((b) => b.id === project.id)}
             dayHours={data.budgets?.dayHours ?? 8}
             run={run}

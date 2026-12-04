@@ -92,6 +92,7 @@ pub const SYNCED_SETTINGS: &[&str] = &[
     "closed_days",
     "calendar_urls",
     "calendar_sources",
+    "client_contracts",
 ];
 
 /// Parça parça şekle ([`table_fingerprints`]) geçilmeden önce eklenmiş tablo ve ayarlar:
@@ -102,6 +103,7 @@ const AFTER_LEGACY_SETTINGS: &[&str] = &[
     "closed_days",
     "calendar_urls",
     "calendar_sources",
+    "client_contracts",
 ];
 /// Parça parça şekle geçildikten sonra eklenen sütunlar: [`legacy_fingerprint`] bunlarsız.
 const AFTER_LEGACY_COLUMNS: &[&str] = &["passive"];

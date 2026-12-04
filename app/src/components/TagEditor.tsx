@@ -195,6 +195,7 @@ export function TagEditor({
   apps,
   clients,
   clientId,
+  projectClients,
   budget,
   dayHours,
   run,
@@ -205,6 +206,8 @@ export function TagEditor({
   apps: UsageTotal[];
   clients: Client[];
   clientId: string | null;
+  /** Proje id -> müşteri id eşleşmesi (aynı müşterinin diğer projelerine ayrılan bütçeyi hesaplamak için). */
+  projectClients?: Record<string, string>;
   /** Projenin sözleşme bütçesi ve harcanan (tüm zamanlar). */
   budget?: BudgetUsage;
   dayHours: number;
@@ -231,17 +234,16 @@ export function TagEditor({
         </div>
       )}
       {tag.kind === "project" && (
-        <div className="space-y-1.5">
-          <div>
-            <div className="text-[11px] font-medium text-muted-foreground">Sözleşme bütçesi</div>
-            <div className="text-[11px] text-muted-foreground/80">
-              Anlaşılan adam-gün; projeye bugüne kadar yazılan süreyle kıyaslanır, %80'de ve dolunca bildirilir. Bir
-              adam-gün {String(dayHours).replace(".", ",")} saat (Zaman çizelgesi ayarı).
-            </div>
-          </div>
-          <BudgetField value={tag.budgetDays} onSave={(d) => run(() => api.setProjectBudget(tag.id, d))()} />
-          {budget && <BudgetMeter usage={budget} dayHours={dayHours} color={tagColor(tag)} className="max-w-xs" />}
-        </div>
+        <ProjectBudgetAllocator
+          tag={tag}
+          clients={clients}
+          clientId={clientId}
+          projectClients={projectClients}
+          allTags={allTags}
+          budget={budget}
+          dayHours={dayHours}
+          run={run}
+        />
       )}
       {/* Arşivdeki projenin kuralları sınıflandırmaya girmez ve listede gelmez. */}
       {tag.archived ? (
@@ -287,6 +289,157 @@ export function TagEditor({
           <Trash2 /> {tag.kind === "project" ? "Projeyi sil" : "Kategoriyi sil"}
         </Button>
       </div>
+    </div>
+  );
+}
+
+function fmtAg(v: number): string {
+  return (Math.round(v * 10) / 10).toLocaleString("tr-TR", { maximumFractionDigits: 1 });
+}
+
+function ProjectBudgetAllocator({
+  tag,
+  clients,
+  clientId,
+  projectClients,
+  allTags,
+  budget,
+  dayHours,
+  run,
+}: {
+  tag: Tag;
+  clients: Client[];
+  clientId: string | null;
+  projectClients?: Record<string, string>;
+  allTags: Tag[];
+  budget?: BudgetUsage;
+  dayHours: number;
+  run: Run;
+}) {
+  const parentClient = clientId ? clients.find((c) => c.id === clientId) : undefined;
+  const clientBudget = parentClient?.budgetDays ?? null;
+  const current = tag.budgetDays ?? 0;
+  const [draft, setDraft] = useState(current);
+  useEffect(() => setDraft(tag.budgetDays ?? 0), [tag.budgetDays]);
+
+  const saveBudget = (days: number | null) => {
+    const clean = days && days > 0 ? Math.round(days * 10) / 10 : null;
+    setDraft(clean ?? 0);
+    run(() => api.setProjectBudget(tag.id, clean))();
+  };
+
+  if (parentClient && clientBudget && clientBudget > 0) {
+    const otherAllocated = allTags
+      .filter(
+        (t) => t.kind === "project" && t.id !== tag.id && !t.archived && projectClients?.[t.id] === parentClient.id,
+      )
+      .reduce((s, t) => s + (t.budgetDays ?? 0), 0);
+    const available = Math.max(0, Math.round((clientBudget - otherAllocated) * 10) / 10);
+    const maxSlider = Math.max(clientBudget, draft, 1);
+    const totalAllocated = otherAllocated + draft;
+    const isOver = totalAllocated > clientBudget + 0.001;
+    const pctOfClient = Math.round((draft / clientBudget) * 100);
+
+    return (
+      <div className="space-y-2.5 rounded-lg border bg-muted/20 p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-[11px] font-medium text-foreground">Müşteri bütçesinden pay ayır</div>
+            <div className="text-[11px] text-muted-foreground">
+              <strong className="font-medium text-foreground">{parentClient.name}</strong> toplam{" "}
+              <span className="tabular">{fmtAg(clientBudget)} ag</span> · diğer projelerde{" "}
+              <span className="tabular">{fmtAg(otherAllocated)} ag</span> · ayrılabilir{" "}
+              <span className="tabular">{fmtAg(available)} ag</span>
+            </div>
+          </div>
+          {draft > 0 && (
+            <span className="rounded-md bg-background px-2 py-0.5 text-[11px] font-medium tabular">
+              %{pctOfClient} ({fmtAg(draft)} ag)
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <input
+            type="range"
+            min={0}
+            max={maxSlider}
+            step={0.5}
+            value={draft}
+            onChange={(e) => setDraft(Number(e.target.value))}
+            onMouseUp={() => draft !== current && saveBudget(draft)}
+            onTouchEnd={() => draft !== current && saveBudget(draft)}
+            onKeyUp={() => draft !== current && saveBudget(draft)}
+            className="h-1.5 min-w-36 flex-1 accent-primary"
+            aria-label="Müşteri bütçesinden ayrılan adam-gün"
+          />
+          <BudgetField value={tag.budgetDays} onSave={(d) => saveBudget(d)} />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {[0.25, 0.5, 1].map((ratio) => {
+            const v = Math.round(clientBudget * ratio * 10) / 10;
+            return (
+              <Button
+                key={ratio}
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-6 px-2 text-[11px] tabular"
+                onClick={() => saveBudget(v)}
+              >
+                %{Math.round(ratio * 100)} ({fmtAg(v)})
+              </Button>
+            );
+          })}
+          {available > 0 && Math.abs(available - clientBudget) > 0.05 && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              className="h-6 px-2 text-[11px] tabular"
+              onClick={() => saveBudget(available)}
+            >
+              Kalanı ({fmtAg(available)} ag)
+            </Button>
+          )}
+          {current > 0 && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-6 px-2 text-[11px] text-muted-foreground hover:text-destructive"
+              onClick={() => saveBudget(null)}
+            >
+              Sıfırla
+            </Button>
+          )}
+        </div>
+
+        {isOver && (
+          <p className="text-[11px] font-medium text-destructive">
+            Toplam proje payları ({fmtAg(totalAllocated)} ag), {parentClient.name} müşteri bütçesini (
+            {fmtAg(clientBudget)} ag) {fmtAg(totalAllocated - clientBudget)} ag aşıyor.
+          </p>
+        )}
+        {budget && <BudgetMeter usage={budget} dayHours={dayHours} color={tagColor(tag)} className="max-w-sm" />}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-1.5">
+      <div>
+        <div className="text-[11px] font-medium text-muted-foreground">Sözleşme bütçesi</div>
+        <div className="text-[11px] text-muted-foreground/80">
+          {parentClient
+            ? `“${parentClient.name}” için müşteri bütçesi girilmemiş; Müşteriler sayfasından tanımlayıp buradan pay ayırabilir ya da doğrudan adam-gün girebilirsin.`
+            : `Müşteri seçip Müşteriler sayfasından bütçe tanımlayarak buradan pay ayırabilir ya da doğrudan adam-gün girebilirsin.`}{" "}
+          Bir adam-gün {String(dayHours).replace(".", ",")} saat.
+        </div>
+      </div>
+      <BudgetField value={tag.budgetDays} onSave={(d) => saveBudget(d)} />
+      {budget && <BudgetMeter usage={budget} dayHours={dayHours} color={tagColor(tag)} className="max-w-xs" />}
     </div>
   );
 }

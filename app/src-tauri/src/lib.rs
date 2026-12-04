@@ -560,6 +560,8 @@ pub fn run() {
             commands::unarchive_project,
             commands::set_project_budget,
             commands::set_client_budget,
+            commands::get_client_contracts,
+            commands::save_client_contract,
             commands::get_budgets,
             commands::add_rule,
             commands::test_rules,

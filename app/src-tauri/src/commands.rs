@@ -298,6 +298,59 @@ pub async fn set_client_budget(app: AppHandle, id: String, days: Option<f64>) ->
         .map_err(err)
 }
 
+const CLIENT_CONTRACTS_KEY: &str = "client_contracts";
+
+/// Müşteri bazlı detaylı sözleşme/fatura bütçeleri (müşteri kimliği → sözleşme).
+#[tauri::command]
+pub async fn get_client_contracts(
+    app: AppHandle,
+) -> CmdResult<std::collections::HashMap<String, tracky_core::budget::ClientContract>> {
+    let shared = app.state::<Shared>();
+    let store = lock(&shared.store);
+    Ok(store
+        .setting::<std::collections::HashMap<String, tracky_core::budget::ClientContract>>(
+            CLIENT_CONTRACTS_KEY,
+        )
+        .map_err(err)?
+        .unwrap_or_default())
+}
+
+/// Müşterinin detaylı sözleşme bütçesini kaydeder ve toplam adam-gün değerini `clients.budget_days`
+/// alanına da yazar.
+#[tauri::command]
+pub async fn save_client_contract(
+    app: AppHandle,
+    client_id: String,
+    contract: Option<tracky_core::budget::ClientContract>,
+) -> CmdResult<std::collections::HashMap<String, tracky_core::budget::ClientContract>> {
+    let shared = app.state::<Shared>();
+    let store = lock(&shared.store);
+    let mut all = store
+        .setting::<std::collections::HashMap<String, tracky_core::budget::ClientContract>>(
+            CLIENT_CONTRACTS_KEY,
+        )
+        .map_err(err)?
+        .unwrap_or_default();
+    let total_days = contract.as_ref().and_then(|c| c.total_days);
+    match contract {
+        Some(mut c) => {
+            c.extra_items
+                .retain(|i| !i.label.trim().is_empty() && i.amount.is_finite());
+            all.insert(client_id.clone(), c);
+        }
+        None => {
+            all.remove(&client_id);
+        }
+    }
+    store
+        .save_setting(CLIENT_CONTRACTS_KEY, &all)
+        .map_err(err)?;
+    store
+        .set_client_budget(&client_id, total_days)
+        .map_err(err)?;
+    Ok(all)
+}
+
 /// Bütçeler ve bugüne kadar harcanan süre.
 #[tauri::command]
 pub async fn get_budgets(app: AppHandle) -> CmdResult<tracky_core::budget::Budgets> {
