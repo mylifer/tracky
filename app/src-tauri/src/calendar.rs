@@ -1,8 +1,10 @@
-//! Outlook takvimi: yayımlanan .ics bağlantısı arka planda okunur, toplantılar zaman
-//! çizelgesi önerilerine girer. Son okunan dosya diske de yazılır; çevrim dışı açılışta
-//! toplantılar yine görünür. Bağlantı eşitlenen bir ayardır: başka bilgisayarda değişince ya da
-//! kaldırılınca burada da hemen yeniden okunur ([`on_synced_settings`]).
+//! Takvimler (ICS): yayımlanan bir ya da birden çok .ics bağlantısı (Outlook, Google,
+//! müşteri takvimleri) arka planda okunur, toplantılar zaman çizelgesi önerilerine girer.
+//! Son okunan dosyalar diske de yazılır; çevrim dışı açılışta toplantılar yine görünür.
+//! Bağlantılar eşitlenen bir ayardır: başka bilgisayarda değişince ya da kaldırılınca
+//! burada da hemen yeniden okunur ([`on_synced_settings`]).
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -18,6 +20,7 @@ use crate::lock;
 use crate::tracking::Shared;
 
 const URL_KEY: &str = "calendar_url";
+const URLS_KEY: &str = "calendar_urls";
 /// Arka planda bu aralıkla yeniden okunur.
 const INTERVAL: Duration = Duration::from_secs(15 * 60);
 /// Okunamazsa bu aralıklarla yeniden denenir, sonra olağan aralığa dönülür.
@@ -42,9 +45,9 @@ pub enum CalendarCommand {
 
 pub struct CalendarState {
     tx: Mutex<Sender<CalendarCommand>>,
-    calendar: Mutex<Option<Arc<Calendar>>>,
-    /// Bellekteki takvimin bağlantısı (eşitlemeyle gelen bağlantıyla karşılaştırılır).
-    source: Mutex<Option<String>>,
+    calendars: Mutex<Vec<Arc<Calendar>>>,
+    /// Bellekteki takvimlerin bağlantıları (eşitlemeyle gelen bağlantılarla karşılaştırılır).
+    source: Mutex<Vec<String>>,
     last: Mutex<Option<LastFetch>>,
     /// Son başarılı okuma; açılışta önbellek dosyasının zamanı.
     last_ok: Mutex<Option<DateTime<Utc>>>,
@@ -66,28 +69,60 @@ pub struct LastFetch {
 #[serde(rename_all = "camelCase")]
 pub struct CalendarStatus {
     url: Option<String>,
-    /// Takvimdeki etkinlik sayısı (tekrarlar açılmadan).
+    urls: Vec<String>,
+    /// Takvimlerdeki toplam etkinlik sayısı (tekrarlar açılmadan).
     events: usize,
     last: Option<LastFetch>,
-    /// Son başarılı okuma: okunamıyorsa toplantılar bu andaki takvimden.
+    /// Son başarılı okuma: okunamıyorsa toplantılar bu andaki takvimlerden.
     last_ok: Option<DateTime<Utc>>,
     /// Zaman çizelgesine alınmaması seçilen toplantı serisi sayısı.
     ignored: usize,
 }
 
-fn cache_path(app: &AppHandle) -> Option<PathBuf> {
-    app.path()
-        .app_data_dir()
-        .ok()
-        .map(|d| d.join("calendar.ics"))
+fn cache_path(app: &AppHandle, index: usize) -> Option<PathBuf> {
+    let name = if index == 0 {
+        "calendar.ics".to_string()
+    } else {
+        format!("calendar-{index}.ics")
+    };
+    app.path().app_data_dir().ok().map(|d| d.join(name))
 }
 
-fn saved_url(app: &AppHandle) -> Option<String> {
-    lock(&app.state::<Shared>().store)
+fn saved_urls(app: &AppHandle) -> Vec<String> {
+    let shared = app.state::<Shared>();
+    let store = lock(&shared.store);
+    if let Ok(Some(list)) = store.setting::<Vec<String>>(URLS_KEY) {
+        let clean: Vec<String> = list
+            .into_iter()
+            .map(|u| u.trim().to_string())
+            .filter(|u| !u.is_empty())
+            .collect();
+        if !clean.is_empty() {
+            return clean;
+        }
+    }
+    store
         .setting::<Option<String>>(URL_KEY)
         .ok()
         .flatten()
         .flatten()
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty())
+        .into_iter()
+        .collect()
+}
+
+fn save_urls(app: &AppHandle, urls: &[String]) -> CmdResult<()> {
+    let shared = app.state::<Shared>();
+    let store = lock(&shared.store);
+    let first = urls.first().cloned();
+    store
+        .save_setting(URL_KEY, &first)
+        .map_err(|e| e.to_string())?;
+    store
+        .save_setting(URLS_KEY, &urls)
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// `webcal://` (Outlook'un "abone ol" bağlantısı) da kabul edilir.
@@ -111,7 +146,7 @@ fn normalize(url: &str) -> CmdResult<String> {
 fn describe(e: ureq::Error) -> String {
     match e {
         ureq::Error::Timeout(_) => format!(
-            "Takvim okunamadı: Outlook {} saniyede yanıt vermedi",
+            "Takvim okunamadı: sunucu {} saniyede yanıt vermedi",
             TIMEOUT.as_secs()
         ),
         e => format!("Takvim okunamadı: {e}"),
@@ -154,61 +189,96 @@ fn retry_after(failures: usize) -> Duration {
     }
 }
 
-/// Bağlantıdan okur, ayrıştırır, önbelleğe yazar. Hata durumunda eski takvim kalır. Bağlantı
-/// yoksa ya da okunduysa `true`.
+fn cleanup_extra_caches(app: &AppHandle, keep: usize) {
+    for i in keep..(keep + 16) {
+        if let Some(path) = cache_path(app, i) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Bağlantılardan okur, ayrıştırır, önbelleğe yazar. Hata durumunda eski takvimler kalır.
+/// Bağlantı yoksa ya da en az biri okunduysa `true`.
 fn refresh(app: &AppHandle) -> bool {
     let state = app.state::<CalendarState>();
-    let Some(url) = saved_url(app) else {
-        // Bağlantı başka bilgisayarda kaldırıldı (eşitlenen ayar): eski takvimin toplantıları
-        // önerilere girmeye devam etmesin.
+    let urls = saved_urls(app);
+    if urls.is_empty() {
         let update = lock(&state.update);
-        if saved_url(app).is_none() && lock(&state.source).is_some() {
+        if saved_urls(app).is_empty() && !lock(&state.source).is_empty() {
             forget(app);
             drop(update);
             let _ = app.emit("calendar", status(app));
         }
         return true;
-    };
-    let result = fetch(&url).map(|text| {
-        let cal = Calendar::parse(&text);
-        (text, cal)
-    });
-    // İndirme sürerken takvim kaldırıldıysa ya da bağlantı değiştiyse eski takvim geri
-    // yazılmasın. Denetim ile yazım arasında bağlantı değişemesin diye sıra kilidi tutulur.
+    }
+    let mut fetched: Vec<(usize, String, Calendar)> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+    for (i, url) in urls.iter().enumerate() {
+        match fetch(url) {
+            Ok(text) => {
+                let cal = Calendar::parse(&text);
+                fetched.push((i, text, cal));
+            }
+            Err(e) => errors.push(e.replace(url, "<takvim bağlantısı>")),
+        }
+    }
     let _update = lock(&state.update);
-    if saved_url(app).as_deref() != Some(url.as_str()) {
+    if saved_urls(app) != urls {
         return true;
     }
     let failing = lock(&state.last).as_ref().is_some_and(|l| !l.ok);
-    let last = match result {
-        Ok((text, cal)) => {
-            if let Some(path) = cache_path(app) {
+    let last = if errors.is_empty() {
+        let mut cals = Vec::with_capacity(fetched.len());
+        let mut total = 0;
+        for (i, text, cal) in fetched {
+            if let Some(path) = cache_path(app, i) {
                 let _ = std::fs::write(path, &text);
             }
-            let n = cal.len();
-            *lock(&state.calendar) = Some(Arc::new(cal));
-            *lock(&state.source) = Some(url.clone());
-            if failing {
-                log_info!("takvim yeniden okundu ({n} etkinlik)");
-            }
-            *lock(&state.last_ok) = Some(Utc::now());
-            LastFetch {
-                at: Utc::now(),
-                ok: true,
-                message: format!("{n} etkinlik"),
-            }
+            total += cal.len();
+            cals.push(Arc::new(cal));
         }
-        Err(message) => {
-            // Yalnızca ilk başarısızlık yazılır (çevrimdışıyken her denemede değil); gizli
-            // yayım bağlantısı günlüğe girmez.
-            if !failing {
-                log_error!("{}", message.replace(&url, "<takvim bağlantısı>"));
+        cleanup_extra_caches(app, cals.len());
+        *lock(&state.calendars) = cals;
+        *lock(&state.source) = urls;
+        if failing {
+            log_info!("takvimler yeniden okundu ({total} etkinlik)");
+        }
+        *lock(&state.last_ok) = Some(Utc::now());
+        LastFetch {
+            at: Utc::now(),
+            ok: true,
+            message: format!("{total} etkinlik"),
+        }
+    } else if !fetched.is_empty() {
+        // Kısmi başarı: okunanlar güncellenir, hata bildirilir.
+        let mut prev = lock(&state.calendars).clone();
+        prev.resize_with(urls.len(), || Arc::new(Calendar::parse("")));
+        for (i, text, cal) in fetched {
+            if let Some(path) = cache_path(app, i) {
+                let _ = std::fs::write(path, &text);
             }
-            LastFetch {
-                at: Utc::now(),
-                ok: false,
-                message,
-            }
+            prev[i] = Arc::new(cal);
+        }
+        let total: usize = prev.iter().map(|c| c.len()).sum();
+        *lock(&state.calendars) = prev;
+        *lock(&state.source) = urls;
+        *lock(&state.last_ok) = Some(Utc::now());
+        if !failing {
+            log_error!("{}", errors.join("; "));
+        }
+        LastFetch {
+            at: Utc::now(),
+            ok: false,
+            message: format!("{total} etkinlik ({})", errors[0]),
+        }
+    } else {
+        if !failing {
+            log_error!("{}", errors.join("; "));
+        }
+        LastFetch {
+            at: Utc::now(),
+            ok: false,
+            message: errors.into_iter().next().unwrap_or_default(),
         }
     };
     let ok = last.ok;
@@ -220,13 +290,15 @@ fn refresh(app: &AppHandle) -> bool {
 
 fn status(app: &AppHandle) -> CalendarStatus {
     let state = app.state::<CalendarState>();
-    let events = lock(&state.calendar).as_ref().map_or(0, |c| c.len());
+    let events: usize = lock(&state.calendars).iter().map(|c| c.len()).sum();
     let ignored = lock(&app.state::<Shared>().store)
         .meeting_assignments()
         .map(|a| a.values().filter(|p| p.is_none()).count())
         .unwrap_or(0);
+    let urls = saved_urls(app);
     CalendarStatus {
-        url: saved_url(app),
+        url: urls.first().cloned(),
+        urls,
         events,
         last: lock(&state.last).clone(),
         last_ok: *lock(&state.last_ok),
@@ -236,35 +308,61 @@ fn status(app: &AppHandle) -> CalendarStatus {
 
 /// `[from, to)` ile kesişen toplantılar; takvim bağlı değilse boş.
 pub fn meetings(app: &AppHandle, from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<Meeting> {
-    let calendar = lock(&app.state::<CalendarState>().calendar).clone();
-    calendar.map(|c| c.meetings(from, to)).unwrap_or_default()
+    let calendars = lock(&app.state::<CalendarState>().calendars).clone();
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for cal in calendars {
+        for m in cal.meetings(from, to) {
+            if seen.insert((m.uid.clone(), m.start, m.end)) {
+                out.push(m);
+            }
+        }
+    }
+    out.sort_by_key(|m| (m.start, m.end));
+    out
 }
 
-/// Takvimdeki her seriden bir örnek (toplantı önerileri geçmişten öğrenir); takvim bağlı
+/// Takvimlerdeki her seriden bir örnek (toplantı önerileri geçmişten öğrenir); takvim bağlı
 /// değilse boş.
 pub fn series(app: &AppHandle) -> Vec<Meeting> {
-    let calendar = lock(&app.state::<CalendarState>().calendar).clone();
-    calendar.map(|c| c.series()).unwrap_or_default()
+    let calendars = lock(&app.state::<CalendarState>().calendars).clone();
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for cal in calendars {
+        for m in cal.series() {
+            if seen.insert(m.uid.clone()) {
+                out.push(m);
+            }
+        }
+    }
+    out
 }
 
 fn run(app: AppHandle, rx: Receiver<CalendarCommand>) {
-    // Önce son okunan dosya: ağ beklenmeden toplantılar görünsün.
-    if saved_url(&app).is_some()
-        && let Some(path) = cache_path(&app)
-        && let Ok(text) = std::fs::read_to_string(&path)
-    {
-        let cal = Calendar::parse(&text);
-        let saved_at = std::fs::metadata(&path)
-            .and_then(|m| m.modified())
-            .ok()
-            .map(DateTime::<Utc>::from);
-        let state = app.state::<CalendarState>();
-        let _update = lock(&state.update);
-        // Ayrıştırma sürerken takvim kaldırıldıysa geri yazılmasın.
-        if let Some(url) = saved_url(&app) {
-            *lock(&state.calendar) = Some(Arc::new(cal));
-            *lock(&state.source) = Some(url);
-            *lock(&state.last_ok) = saved_at;
+    // Önce son okunan dosyalar: ağ beklenmeden toplantılar görünsün.
+    let urls = saved_urls(&app);
+    if !urls.is_empty() {
+        let mut cals = Vec::new();
+        let mut newest: Option<DateTime<Utc>> = None;
+        for i in 0..urls.len() {
+            if let Some(path) = cache_path(&app, i)
+                && let Ok(text) = std::fs::read_to_string(&path)
+            {
+                cals.push(Arc::new(Calendar::parse(&text)));
+                if let Ok(m) = std::fs::metadata(&path).and_then(|m| m.modified()) {
+                    let t = DateTime::<Utc>::from(m);
+                    newest = Some(newest.map_or(t, |prev| prev.max(t)));
+                }
+            }
+        }
+        if !cals.is_empty() {
+            let state = app.state::<CalendarState>();
+            let _update = lock(&state.update);
+            if saved_urls(&app) == urls {
+                *lock(&state.calendars) = cals;
+                *lock(&state.source) = urls;
+                *lock(&state.last_ok) = newest;
+            }
         }
     }
     let mut failures = 0;
@@ -281,8 +379,8 @@ pub fn start(app: &tauri::App) -> std::io::Result<()> {
     let (tx, rx) = std::sync::mpsc::channel();
     app.manage(CalendarState {
         tx: Mutex::new(tx),
-        calendar: Mutex::new(None),
-        source: Mutex::new(None),
+        calendars: Mutex::new(Vec::new()),
+        source: Mutex::new(Vec::new()),
         last: Mutex::new(None),
         last_ok: Mutex::new(None),
         update: Mutex::new(()),
@@ -294,26 +392,23 @@ pub fn start(app: &tauri::App) -> std::io::Result<()> {
         .map(drop)
 }
 
-/// Eşitlemeyle ayarlar geldikten sonra: bağlantı başka bilgisayarda değiştiyse ya da
-/// kaldırıldıysa takvim hemen yeniden okunur (yoksa sıradaki okumaya kadar, kaldırıldıysa
-/// yeniden açılışa kadar eski takvimin toplantıları önerilirdi).
+/// Eşitlemeyle ayarlar geldikten sonra: bağlantılar başka bilgisayarda değiştiyse ya da
+/// kaldırıldıysa takvimler hemen yeniden okunur.
 pub fn on_synced_settings(app: &AppHandle) {
     let state = app.state::<CalendarState>();
-    if saved_url(app) != *lock(&state.source) {
+    if saved_urls(app) != *lock(&state.source) {
         let _ = lock(&state.tx).send(CalendarCommand::Now);
     }
 }
 
-/// Takvimi bellekten ve diskten kaldırır. Çağıran [`CalendarState::update`] kilidini tutar.
+/// Takvimleri bellekten ve diskten kaldırır. Çağıran [`CalendarState::update`] kilidini tutar.
 fn forget(app: &AppHandle) {
     let state = app.state::<CalendarState>();
-    *lock(&state.calendar) = None;
-    *lock(&state.source) = None;
+    lock(&state.calendars).clear();
+    lock(&state.source).clear();
     *lock(&state.last) = None;
     *lock(&state.last_ok) = None;
-    if let Some(path) = cache_path(app) {
-        let _ = std::fs::remove_file(path);
-    }
+    cleanup_extra_caches(app, 0);
 }
 
 pub fn shutdown(app: &AppHandle) {
@@ -325,7 +420,7 @@ pub async fn calendar_status(app: AppHandle) -> CalendarStatus {
     status(&app)
 }
 
-/// Bağlantıyı kaydeder (önce bir kez okuyup doğrular); `None` bağlantıyı kaldırır.
+/// Tek bağlantıyı kaydeder (önce bir kez okuyup doğrular); `None` tüm bağlantıları kaldırır.
 #[tauri::command]
 pub async fn set_calendar_url(app: AppHandle, url: Option<String>) -> CmdResult<CalendarStatus> {
     let state = app.state::<CalendarState>();
@@ -338,32 +433,101 @@ pub async fn set_calendar_url(app: AppHandle, url: Option<String>) -> CmdResult<
                 .map_err(|e| e.to_string())??;
             let cal = Calendar::parse(&text);
             let _update = lock(&state.update);
-            if let Some(path) = cache_path(&app) {
+            if let Some(path) = cache_path(&app, 0) {
                 let _ = std::fs::write(path, &text);
             }
+            cleanup_extra_caches(&app, 1);
             *lock(&state.last_ok) = Some(Utc::now());
-            lock(&app.state::<Shared>().store)
-                .save_setting(URL_KEY, &Some(&url))
-                .map_err(|e| e.to_string())?;
+            save_urls(&app, std::slice::from_ref(&url))?;
             *lock(&state.last) = Some(LastFetch {
                 at: Utc::now(),
                 ok: true,
                 message: format!("{} etkinlik", cal.len()),
             });
-            *lock(&state.calendar) = Some(Arc::new(cal));
-            *lock(&state.source) = Some(url);
+            *lock(&state.calendars) = vec![Arc::new(cal)];
+            *lock(&state.source) = vec![url];
         }
         None => {
             let _update = lock(&state.update);
-            lock(&app.state::<Shared>().store)
-                .save_setting(URL_KEY, &None::<String>)
-                .map_err(|e| e.to_string())?;
+            save_urls(&app, &[])?;
             forget(&app);
         }
     }
     let status = status(&app);
     let _ = app.emit("calendar", status.clone());
-    // Okuma uzun sürebilir: bağlantı, komut başlarken tetiklenen eşitlemeden sonra kaydedildi.
+    crate::sync::soon(&app);
+    Ok(status)
+}
+
+/// Yeni bir ICS takvim bağlantısı ekler (önce okuyup doğrular).
+#[tauri::command]
+pub async fn add_calendar_url(app: AppHandle, url: String) -> CmdResult<CalendarStatus> {
+    let url = normalize(&url)?;
+    let existing = saved_urls(&app);
+    if existing.iter().any(|u| u == &url) {
+        return Err("Bu takvim bağlantısı zaten ekli.".into());
+    }
+    let check = url.clone();
+    let text = tauri::async_runtime::spawn_blocking(move || fetch(&check))
+        .await
+        .map_err(|e| e.to_string())??;
+    let cal = Calendar::parse(&text);
+    let state = app.state::<CalendarState>();
+    let _update = lock(&state.update);
+    let mut urls = saved_urls(&app);
+    if urls.iter().any(|u| u == &url) {
+        return Ok(status(&app));
+    }
+    let idx = urls.len();
+    if let Some(path) = cache_path(&app, idx) {
+        let _ = std::fs::write(path, &text);
+    }
+    urls.push(url);
+    save_urls(&app, &urls)?;
+    let mut cals = lock(&state.calendars);
+    cals.push(Arc::new(cal));
+    let total: usize = cals.iter().map(|c| c.len()).sum();
+    drop(cals);
+    *lock(&state.source) = urls;
+    *lock(&state.last_ok) = Some(Utc::now());
+    *lock(&state.last) = Some(LastFetch {
+        at: Utc::now(),
+        ok: true,
+        message: format!("{total} etkinlik"),
+    });
+    drop(_update);
+    let status = status(&app);
+    let _ = app.emit("calendar", status.clone());
+    crate::sync::soon(&app);
+    Ok(status)
+}
+
+/// Belirli bir ICS takvim bağlantısını kaldırır.
+#[tauri::command]
+pub async fn remove_calendar_url(app: AppHandle, url: String) -> CmdResult<CalendarStatus> {
+    let state = app.state::<CalendarState>();
+    let _update = lock(&state.update);
+    let mut urls = saved_urls(&app);
+    let pos = urls.iter().position(|u| u == &url);
+    if let Some(i) = pos {
+        urls.remove(i);
+        save_urls(&app, &urls)?;
+        if urls.is_empty() {
+            forget(&app);
+        } else {
+            let mut cals = lock(&state.calendars);
+            if i < cals.len() {
+                cals.remove(i);
+            }
+            drop(cals);
+            *lock(&state.source) = urls.clone();
+            cleanup_extra_caches(&app, urls.len());
+            let _ = lock(&state.tx).send(CalendarCommand::Now);
+        }
+    }
+    drop(_update);
+    let status = status(&app);
+    let _ = app.emit("calendar", status.clone());
     crate::sync::soon(&app);
     Ok(status)
 }

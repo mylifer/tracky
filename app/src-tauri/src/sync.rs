@@ -70,6 +70,7 @@ pub enum SyncCommand {
 const EDIT_COMMANDS: &[&str] = &[
     "accept_category_suggestion",
     "accept_project_suggestion",
+    "add_calendar_url",
     "add_manual_entry",
     "add_rule",
     "answer_meeting",
@@ -95,6 +96,7 @@ const EDIT_COMMANDS: &[&str] = &[
     "merge_timesheet_entries",
     "refresh_timesheet_entries",
     "remove_block_from_timesheet",
+    "remove_calendar_url",
     "remove_timesheet",
     "rename_device",
     "repair_data",
