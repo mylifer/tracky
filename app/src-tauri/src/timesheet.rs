@@ -925,10 +925,36 @@ pub async fn timesheet_details(app: AppHandle) -> CmdResult<Vec<String>> {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InvalidSheetRow {
+    pub timesheet_id: String,
     pub company: String,
     pub row: u32,
     pub date: String,
     pub details: String,
+    pub suggested_hours: Option<f64>,
+}
+
+/// Google Sheets / Excel'deki bozuk (ör. tarihe dönmüş) bir saat hücresini tek tıkla düzeltir.
+#[tauri::command]
+pub async fn fix_invalid_sheet_hours(
+    app: AppHandle,
+    timesheet_id: String,
+    row: u32,
+    date: String,
+    hours: f64,
+) -> CmdResult<()> {
+    if !(hours.is_finite() && hours > 0.0 && hours <= 24.0) {
+        return Err("saat 0 ile 24 arasında olmalı".into());
+    }
+    let expected_date = NaiveDate::parse_from_str(&date, "%Y-%m-%d").map_err(err)?;
+    let _write = FILE_WRITES.lock().await;
+    let (_, target) = {
+        let shared = app.state::<Shared>();
+        let store = lock(&shared.store);
+        not_exporting()?;
+        FileTarget::load(&store, &timesheet_id)?
+    };
+    target.set_hours_cell(row, expected_date, hours).await?;
+    Ok(())
 }
 
 /// Tüm bağlı zaman çizelgelerinin (Google Sheets / Excel) seçilen yıldaki satırlarını okur:
@@ -995,10 +1021,12 @@ pub(crate) async fn sheet_year_totals(
             if row.invalid_hours {
                 if invalid_rows.len() < 50 {
                     invalid_rows.push(InvalidSheetRow {
+                        timesheet_id: sheet.id.clone(),
                         company: sheet.company.clone(),
                         row: row.row,
                         date: row.date.format("%Y-%m-%d").to_string(),
                         details: row.details.clone(),
+                        suggested_hours: row.suggested_hours,
                     });
                 }
                 continue;

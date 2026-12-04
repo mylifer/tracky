@@ -209,6 +209,26 @@ impl FileTarget {
         .await
         .map(|(r, _)| r)
     }
+
+    /// Belirli bir satırın yalnızca saat hücresini düzeltir (Google Sheets API ya da Excel).
+    pub(super) async fn set_hours_cell(
+        &self,
+        row: u32,
+        expected_date: NaiveDate,
+        hours: f64,
+    ) -> CmdResult<()> {
+        self.run(move |target| match target {
+            Self::Api { id, auth, .. } => with_google(auth, |t| {
+                tracky_xlsx::gsheets::set_hours_cell(t, id, row, expected_date, hours)
+            }),
+            Self::Sheets { .. } => Err(tracky_xlsx::Error::Sheets(
+                "Tek tıkla düzeltmek için Ayarlar'dan Google hesabını bağla.".into(),
+            )),
+            Self::Excel { path } => tracky_xlsx::set_hours_cell(path, row, expected_date, hours),
+        })
+        .await
+        .map(|(r, _)| r)
+    }
 }
 
 /// Dosya satırı çizelgenin danışmanının olabilir: danışmanı yazılı değil ya da aynı (ortak
@@ -228,6 +248,7 @@ pub(super) fn file_row(s: tracky_xlsx::SheetRow) -> FileRow {
         start: s.start,
         hours: s.hours,
         invalid_hours: s.invalid_hours,
+        suggested_hours: s.suggested_hours,
         kind: s.kind,
         details: s.details,
         party: s.party,
@@ -243,6 +264,7 @@ pub(super) fn sheet_row(f: &FileRow) -> tracky_xlsx::SheetRow {
         start: f.start,
         hours: f.hours,
         invalid_hours: f.invalid_hours,
+        suggested_hours: f.suggested_hours,
         kind: f.kind.clone(),
         details: f.details.clone(),
         party: f.party.clone(),
