@@ -28,7 +28,7 @@ use crate::tracking::{Shared, local_midnight};
 
 pub(crate) mod export;
 pub(crate) mod setup;
-mod target;
+pub(crate) mod target;
 #[cfg(test)]
 mod tests;
 
@@ -524,6 +524,7 @@ pub async fn save_timesheet_entry(
     lock(&app.state::<Shared>().store)
         .save_exported_entry(&saved.id, &entry, false, Some(&sheet.consultant))
         .map_err(err)?;
+    crate::sync::soon(&app);
     Ok(saved.id)
 }
 
@@ -561,6 +562,7 @@ pub async fn dismiss_timesheet_entry(
     lock(&app.state::<Shared>().store)
         .withdraw_exported_entry(&saved.id, true)
         .map_err(err)?;
+    crate::sync::soon(&app);
     Ok(saved.id)
 }
 
@@ -875,6 +877,7 @@ pub async fn refresh_timesheet_entries(app: AppHandle, ids: Vec<String>) -> CmdR
             }
         }
     }
+    crate::sync::soon(&app);
     Ok(removed)
 }
 

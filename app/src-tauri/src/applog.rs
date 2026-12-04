@@ -107,7 +107,13 @@ pub fn log_client(level: String, message: String) {
 /// Hata bildirirken yapıştırılacak özet: sürüm, sistem, izinler, takip ve eşitleme
 /// durumu, veritabanı boyutu ve günlüklerin sonu. Gizli bilgi (jeton, anahtar) içermez.
 #[tauri::command]
-pub fn diagnostics(app: AppHandle) -> String {
+pub async fn diagnostics(app: AppHandle) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || diagnostics_inner(&app))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+fn diagnostics_inner(app: &AppHandle) -> String {
     let mut out = String::new();
     let mut line = |s: String| {
         out.push_str(&s);

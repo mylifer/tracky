@@ -106,18 +106,19 @@ pub async fn set_retention(app: AppHandle, months: Option<u32>) -> CmdResult<Ret
         months,
         ..prev.clone()
     };
-    save(&app, &next)?;
     let tighter = match (prev.months, months) {
         (_, None) => false,
         (None, Some(_)) => true,
         (Some(a), Some(b)) => b < a,
     };
     if !tighter {
+        save(&app, &next)?;
         return Ok(next);
     }
     tauri::async_runtime::spawn_blocking(move || {
-        // Geri alınamaz: önce yedek.
+        // Geri alınamaz: önce yedek, sonra ayarı kaydet ve sadeleştir.
         crate::backup::backup_now_inner(&app)?;
+        save(&app, &next)?;
         run(&app, next)
     })
     .await

@@ -571,9 +571,15 @@ impl Calendar {
             Stamp::Zoned(_, tz) => match self.zones.get(tz) {
                 Some(zone) => {
                     // Yerel saate göre ofset; geçiş anlarında bir saatlik sapma önemsizdir.
-                    let guess =
-                        at.naive_utc() + Duration::seconds(zone.offset_at(at.naive_utc()).into());
-                    at.naive_utc() + Duration::seconds(zone.offset_at(guess).into())
+                    let guess = at
+                        .naive_utc()
+                        .checked_add_signed(Duration::seconds(
+                            zone.offset_at(at.naive_utc()).into(),
+                        ))
+                        .unwrap_or_else(|| at.naive_utc());
+                    at.naive_utc()
+                        .checked_add_signed(Duration::seconds(zone.offset_at(guess).into()))
+                        .unwrap_or(guess)
                 }
                 None => at.with_timezone(&Local).naive_local(),
             },
@@ -636,8 +642,9 @@ impl Observance {
         };
         let mut years = vec![local.year() - 1, local.year()];
         if let Some(u) = self.until
-            && u.year() < local.year() - 1
+            && u.year() < local.year()
         {
+            years.push(u.year() - 1);
             years.push(u.year());
         }
         years

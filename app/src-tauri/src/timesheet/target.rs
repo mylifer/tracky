@@ -49,6 +49,11 @@ pub(super) fn with_google<T>(
 /// Bağlı Google hesabının düzenleme yetkisi olmadığı tablolar: bu oturumda betikle yazılır.
 pub(super) static DENIED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
+/// Google hesabı değiştiğinde yetkisiz tablo önbelleğini temizler.
+pub(crate) fn clear_denied() {
+    crate::lock(&DENIED).clear();
+}
+
 /// Sheets API, hesabın tabloda düzenleme yetkisi olmadığı için mi reddetti.
 pub(super) fn denied(e: &tracky_xlsx::Error) -> bool {
     matches!(e, tracky_xlsx::Error::Sheets(m) if m.contains("düzenleme yetkisi yok"))

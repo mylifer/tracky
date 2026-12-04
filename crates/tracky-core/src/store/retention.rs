@@ -29,12 +29,6 @@ impl Store {
         if sessions.is_empty() {
             return Ok(0);
         }
-        // Kimlikler `sessions_between`'de boş gelir; satırlar aynı sıra ve anahtarla bulunur.
-        let mut ids = self.conn.prepare(
-            "SELECT id FROM sessions
-             WHERE deleted_at IS NULL AND started_at = ?1 AND ended_at = ?2 AND app_id = ?3
-               AND title = ?4 AND url IS ?5",
-        )?;
         let now = ms(Utc::now());
         let tx = self.savepoint()?;
         let mut changed = 0;
@@ -46,21 +40,13 @@ impl Store {
                 _ => class.project.or_else(|| s.project_id.clone()),
             };
             let assigned = category != s.category_id || project != s.project_id;
-            let rows: Vec<String> = ids
-                .query_map(
-                    params![ms(s.started_at), ms(s.ended_at), s.app_id, s.title, s.url],
-                    |r| r.get(0),
-                )?
-                .collect::<rusqlite::Result<_>>()?;
-            for id in rows {
-                changed += self.conn.execute(
-                    "UPDATE sessions SET title = '', url = NULL, category_id = ?2, project_id = ?3,
-                            state_at = CASE WHEN ?4 THEN ?5 ELSE state_at END,
-                            updated_at = MAX(?5, updated_at + 1)
-                     WHERE id = ?1",
-                    params![id, category, project, assigned, now],
-                )?;
-            }
+            changed += self.conn.execute(
+                "UPDATE sessions SET title = '', url = NULL, category_id = ?2, project_id = ?3,
+                        state_at = CASE WHEN ?4 THEN ?5 ELSE state_at END,
+                        updated_at = MAX(?5, updated_at + 1)
+                 WHERE id = ?1 AND deleted_at IS NULL",
+                params![s.id.to_string(), category, project, assigned, now],
+            )?;
         }
         tx.commit()?;
         Ok(changed)

@@ -130,7 +130,8 @@ impl Store {
                 .prepare(
                     "SELECT id, device_id, started_at, ended_at FROM sessions
                      WHERE deleted_at IS NULL AND started_at < ?2 AND ended_at > ?1
-                       AND started_at < ?3 AND updated_at >= ?3",
+                       AND (started_at < ?3 OR app_id = 'kum.manual' OR app_id LIKE 'kum.manual/%')
+                       AND updated_at >= ?3",
                 )?
                 .query_map(params![start, end, snap.at], |r| {
                     Ok((
