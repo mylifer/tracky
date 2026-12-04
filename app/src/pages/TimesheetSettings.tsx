@@ -399,6 +399,71 @@ function Divisions({ sheet, onUpdate }: { sheet: Timesheet; onUpdate: (f: (t: Ti
           </form>
         </li>
       </ul>
+      <ColumnMapSetting sheet={sheet} onUpdate={onUpdate} />
+    </div>
+  );
+}
+
+const COLUMN_FIELDS: { key: string; label: string; placeholder: string }[] = [
+  { key: "date", label: "Tarih", placeholder: "Date / Tarih" },
+  { key: "start", label: "Başlangıç", placeholder: "Started at / Başlangıç" },
+  { key: "hours", label: "Saat", placeholder: "Amount of Hours / Saat" },
+  { key: "kind", label: "Tür", placeholder: "Type / Tür" },
+  { key: "details", label: "Açıklama", placeholder: "Details / Açıklama" },
+  { key: "party", label: "Taraf", placeholder: "Parties / Taraf" },
+  { key: "division", label: "Birim", placeholder: "Division / Proje" },
+];
+
+/** Özel şablon sütun eşleme: farklı sütun adları kullanan Excel/Sheets dosyaları için. */
+function ColumnMapSetting({
+  sheet,
+  onUpdate,
+}: {
+  sheet: Timesheet;
+  onUpdate: (f: (t: Timesheet) => Timesheet) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const current = sheet.columnMap ?? {};
+  const setCol = (key: string, val: string) => {
+    const trimmed = val.trim();
+    const next: Record<string, string> = { ...current };
+    if (trimmed) next[key] = trimmed;
+    else delete next[key];
+    onUpdate((t) => ({ ...t, columnMap: Object.keys(next).length > 0 ? next : null }));
+  };
+  return (
+    <div className="pt-2">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="text-xs font-medium text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+      >
+        {open ? "Sütun eşlemeyi gizle" : "Sütun eşleme (özel şablon)"}
+      </button>
+      {open && (
+        <div className="mt-2 space-y-2 rounded-lg border bg-muted/20 p-3">
+          <p className="text-[11px] text-muted-foreground">
+            Standart İngilizce ve Türkçe başlıklar (Tarih, Başlangıç, Saat, Tür, Açıklama, Taraf, Birim) otomatik
+            tanınır. Dosyanda farklı başlıklar varsa buraya tam adını yazabilirsin.
+          </p>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {COLUMN_FIELDS.map((f) => (
+              <label key={f.key} className="space-y-0.5 text-[11px] text-muted-foreground">
+                <span className="block">{f.label}</span>
+                <Input
+                  className="h-7 text-xs"
+                  placeholder={f.placeholder}
+                  defaultValue={current[f.key] ?? ""}
+                  onBlur={(e) => {
+                    if ((e.target.value.trim() || "") !== (current[f.key] ?? "")) setCol(f.key, e.target.value);
+                  }}
+                  onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+                />
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -325,6 +325,7 @@ impl Store {
                 projects: Vec::new(),
                 divisions: Vec::new(),
                 parties: Vec::new(),
+                column_map: None,
             };
             for m in old.projects {
                 sheet.divisions.push(m.division.trim().to_string());

@@ -79,15 +79,27 @@ function columns_(sheet) {
   };
   return {
     last: last,
-    date: find("Date", (h) => h === "date"),
-    day: find("Day", (h) => h === "day", true),
-    consultant: find("Consultant", (h) => h === "consultant", true),
-    start: find("Started at", (h) => h.startsWith("started")),
-    hours: find("Amount of Hours", (h) => h.includes("hours")),
-    kind: find("Type", (h) => h === "type"),
-    details: find("Details", (h) => h === "details"),
-    party: find("Parties", (h) => h.startsWith("part")),
-    division: find("Division", (h) => h.includes("division") || h === "project" || h === "proje"),
+    date: find("Date", (h) => h === "date" || h === "tarih" || h.startsWith("tarih")),
+    day: find("Day", (h) => h === "day" || h === "gün" || h === "gun", true),
+    consultant: find("Consultant", (h) => h === "consultant" || h === "danışman" || h === "danisman", true),
+    start: find(
+      "Started at",
+      (h) => h.startsWith("started") || h === "start" || h.startsWith("başlangıç") || h.startsWith("baslangic"),
+    ),
+    hours: find(
+      "Amount of Hours",
+      (h) => h.includes("hours") || h === "hour" || h.includes("saat") || h.includes("süre") || h.includes("sure") || h.includes("efor"),
+    ),
+    kind: find("Type", (h) => h === "type" || h === "tür" || h === "tur"),
+    details: find(
+      "Details",
+      (h) => h === "details" || h === "description" || h === "açıklama" || h === "aciklama" || h === "konu",
+    ),
+    party: find(
+      "Parties",
+      (h) => h.startsWith("part") || h === "taraf" || h === "müşteri" || h === "musteri" || h === "client",
+    ),
+    division: find("Division", (h) => h.includes("division") || h === "project" || h === "proje" || h.includes("birim")),
   };
 }
 
