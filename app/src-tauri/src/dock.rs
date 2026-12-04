@@ -111,9 +111,9 @@ pub fn set_finder_icon(png: Option<&[u8]>) {
     );
     if ok {
         log_info!("Finder simgesi güncellendi: {}", bundle.display());
-        // Finder ve Dock simgeyi IconServices önbelleğinden alır; o sıfırlanmadan (Finder'ı
-        // yeniden başlatmak yetmiyor) eski simge görünmeye devam ediyor.
-        refresh_icon_cache(&["Finder", "Dock"]);
+        // Finder/Dock'u kill etmek kullanıcının açık pencerelerini kapattığı için yalnızca
+        // IconServices önbelleğini sessizce sıfırla.
+        refresh_icon_cache(&[]);
     } else {
         // Örneğin paket başka bir kullanıcıya ait ve yazılamıyor.
         log_error!("Finder simgesi güncellenemedi: {}", bundle.display());
