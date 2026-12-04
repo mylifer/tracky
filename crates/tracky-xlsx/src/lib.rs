@@ -288,11 +288,11 @@ fn edit_backup(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Başlangıç hücresi → saat: gün kesri (tarihli de olabilir) ya da "09:30" metni.
+/// Başlangıç hücresi → saat: gün kesri (tarihli de olabilir) ya da "09:30" / "2:30 PM" metni.
 pub(crate) fn cell_time(v: &str) -> Option<NaiveTime> {
     let v = v.trim();
     if let Ok(n) = v.parse::<f64>() {
-        if n < 0.0 {
+        if !n.is_finite() || n < 0.0 {
             return None;
         }
         let secs = ((n.fract() * 86_400.0).round() as u32).min(86_399);
@@ -300,12 +300,23 @@ pub(crate) fn cell_time(v: &str) -> Option<NaiveTime> {
     }
     let (h, rest) = v.split_once(':')?;
     let m: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    NaiveTime::from_hms_opt(h.trim().parse().ok()?, m.parse().ok()?, 0)
+    let mut hour: u32 = h.trim().parse().ok()?;
+    let upper = rest.to_ascii_uppercase();
+    if upper.contains("PM") && hour < 12 {
+        hour += 12;
+    } else if upper.contains("AM") && hour == 12 {
+        hour = 0;
+    }
+    NaiveTime::from_hms_opt(hour, m.parse().ok()?, 0)
 }
 
 /// Saat hücresi → sayı ("1,5" de olur).
 pub(crate) fn cell_hours(v: &str) -> Option<f64> {
-    v.trim().replace(',', ".").parse().ok()
+    v.trim()
+        .replace(',', ".")
+        .parse::<f64>()
+        .ok()
+        .filter(|h| h.is_finite())
 }
 
 fn read_row(ws: &Worksheet, cols: Columns, r: u32) -> Option<SheetRow> {
