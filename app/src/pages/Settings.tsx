@@ -240,7 +240,7 @@ export default function Settings({
   return (
     <div className="@container">
       <h1 className="sr-only">Ayarlar</h1>
-      <div className="mx-auto flex w-full max-w-[1000px] gap-8 px-6 pb-10">
+      <div className="flex w-full gap-8 px-6 pb-10">
         <nav
           aria-label="Ayarlar bölümleri"
           className="sticky top-0 hidden max-h-[calc(100vh-3rem)] w-44 shrink-0 self-start overflow-y-auto pt-5 pb-4 @[880px]:block"
@@ -271,7 +271,7 @@ export default function Settings({
           ))}
         </nav>
 
-        <div ref={content} className="mx-auto flex max-w-3xl min-w-0 flex-1 flex-col gap-10">
+        <div ref={content} className="flex min-w-0 flex-1 flex-col gap-10">
           <div className="sticky top-0 z-10 -mx-1 bg-background px-1 pt-3 pb-2">
             <label className="flex h-9 items-center gap-2 rounded-lg border bg-card px-3 shadow-xs focus-within:ring-2 focus-within:ring-ring/50">
               <Search className="size-4 shrink-0 text-muted-foreground" />

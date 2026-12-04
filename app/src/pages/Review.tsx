@@ -260,7 +260,7 @@ export default function Review({
   const share = worked > 0 ? Math.max(0, Math.min(1, (worked - left) / worked)) : 0;
 
   return (
-    <div className="mx-auto w-full max-w-2xl space-y-5 px-6 pt-1 pb-12">
+    <div className="w-full space-y-5 px-6 pt-1 pb-12">
       <div className="flex flex-wrap items-center justify-end gap-3">
         <Tabs value={period} onValueChange={(v) => setPeriod(v as Period)}>
           <TabsList aria-label="Dönem">

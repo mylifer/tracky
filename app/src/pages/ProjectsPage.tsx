@@ -106,7 +106,7 @@ export default function ProjectsPage({
     );
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-5 px-6 pt-2 pb-10">
+    <div className="w-full space-y-5 px-6 pt-2 pb-10">
       <h1 className="sr-only">Projeler</h1>
       <ProjectList
         data={data}

@@ -142,14 +142,14 @@ export default function Today({ tracking, onTogglePause, onOpenDay, onReview, on
       <div className="@container flex-1 overflow-y-auto px-5 pb-6">
         {error && <p className="pb-3 text-xs text-destructive selectable">{error}</p>}
         {!data && !error && (
-          <div className="mx-auto grid max-w-[1100px] gap-4" aria-busy>
+          <div className="grid w-full gap-4" aria-busy>
             <div className="skeleton h-28 rounded-xl" />
             <div className="skeleton h-40 rounded-xl" />
             <div className="skeleton h-24 rounded-xl" />
           </div>
         )}
         {data && (
-          <div className="mx-auto grid max-w-[1100px] gap-4">
+          <div className="grid w-full gap-4">
             <ResumeCard data={data} todayIso={todayIso} onOpenDay={onOpenDay} />
             <div className="grid gap-4 @[760px]:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
               <Hero data={data} tracking={tracking} />

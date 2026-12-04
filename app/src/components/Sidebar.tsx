@@ -1,9 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   Building2,
-  CalendarDays,
-  CalendarRange,
-  Calendar as CalendarIcon,
   Command as CommandIcon,
   FileSpreadsheet,
   FolderKanban,
@@ -29,10 +26,10 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import { UpdateCard } from "./UpdateCard";
 import { WhatsNewCard } from "./WhatsNewCard";
 
-const REPORTS: { id: Mode; label: string; icon: ReactNode }[] = [
-  { id: "day", label: "Gün", icon: <CalendarDays /> },
-  { id: "week", label: "Hafta", icon: <CalendarRange /> },
-  { id: "month", label: "Ay", icon: <CalendarIcon /> },
+const REPORTS: { id: Mode; label: string }[] = [
+  { id: "day", label: "Gün" },
+  { id: "week", label: "Hafta" },
+  { id: "month", label: "Ay" },
 ];
 
 export type SidebarBadges = {
@@ -121,10 +118,19 @@ export function Sidebar({
           {isMac ? <CommandIcon className="size-2.5" /> : "Ctrl+"}K
         </kbd>
       </button>
-      <nav className="flex flex-1 flex-col gap-5 overflow-y-auto px-2.5 pt-1">
-        <NavSection title="İş">
+      <nav className="flex flex-1 flex-col gap-4 overflow-y-auto px-2.5 pt-1">
+        <NavSection title="Çalışma">
           <NavItem icon={<House />} active={view === "home"} onClick={() => onView("home")}>
             Bugün
+          </NavItem>
+          <NavItem
+            icon={<FileSpreadsheet />}
+            active={view === "timesheet"}
+            onClick={() => onView("timesheet")}
+            badge={badges.pendingDays || undefined}
+            badgeTitle="Bu hafta aktarılmamış gün"
+          >
+            Zaman çizelgesi
           </NavItem>
           <NavItem
             icon={<Inbox />}
@@ -136,36 +142,41 @@ export function Sidebar({
           >
             Gözden geçir
           </NavItem>
-          <NavItem
-            icon={<FileSpreadsheet />}
-            active={view === "timesheet"}
-            onClick={() => onView("timesheet")}
-            badge={badges.pendingDays || undefined}
-            badgeTitle="Bu hafta aktarılmamış gün"
-          >
-            Zaman çizelgesi
-          </NavItem>
         </NavSection>
-        <NavSection title="Raporlar">
-          {REPORTS.map((r) => (
-            <NavItem key={r.id} icon={r.icon} active={view === r.id} onClick={() => onMode(r.id)}>
-              {r.label}
-            </NavItem>
-          ))}
+        <NavSection title="Takvim & Analiz">
+          <div
+            role="group"
+            aria-label="Takvim görünümü"
+            className="mb-1 grid grid-cols-3 gap-0.5 rounded-md bg-sidebar-accent/50 p-0.5"
+          >
+            {REPORTS.map((r) => {
+              const active = view === r.id;
+              return (
+                <button
+                  key={r.id}
+                  type="button"
+                  onClick={() => onMode(r.id)}
+                  aria-current={active ? "page" : undefined}
+                  className={cn(
+                    "h-6 rounded-sm text-[11.5px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                    active
+                      ? "bg-background text-foreground shadow-2xs"
+                      : "text-sidebar-foreground/75 hover:text-foreground",
+                  )}
+                >
+                  {r.label}
+                </button>
+              );
+            })}
+          </div>
           <NavItem icon={<TrendingUp />} active={view === "trends"} onClick={() => onView("trends")}>
             Eğilimler
-          </NavItem>
-          <NavItem icon={<ReceiptText />} active={view === "client-report"} onClick={() => onView("client-report")}>
-            Müşteri raporu
-          </NavItem>
-          <NavItem icon={<Wallet />} active={view === "budgets"} onClick={() => onView("budgets")}>
-            Bütçeler
           </NavItem>
           <NavItem icon={<SearchIcon />} active={view === "search"} onClick={() => onView("search")}>
             Ara
           </NavItem>
         </NavSection>
-        <NavSection title="Düzenle">
+        <NavSection title="Müşteri & Finans">
           <NavItem icon={<Building2 />} active={view === "clients"} onClick={() => onView("clients")}>
             Müşteriler
           </NavItem>
@@ -178,6 +189,14 @@ export function Sidebar({
           >
             Projeler
           </NavItem>
+          <NavItem icon={<Wallet />} active={view === "budgets"} onClick={() => onView("budgets")}>
+            Bütçeler
+          </NavItem>
+          <NavItem icon={<ReceiptText />} active={view === "client-report"} onClick={() => onView("client-report")}>
+            Müşteri raporu
+          </NavItem>
+        </NavSection>
+        <NavSection title="Yapılandırma">
           <NavItem
             icon={<Tags />}
             active={view === "categories"}

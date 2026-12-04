@@ -160,7 +160,7 @@ export default function ClientsPage({
   const unlinked = data ? activeProjects(data.projects).filter((p) => !data.links[p.id]) : [];
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-5 px-6 pt-2 pb-10">
+    <div className="w-full space-y-5 px-6 pt-2 pb-10">
       <h1 className="sr-only">Müşteriler</h1>
       <div className="flex flex-wrap items-center gap-3">
         <PeriodTabs value={period} onChange={setPeriod} />
