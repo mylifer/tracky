@@ -34,8 +34,17 @@ pub fn trends(sessions: &[Session], classifier: &Classifier, bounds: &[DateTime<
     let mut categories: HashMap<Option<String>, Vec<i64>> = HashMap::new();
     let mut projects: HashMap<Option<String>, Vec<i64>> = HashMap::new();
     for s in sessions {
+        let first = bounds[..n]
+            .partition_point(|b| *b <= s.started_at)
+            .saturating_sub(1);
+        if first >= n || bounds[first] >= s.ended_at {
+            continue;
+        }
         let class = classifier.classify(s);
-        for i in 0..n {
+        for i in first..n {
+            if bounds[i] >= s.ended_at {
+                break;
+            }
             let (a, b) = (s.started_at.max(bounds[i]), s.ended_at.min(bounds[i + 1]));
             if b <= a {
                 continue;

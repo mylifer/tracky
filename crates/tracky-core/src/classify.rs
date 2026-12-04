@@ -194,6 +194,8 @@ pub struct RuleExplanation {
     pub matches: Vec<RuleMatch>,
 }
 
+type ClassifyKey = (String, String, Option<String>);
+
 /// Kuralları önceliğe göre dizer: adres ve başlık kuralları uygulama kurallarından
 /// daha özeldir ve önce denenir (örn. Safari'de "Google E-Tablolar" → Ofis).
 pub struct Classifier {
@@ -204,6 +206,8 @@ pub struct Classifier {
     categories: std::collections::HashSet<String>,
     /// Var olan projeler: silinmiş bir projeye verilmiş elle atama yok sayılır.
     projects: std::collections::HashSet<String>,
+    /// Aynı `(app_id, title, address)` üçlüsünü 100k+ oturumda tekrar kural taramasından kurtarır.
+    cache: std::cell::RefCell<std::collections::HashMap<ClassifyKey, Classification>>,
 }
 
 impl Classifier {
@@ -251,6 +255,7 @@ impl Classifier {
                 .filter(|t| t.kind == TagKind::Project)
                 .map(|t| t.id.clone())
                 .collect(),
+            cache: std::cell::RefCell::new(std::collections::HashMap::new()),
         }
     }
 
@@ -258,7 +263,18 @@ impl Classifier {
     /// kurala uysa da projesiz demektir.
     pub fn classify(&self, session: &Session) -> Classification {
         let address = session.url.as_deref().and_then(crate::url_util::host_path);
-        let mut class = self.classify_with(&session.app_id, &session.title, address.as_deref());
+        let key = (
+            session.app_id.clone(),
+            session.title.clone(),
+            address.clone(),
+        );
+        let mut class = if let Some(hit) = self.cache.borrow().get(&key) {
+            hit.clone()
+        } else {
+            let computed = self.classify_with(&session.app_id, &session.title, address.as_deref());
+            self.cache.borrow_mut().insert(key, computed.clone());
+            computed
+        };
         if let Some(id) = &session.category_id
             && self.categories.contains(id)
         {

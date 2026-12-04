@@ -46,7 +46,7 @@ export type SidebarBadges = {
  * Kenar çubuğu rozetleri: bekleyen öneriler, bu haftanın atanmamış süresi ve aktarılmamış
  * günleri. Görünüm değişince, bir düzenleme olunca ve saatte bir yenilenir.
  */
-export function useSidebarBadges(view: View): SidebarBadges {
+export function useSidebarBadges(_view: View): SidebarBadges {
   const [suggestionCount, setSuggestionCount] = useState({ projects: 0, categories: 0 });
   const onSuggestions = useCallback(
     (s: Suggestions) => setSuggestionCount({ projects: s.projects.length, categories: s.categories.length }),
@@ -66,11 +66,12 @@ export function useSidebarBadges(view: View): SidebarBadges {
       () => {},
     );
   }, [onSuggestions]);
+  // Sayfa geçişlerinde değil, yalnızca açılışta, veri değiştiğinde (`useChanged`) ve saatte bir yenile.
   useEffect(() => {
     refreshBadges();
     const id = setInterval(refreshBadges, 3600_000);
     return () => clearInterval(id);
-  }, [view, refreshBadges]);
+  }, [refreshBadges]);
   useChanged(refreshBadges);
   return { suggestions: suggestionCount, unassigned, pendingDays, onSuggestions };
 }
