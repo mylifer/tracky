@@ -574,18 +574,27 @@ pub async fn sync_configure(
     if anon_key.trim().is_empty() {
         return Err("Anahtar boş olamaz".into());
     }
-    save(
-        &app,
-        CONFIG_KEY,
-        &Config {
-            url,
-            anon_key: anon_key.trim().to_string(),
-            schema: schema
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty() && s != "public"),
-        },
-    )?;
-    clear_auth(&app)?;
+    let cfg = Config {
+        url,
+        anon_key: anon_key.trim().to_string(),
+        schema: schema
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && s != "public"),
+    };
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || -> CmdResult<()> {
+        let worker = handle.state::<SyncWorker>();
+        let _gate = lock(&worker.gate);
+        save(&handle, CONFIG_KEY, &cfg)?;
+        clear_auth(&handle)?;
+        *lock(&worker.last) = None;
+        *lock(&worker.failing_since) = None;
+        *lock(&worker.realtime) = None;
+        update_tray(&handle);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     Ok(status(&app))
 }
 
@@ -639,8 +648,19 @@ pub async fn sync_sign_in(
 
 #[tauri::command]
 pub async fn sync_sign_out(app: AppHandle) -> CmdResult<SyncStatus> {
-    clear_auth(&app)?;
-    *lock(&app.state::<SyncWorker>().last) = None;
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || -> CmdResult<()> {
+        let worker = handle.state::<SyncWorker>();
+        let _gate = lock(&worker.gate);
+        clear_auth(&handle)?;
+        *lock(&worker.last) = None;
+        *lock(&worker.failing_since) = None;
+        *lock(&worker.realtime) = None;
+        update_tray(&handle);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     Ok(status(&app))
 }
 
@@ -657,9 +677,20 @@ pub(crate) fn forget_session(store: &tracky_core::Store) -> Result<(), tracky_co
 /// Bağlantıyı tamamen kaldırır (yerel veriler kalır).
 #[tauri::command]
 pub async fn sync_disconnect(app: AppHandle) -> CmdResult<SyncStatus> {
-    clear_auth(&app)?;
-    clear(&app, CONFIG_KEY)?;
-    *lock(&app.state::<SyncWorker>().last) = None;
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || -> CmdResult<()> {
+        let worker = handle.state::<SyncWorker>();
+        let _gate = lock(&worker.gate);
+        clear_auth(&handle)?;
+        clear(&handle, CONFIG_KEY)?;
+        *lock(&worker.last) = None;
+        *lock(&worker.failing_since) = None;
+        *lock(&worker.realtime) = None;
+        update_tray(&handle);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     Ok(status(&app))
 }
 

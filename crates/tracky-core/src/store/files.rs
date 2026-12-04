@@ -130,10 +130,18 @@ impl Store {
             "clients",
             "settings",
             "timesheet_entries",
+            "calls",
+            "timesheet_marks",
+            "plan_blocks",
         ] {
+            let state = if matches!(table, "sessions" | "timesheet_entries") {
+                ", state_at = MAX(COALESCE(state_at, 0) + 1, ?1)"
+            } else {
+                ""
+            };
             self.conn.execute(
                 &format!(
-                    "UPDATE {table} SET updated_at = MAX(updated_at + 1, ?1), synced_at = NULL"
+                    "UPDATE {table} SET updated_at = MAX(updated_at + 1, ?1), synced_at = NULL{state}"
                 ),
                 [now],
             )?;
