@@ -1,7 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
 import { Building2, CalendarClock, ChevronDown, LayoutGrid, Plus, Settings2, Table2, Trash2, X } from "lucide-react";
-import { api, formatDuration, type Budgets, type BudgetUsage, type Client, type Tag } from "../api";
-import { BudgetField, BudgetMeter } from "../components/Budget";
+import {
+  api,
+  formatDuration,
+  type Budgets,
+  type BudgetUsage,
+  type Client,
+  type ClientContract,
+  type Tag,
+} from "../api";
+import { BudgetMeter } from "../components/Budget";
+import { ClientContractEditor } from "../components/ClientContractEditor";
 import { ChartCard, Delta, PeriodTabs, RankList, ShareBar, Sparkline, Stat, Versus } from "../components/charts";
 import { ProjectBlocks } from "../components/ProjectBlocks";
 import { ErrorText } from "../components/settings";
@@ -21,7 +30,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../compon
 import { Input } from "../components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { budgetRatio, budgetState } from "../lib/budget";
-import { friendlyError } from "../lib/feedback";
+import { friendlyError, useChanged } from "../lib/feedback";
 import TrendCard from "../components/TrendCard";
 import {
   change,
@@ -110,6 +119,20 @@ export default function ClientsPage({
   const [blocksOf, setBlocksOf] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [contracts, setContracts] = useState<Record<string, ClientContract>>({});
+  const [contractsTick, setContractsTick] = useState(0);
+  useChanged(() => setContractsTick((t) => t + 1));
+
+  useEffect(() => {
+    let live = true;
+    api.clientContracts().then(
+      (c) => live && setContracts(c),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [contractsTick]);
 
   useEffect(() => {
     try {
@@ -124,6 +147,7 @@ export default function ClientsPage({
       setError(null);
       await f();
       reload();
+      setContractsTick((t) => t + 1);
     } catch (e) {
       setError(friendlyError(e));
     }
@@ -231,9 +255,10 @@ export default function ClientsPage({
 
       <Dialog open={!!editClient} onOpenChange={(o) => !o && setEditing(null)}>
         {editClient && data && (
-          <DialogContent>
+          <DialogContent className="max-h-[88vh] overflow-y-auto sm:max-w-xl">
             <ClientEditor
               client={editClient}
+              contract={contracts[editClient.id]}
               data={data}
               run={run}
               onDeleted={() => setEditing(null)}
@@ -632,6 +657,7 @@ type Run = (f: () => Promise<unknown>) => () => Promise<void>;
 /** Müşteri ayarları: ad, bağlı projeler, sözleşme bütçesi ve silme. */
 function ClientEditor({
   client,
+  contract,
   data,
   run,
   onDeleted,
@@ -639,6 +665,7 @@ function ClientEditor({
   onOpenProject,
 }: {
   client: Client;
+  contract?: ClientContract;
   data: Insights;
   run: Run;
   onDeleted: () => void;
@@ -730,17 +757,16 @@ function ClientEditor({
           )}
         </div>
       </div>
-      <div className="space-y-1.5">
-        <div>
-          <div className="text-[11px] font-medium text-muted-foreground">Sözleşme bütçesi</div>
-          <div className="text-[11px] text-muted-foreground/80">
-            Müşteriyle anlaşılan toplam adam-gün; bağlı projelerin bugüne kadarki süresiyle kıyaslanır, %80'de ve
-            dolunca bildirilir. Proje bütçeleri projenin ayarlarında.
-          </div>
-        </div>
-        <BudgetField value={client.budgetDays} onSave={(d) => run(() => api.setClientBudget(client.id, d))()} />
-        {budget && <BudgetMeter usage={budget} dayHours={dayHours} color={color} className="max-w-xs" />}
-      </div>
+      <ClientContractEditor
+        client={client}
+        contract={contract}
+        budget={budget}
+        dayHours={dayHours}
+        color={color}
+        projects={projects}
+        onSave={(next) => run(() => api.saveClientContract(client.id, next))()}
+        onOpenProject={onOpenProject}
+      />
       {projectBudgets.length > 0 && (
         <div className="space-y-1.5">
           <div className="text-[11px] font-medium text-muted-foreground">Proje bütçeleri</div>

@@ -80,6 +80,23 @@ export type Budgets = {
   projects: BudgetUsage[];
   clients: BudgetUsage[];
 };
+export type ContractExtraItem = { label: string; amount: number };
+export type ClientContract = {
+  /** Toplam sözleşme bütçesi (adam-gün). */
+  totalDays: number | null;
+  /** Haftalık çalışma günü (örn. 3, 4, 5). */
+  weeklyDays: number | null;
+  /** Günlük birim ücret (KDV hariç, adam-gün başı). */
+  dailyRate: number | null;
+  /** Aylık toplam kesilen fatura (KDV hariç). */
+  monthlyInvoice: number | null;
+  /** KDV oranı (%, örn. 20). */
+  vatRate: number;
+  /** Para birimi ("TRY" | "USD" | "EUR"). */
+  currency: string;
+  /** Ek fatura kalemleri (KDV hariç). */
+  extraItems: ContractExtraItem[];
+};
 export type Taxonomy = {
   tags: Tag[];
   rules: Rule[];
@@ -697,6 +714,9 @@ export const api = {
   /** Sözleşme bütçesi (adam-gün); `null` kaldırır. */
   setProjectBudget: (id: string, days: number | null) => invoke<void>("set_project_budget", { id, days }),
   setClientBudget: (id: string, days: number | null) => invoke<void>("set_client_budget", { id, days }),
+  clientContracts: () => invoke<Record<string, ClientContract>>("get_client_contracts"),
+  saveClientContract: (clientId: string, contract: ClientContract | null) =>
+    invoke<Record<string, ClientContract>>("save_client_contract", { clientId, contract }),
   budgets: () => invoke<Budgets>("get_budgets"),
   /** Geri alma numarasını döndürür. */
   deleteTag: (id: string) => invoke<number>("delete_tag", { id }),

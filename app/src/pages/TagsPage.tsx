@@ -175,6 +175,7 @@ export default function TagsPage({
                     apps={apps}
                     clients={clients}
                     clientId={links[t.id] ?? null}
+                    projectClients={links}
                     seconds={usage.get(t.id) ?? 0}
                     budget={budgetOf(t.id)}
                     dayHours={budgets?.dayHours ?? 8}
@@ -259,6 +260,7 @@ function TagItem({
   apps,
   clients,
   clientId,
+  projectClients,
   seconds,
   budget,
   dayHours,
@@ -272,6 +274,7 @@ function TagItem({
   apps: UsageTotal[];
   clients: Client[];
   clientId: string | null;
+  projectClients?: Record<string, string>;
   seconds: number;
   /** Projenin sözleşme bütçesi ve harcanan (tüm zamanlar). */
   budget?: BudgetUsage;
@@ -318,6 +321,7 @@ function TagItem({
             apps={apps}
             clients={clients}
             clientId={clientId}
+            projectClients={projectClients}
             budget={budget}
             dayHours={dayHours}
             run={run}

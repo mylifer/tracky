@@ -12,6 +12,49 @@ pub const DEFAULT_DAY_HOURS: f64 = 8.0;
 /// Bütçenin bu oranına gelince önceden uyarılır.
 pub const BUDGET_WARN_RATIO: f64 = 0.8;
 
+fn default_vat() -> f64 {
+    20.0
+}
+
+fn default_currency() -> String {
+    "TRY".into()
+}
+
+/// Müşteri sözleşmesindeki ek fatura kalemi (KDV hariç).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContractExtraItem {
+    pub label: String,
+    pub amount: f64,
+}
+
+/// Müşteri bazlı detaylı sözleşme ve fatura bütçesi.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientContract {
+    /// Toplam sözleşme bütçesi (adam-gün); `clients.budget_days` ile eşitlenir.
+    #[serde(default)]
+    pub total_days: Option<f64>,
+    /// Haftalık anlaşılan çalışma günü (örn. 3, 4, 5 gün/hafta).
+    #[serde(default)]
+    pub weekly_days: Option<f64>,
+    /// Günlük birim ücret (KDV hariç, adam-gün başı).
+    #[serde(default)]
+    pub daily_rate: Option<f64>,
+    /// Aylık toplam kesilen fatura (KDV hariç).
+    #[serde(default)]
+    pub monthly_invoice: Option<f64>,
+    /// KDV oranı (%, örn. 20).
+    #[serde(default = "default_vat")]
+    pub vat_rate: f64,
+    /// Para birimi ("TRY", "USD", "EUR").
+    #[serde(default = "default_currency")]
+    pub currency: String,
+    /// Ek fatura kalemleri (KDV hariç).
+    #[serde(default)]
+    pub extra_items: Vec<ContractExtraItem>,
+}
+
 /// Bir adam-günün saniyesi; geçersiz gün saatinde varsayılan.
 pub fn day_seconds(day_hours: f64) -> f64 {
     let hours = if day_hours.is_finite() && day_hours > 0.0 && day_hours <= 24.0 {

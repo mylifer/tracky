@@ -108,6 +108,7 @@ const EDIT_COMMANDS: &[&str] = &[
     "restore_sheet_row",
     "save_ai_settings",
     "save_client",
+    "save_client_contract",
     "save_goals",
     "save_plan",
     "save_privacy",
