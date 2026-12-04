@@ -128,7 +128,7 @@ export default function Review({
   // Atanan kart yanıt beklenmeden gizlenir; atama bitince ve yeni liste gelince bırakılır
   // (geri alınınca kart yeniden görünsün).
   const hidden = useRef(new Map<string, boolean>());
-  const [, redraw] = useState(0);
+  const [hiddenRev, redraw] = useState(0);
 
   // Dönem hızlı değişince yavaş kalan eski yanıt yenisinin üstüne yazmasın: atama da
   // ekrandaki grubun anahtarını şimdiki aralıkla gönderir.
@@ -172,9 +172,8 @@ export default function Review({
   const queue = useMemo(() => {
     if (!data) return [];
     return data.groups.filter((g) => !hidden.current.has(g.key)).sort((a, b) => b.seconds - a.seconds);
-    // `hidden` bir ref; değişince `redraw` yeniden hesaplatır.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, hidden.current.size]);
+    // `hidden` bir ref; değişince `hiddenRev` yeniden hesaplatır.
+  }, [data, hiddenRev]);
   const waiting = queue.filter((g) => !skipped.includes(g.key));
   const skippedGroups = queue.filter((g) => skipped.includes(g.key));
   const current = waiting[0] ?? null;

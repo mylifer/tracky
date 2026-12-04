@@ -157,7 +157,15 @@ export function EntryRow({
             </span>
           )}
         </div>
-        <Select value={draft.kind} disabled={!editable} onValueChange={(v) => save({ ...draft, kind: v as EntryKind })}>
+        <Select
+          value={draft.kind}
+          disabled={!editable}
+          onValueChange={(v) => {
+            const next = { ...draft, kind: v as EntryKind };
+            setDraft(next);
+            save(next);
+          }}
+        >
           <SelectTrigger size="sm" className="h-7 text-xs" aria-label="Tür">
             <SelectValue />
           </SelectTrigger>
@@ -191,7 +199,15 @@ export function EntryRow({
           onBlur={commit}
           aria-label="Taraf"
         />
-        <Select value={draft.division} disabled={!editable} onValueChange={(division) => save({ ...draft, division })}>
+        <Select
+          value={draft.division}
+          disabled={!editable}
+          onValueChange={(division) => {
+            const next = { ...draft, division };
+            setDraft(next);
+            save(next);
+          }}
+        >
           <SelectTrigger
             size="sm"
             className="h-7 min-w-0 text-xs"
