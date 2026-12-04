@@ -336,6 +336,16 @@ export function DayCalendar({
               Hepsini onayla
             </button>
           )}
+          {planHere && (plan.canUndoSuggestions || plan.hasStoredSuggestions) && (
+            <button
+              type="button"
+              className="shrink-0 rounded px-1 font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+              title="Bilgisayar kaydından hazırlanan önerileri geri al"
+              onClick={plan.clearSuggestions}
+            >
+              {plan.canUndoSuggestions ? "Önerileri geri al" : "Önerileri temizle"}
+            </button>
+          )}
           {!planHere && expanded.size > 0 && (
             <button
               type="button"

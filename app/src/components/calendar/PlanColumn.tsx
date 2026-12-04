@@ -93,6 +93,10 @@ export function usePlan(from: Date, windows: WindowSpan[], meetings: CalendarMee
   const [stored, setStored] = useStored<Slot[]>(`kum.plan.suggestions.${day}`, []);
   const [dismissed, setDismissed] = useStored<string[]>(`kum.plan.dismissedMeetings.${day}`, []);
   const [suggesting, setSuggesting] = useState(false);
+  const [prevStored, setPrevStored] = useState<Slot[] | null>(null);
+  useEffect(() => {
+    setPrevStored(null);
+  }, [day]);
   const load = useCallback(() => {
     if (!enabled) return;
     api.getPlan(iso(dayStart), iso(dayEnd)).then(
@@ -111,12 +115,13 @@ export function usePlan(from: Date, windows: WindowSpan[], meetings: CalendarMee
     () => (confirmed ? meetingSlots(meetings ?? [], dayStart, dayEnd, confirmed, new Set(dismissed)) : []),
     [meetings, dayStart, dayEnd, confirmed, dismissed],
   );
-  const drafts = useMemo(
-    () =>
-      confirmed
-        ? [...meetingDrafts, ...visibleSuggestions(stored, confirmed, meetingDrafts)].sort((a, b) => a.start - b.start)
-        : [],
+  const storedVisible = useMemo(
+    () => (confirmed ? visibleSuggestions(stored, confirmed, meetingDrafts) : []),
     [confirmed, stored, meetingDrafts],
+  );
+  const drafts = useMemo(
+    () => (confirmed ? [...meetingDrafts, ...storedVisible].sort((a, b) => a.start - b.start) : []),
+    [confirmed, storedVisible, meetingDrafts],
   );
 
   /** Planı kaydeder (iyimser). Plan ham kayda yazmaz (kural 9). */
@@ -181,20 +186,58 @@ export function usePlan(from: Date, windows: WindowSpan[], meetings: CalendarMee
         ...PLAN_DEFAULTS,
         names,
       });
+      const before = stored;
       setStored(list);
+      if (list.length > 0) setPrevStored(before);
       toast(
         list.length === 0
           ? "Önerilecek yeni süre yok"
           : guessed > 0
             ? `${list.length} öneri hazırlandı (geçmişinden öğrenildi)`
             : `${list.length} öneri hazırlandı (henüz öğrenecek geçmiş yok: basit öneriler)`,
+        list.length > 0
+          ? {
+              action: {
+                label: "Geri al",
+                run: () => {
+                  setStored(before);
+                  setPrevStored(null);
+                  toast("Öneriler geri alındı");
+                },
+              },
+            }
+          : undefined,
       );
     } finally {
       setSuggesting(false);
     }
   };
 
-  return { confirmed, drafts, save, dismiss, suggest, suggesting, dayStart, dayEnd };
+  /** "Öner" ile gelen bilgisayar önerilerini geri alır (önceki haline döndürür ya da temizler). */
+  const clearSuggestions = () => {
+    if (prevStored !== null) {
+      setStored(prevStored);
+      setPrevStored(null);
+      toast("Öneriler geri alındı");
+    } else {
+      setStored([]);
+      toast("Öneriler temizlendi");
+    }
+  };
+
+  return {
+    confirmed,
+    drafts,
+    save,
+    dismiss,
+    suggest,
+    suggesting,
+    clearSuggestions,
+    hasStoredSuggestions: storedVisible.length > 0,
+    canUndoSuggestions: prevStored !== null,
+    dayStart,
+    dayEnd,
+  };
 }
 
 export type Plan = ReturnType<typeof usePlan>;
