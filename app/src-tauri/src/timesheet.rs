@@ -921,3 +921,91 @@ pub async fn timesheet_details(app: AppHandle) -> CmdResult<Vec<String>> {
     out.retain(|d| !d.trim().is_empty() && seen.insert(d.to_lowercase()));
     Ok(out)
 }
+
+/// Tüm bağlı zaman çizelgelerinin (Google Sheets / Excel) seçilen yıldaki satırlarını okur:
+/// müşteri bazlı 12 aylık toplam saniye (`sheet_clients`) ve ilk kayıt tarihi (`client_start_dates`).
+pub(crate) async fn sheet_year_totals(
+    app: &AppHandle,
+    year: i32,
+) -> (HashMap<String, Vec<i64>>, HashMap<String, String>) {
+    use chrono::Datelike;
+    use std::collections::HashSet;
+
+    let Some(from) = NaiveDate::from_ymd_opt(year, 1, 1) else {
+        return (HashMap::new(), HashMap::new());
+    };
+    let Some(to) = NaiveDate::from_ymd_opt(year, 12, 31) else {
+        return (HashMap::new(), HashMap::new());
+    };
+
+    let jobs: Vec<(Timesheet, FileTarget, Vec<String>)> = {
+        let shared = app.state::<Shared>();
+        let store = lock(&shared.store);
+        let Ok(config) = store.timesheet_config() else {
+            return (HashMap::new(), HashMap::new());
+        };
+        let project_clients = store.project_clients().unwrap_or_default();
+        let google = crate::google::load(&store);
+        config
+            .timesheets
+            .into_iter()
+            .filter_map(|sheet| {
+                let target = FileTarget::of(&sheet, &config.sheet_token, &google).ok()?;
+                let client_ids: Vec<String> = sheet
+                    .projects
+                    .iter()
+                    .filter_map(|pm| project_clients.get(&pm.project_id).cloned())
+                    .collect::<HashSet<_>>()
+                    .into_iter()
+                    .collect();
+                if client_ids.is_empty() {
+                    return None;
+                }
+                Some((sheet, target, client_ids))
+            })
+            .collect()
+    };
+
+    let mut sheet_clients: HashMap<String, Vec<i64>> = HashMap::new();
+    let mut client_start_dates: HashMap<String, String> = HashMap::new();
+
+    for (sheet, target, client_ids) in jobs {
+        let Ok(mut rows) = target.list(from, to).await else {
+            continue;
+        };
+        rows.retain(|r| mine(&sheet.consultant, r));
+        let mut months = vec![0i64; 12];
+        let mut min_date: Option<NaiveDate> = None;
+        for row in rows {
+            let Some(hours) = row.hours.filter(|h| *h > 0.0) else {
+                continue;
+            };
+            let m = row.date.month0() as usize;
+            if m < 12 {
+                months[m] += (hours * 3600.0).round() as i64;
+            }
+            min_date = Some(min_date.map_or(row.date, |cur| cur.min(row.date)));
+        }
+        if let Some(first) = min_date {
+            let first_iso = first.format("%Y-%m-%d").to_string();
+            for cid in client_ids {
+                let entry = sheet_clients
+                    .entry(cid.clone())
+                    .or_insert_with(|| vec![0; 12]);
+                for (dst, src) in entry.iter_mut().zip(&months) {
+                    *dst += *src;
+                }
+                client_start_dates
+                    .entry(cid)
+                    .and_modify(|cur| {
+                        if first_iso < *cur {
+                            *cur = first_iso.clone();
+                        }
+                    })
+                    .or_insert_with(|| first_iso.clone());
+            }
+        }
+    }
+
+    (sheet_clients, client_start_dates)
+}

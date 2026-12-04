@@ -88,6 +88,12 @@ export type BudgetYearReport = {
   dayHours: number;
   /** 12 eleman (0 = Ocak .. 11 = Aralık): proje kimliği -> o aydaki süre (saniye). */
   monthlyProjects: Record<string, number>[];
+  /** Google Sheet / Excel çizelgesinden okunan müşteri bazlı 12 aylık süre (saniye). */
+  sheetClients: Record<string, number[]>;
+  /** Müşteri kimliği -> değerlendirme başlangıç tarihi ("YYYY-MM-DD", çizelgedeki ilk kayıt). */
+  clientStartDates: Record<string, string>;
+  /** Yıl içindeki en erken kayıt tarihi ("YYYY-MM-DD"; çizelge veya ilk oturum). */
+  earliestDate: string | null;
 };
 export type ContractExtraItem = { label: string; amount: number };
 export type ClientContract = {
