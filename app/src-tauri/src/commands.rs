@@ -359,6 +359,29 @@ pub async fn get_budgets(app: AppHandle) -> CmdResult<tracky_core::budget::Budge
         .map_err(err)
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BudgetYearReport {
+    pub year: i32,
+    pub day_hours: f64,
+    /// 12 eleman (0 = Ocak .. 11 = Aralık): proje kimliği -> o aydaki süre (saniye).
+    pub monthly_projects: Vec<std::collections::HashMap<String, i64>>,
+}
+
+/// Seçilen yılın 12 ayı için proje bazlı süreler (Bütçeler sayfası matrisi için).
+#[tauri::command]
+pub async fn get_budget_year_report(app: AppHandle, year: i32) -> CmdResult<BudgetYearReport> {
+    let shared = app.state::<Shared>();
+    let store = lock(&shared.store);
+    let day_hours = store.timesheet_config().map_err(err)?.day_hours;
+    let monthly_projects = store.monthly_project_totals(year).map_err(err)?;
+    Ok(BudgetYearReport {
+        year,
+        day_hours,
+        monthly_projects,
+    })
+}
+
 /// Müşteri ekler (`id` yoksa) ya da adını değiştirir; kaydedileni döndürür.
 #[tauri::command]
 pub async fn save_client(app: AppHandle, id: Option<String>, name: String) -> CmdResult<Client> {

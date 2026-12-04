@@ -24,6 +24,7 @@ import {
   Sun,
   Tags,
   TrendingUp,
+  Wallet,
 } from "lucide-react";
 import { api, type Tag } from "./api";
 import type { Command } from "./components/CommandPalette";
@@ -90,6 +91,7 @@ export function appCommands({
     go("review", "Gözden geçir", <Inbox />, `${MOD}5`, "atanmamış projesiz süre"),
     go("trends", "Eğilimler", <TrendingUp />, undefined, "grafik hafta"),
     go("client-report", "Müşteri raporu", <ReceiptText />, undefined, "aylık fatura onay excel pdf yazdır"),
+    go("budgets", "Bütçeler", <Wallet />, undefined, "aylık bütçe aşım fatura adam-gün"),
     go("search", "Ara", <SearchIcon />, `${MOD}F`, "bul pencere başlık"),
     go("clients", "Müşteriler", <Building2 />, undefined, "firma"),
     go("projects", "Projeler", <FolderKanban />, undefined, "kural"),

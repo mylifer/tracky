@@ -16,6 +16,7 @@ import {
   Settings2,
   Tags,
   TrendingUp,
+  Wallet,
 } from "lucide-react";
 import { api, formatDuration, type Suggestions, type TrackingStatus, type UpdateStatus } from "../api";
 import { isoDate, formatTime, startOfWeek, today } from "../lib/dates";
@@ -156,6 +157,9 @@ export function Sidebar({
           </NavItem>
           <NavItem icon={<ReceiptText />} active={view === "client-report"} onClick={() => onView("client-report")}>
             Müşteri raporu
+          </NavItem>
+          <NavItem icon={<Wallet />} active={view === "budgets"} onClick={() => onView("budgets")}>
+            Bütçeler
           </NavItem>
           <NavItem icon={<SearchIcon />} active={view === "search"} onClick={() => onView("search")}>
             Ara

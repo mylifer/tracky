@@ -83,6 +83,12 @@ export type Budgets = {
   projects: BudgetUsage[];
   clients: BudgetUsage[];
 };
+export type BudgetYearReport = {
+  year: number;
+  dayHours: number;
+  /** 12 eleman (0 = Ocak .. 11 = Aralık): proje kimliği -> o aydaki süre (saniye). */
+  monthlyProjects: Record<string, number>[];
+};
 export type ContractExtraItem = { label: string; amount: number };
 export type ClientContract = {
   /** Bütçe dönemi: "monthly" (aylık) veya "total" (tüm zamanlar). */
@@ -776,6 +782,7 @@ export const api = {
   /** `start` (YYYY-MM-DD) gününden itibaren `days` günde `query` geçen süre. */
   search: (query: string, start: string, days: number) => invoke<SearchResult>("search", { query, start, days }),
   trends: (weeks: number) => invoke<Trends>("get_trends", { weeks }),
+  budgetYearReport: (year: number) => invoke<BudgetYearReport>("get_budget_year_report", { year }),
   rhythm: (days: number) => invoke<RhythmReport>("rhythm", { days }),
   projectStats: (id: string, start: string, days: number) =>
     invoke<ProjectStats>("get_project_stats", { id, start, days }),
