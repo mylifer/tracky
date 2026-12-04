@@ -10,9 +10,10 @@ use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
 use core_foundation::string::{CFString, CFStringRef};
 use core_foundation::url::CFURL;
 use core_foundation_sys::array::{CFArrayGetCount, CFArrayGetValueAtIndex, CFArrayRef};
+use core_foundation_sys::base::CFGetTypeID;
 use core_foundation_sys::dictionary::CFDictionaryGetValue;
 use core_foundation_sys::number::{
-    CFNumberGetValue, CFNumberRef, kCFNumberFloat64Type, kCFNumberSInt64Type,
+    CFNumberGetTypeID, CFNumberGetValue, CFNumberRef, kCFNumberFloat64Type, kCFNumberSInt64Type,
 };
 use objc2_app_kit::NSRunningApplication;
 use tracky_core::{ActiveWindow, ActivityProvider};
@@ -513,7 +514,8 @@ fn browser_address(app: &CFType) -> Option<String> {
                     .ok()
                     .flatten()
                     .and_then(|u| u.downcast::<CFURL>())
-                    .map(|u| u.get_string().to_string());
+                    .map(|u| u.get_string().to_string())
+                    .filter(|u| looks_like_address(u));
                 if url.is_some() {
                     return url;
                 }
@@ -548,6 +550,9 @@ fn children(element: &CFType) -> Vec<CFType> {
     let Ok(Some(list)) = attribute(element, "AXChildren") else {
         return Vec::new();
     };
+    if !list.instance_of::<CFArray>() {
+        return Vec::new();
+    }
     let array: CFArrayRef = list.as_CFTypeRef().cast();
     // SAFETY: AXChildren bir CFArray döndürür; öğeler dizinin ömrü boyunca geçerli,
     // Get kuralıyla sarılınca kendi referanslarını tutar.
@@ -592,6 +597,9 @@ fn first_window(app: &CFType) -> Result<Option<CFType>, PlatformError> {
     let Some(list) = attribute(app, "AXWindows")? else {
         return Ok(None);
     };
+    if !list.instance_of::<CFArray>() {
+        return Ok(None);
+    }
     let array: CFArrayRef = list.as_CFTypeRef().cast();
     // SAFETY: AXWindows bir CFArray döndürür; öğe dizinin ömrü boyunca geçerli,
     // Get kuralıyla sarılınca kendi referansını tutar.
@@ -647,19 +655,23 @@ fn frontmost_window_pid() -> Option<i32> {
 /// SAFETY: `dict` geçerli bir CFDictionary olmalı.
 unsafe fn number_i64(dict: CFDictionaryRef, key: CFStringRef) -> Option<i64> {
     let mut out = 0i64;
-    let value = unsafe { CFDictionaryGetValue(dict, key.cast()) } as CFNumberRef;
-    (!value.is_null()
-        && unsafe { CFNumberGetValue(value, kCFNumberSInt64Type, (&raw mut out).cast()) })
-    .then_some(out)
+    let raw = unsafe { CFDictionaryGetValue(dict, key.cast()) };
+    if raw.is_null() || unsafe { CFGetTypeID(raw) != CFNumberGetTypeID() } {
+        return None;
+    }
+    let value: CFNumberRef = raw.cast();
+    unsafe { CFNumberGetValue(value, kCFNumberSInt64Type, (&raw mut out).cast()) }.then_some(out)
 }
 
 /// SAFETY: `dict` geçerli bir CFDictionary olmalı.
 unsafe fn number_f64(dict: CFDictionaryRef, key: CFStringRef) -> Option<f64> {
     let mut out = 0f64;
-    let value = unsafe { CFDictionaryGetValue(dict, key.cast()) } as CFNumberRef;
-    (!value.is_null()
-        && unsafe { CFNumberGetValue(value, kCFNumberFloat64Type, (&raw mut out).cast()) })
-    .then_some(out)
+    let raw = unsafe { CFDictionaryGetValue(dict, key.cast()) };
+    if raw.is_null() || unsafe { CFGetTypeID(raw) != CFNumberGetTypeID() } {
+        return None;
+    }
+    let value: CFNumberRef = raw.cast();
+    unsafe { CFNumberGetValue(value, kCFNumberFloat64Type, (&raw mut out).cast()) }.then_some(out)
 }
 
 /// Bir AX özniteliğini okur. Değer yoksa ya da uygulama yanıt vermiyorsa `None`.
@@ -693,6 +705,10 @@ fn raw_attribute(element: &CFType, name: &'static str) -> Result<Option<CFType>,
 
 /// Her adımın ham sonucunu tek satırda döndürür.
 pub fn diagnose() -> String {
+    objc2::rc::autoreleasepool(|_| diagnose_inner())
+}
+
+fn diagnose_inner() -> String {
     let mut out = format!("izin={}", is_trusted());
     // SAFETY: Saf sorgular.
     let (combined, hid) = unsafe {
@@ -790,6 +806,10 @@ pub fn request_permissions() -> Permissions {
 /// Uygulama simgesi: bundle id'den (ya da yürütülebilir dosya yolundan) `.app` paketini
 /// bulur, Finder'ın gösterdiği simgeyi `px` noktalık PNG'ye çevirir.
 pub fn app_icon(app_id: &str, px: u32) -> Option<Vec<u8>> {
+    objc2::rc::autoreleasepool(|_| app_icon_inner(app_id, px))
+}
+
+fn app_icon_inner(app_id: &str, px: u32) -> Option<Vec<u8>> {
     use objc2_app_kit::NSWorkspace;
     use objc2_foundation::NSString;
 
@@ -820,10 +840,12 @@ pub fn app_icon(app_id: &str, px: u32) -> Option<Vec<u8>> {
 
 /// Bu Mac'in "Bu Mac Hakkında"daki görseli (modeline ve kasa rengine göre) PNG olarak.
 pub fn computer_icon(px: u32) -> Option<Vec<u8>> {
-    use objc2_app_kit::{NSImage, NSImageNameComputer};
-    // SAFETY: AppKit'in sabit görsel adı; süreç boyunca geçerli.
-    let image = NSImage::imageNamed(unsafe { NSImageNameComputer })?;
-    png_of(&image, px)
+    objc2::rc::autoreleasepool(|_| {
+        use objc2_app_kit::{NSImage, NSImageNameComputer};
+        // SAFETY: AppKit'in sabit görsel adı; süreç boyunca geçerli.
+        let image = NSImage::imageNamed(unsafe { NSImageNameComputer })?;
+        png_of(&image, px)
+    })
 }
 
 /// Görseli `px` kenarlı kare olarak PNG'ye çevirir.

@@ -152,11 +152,36 @@ pub fn diagnose() -> String {
     )
 }
 
+/// COM başlatma koruyucusu: `CoInitializeEx` başarılı olduysa bırakılırken `CoUninitialize`
+/// çağırır. COM nesnelerinden sonra alan olarak tanımlanmalı ki önce nesneler bırakılsın.
+#[derive(Default)]
+struct ComGuard(bool);
+
+impl ComGuard {
+    fn init(&mut self) {
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+        if !self.0 {
+            // SAFETY: COM bu iş parçacığında başlatılır; yalnızca başarılı olursa `Drop` kapatır.
+            self.0 = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+        }
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: Bu koruyucunun başlattığı COM oturumu kapatılır.
+            unsafe { windows::Win32::System::Com::CoUninitialize() };
+        }
+    }
+}
+
 /// UI Automation istemcisi; ilk kullanımda bir kez oluşturulur.
 #[derive(Default)]
 struct Automation {
     client: Option<windows::Win32::UI::Accessibility::IUIAutomation>,
     tried: bool,
+    com: ComGuard,
 }
 
 impl std::fmt::Debug for Automation {
@@ -198,18 +223,14 @@ impl Automation {
     }
 
     fn client(&mut self) -> Option<&windows::Win32::UI::Accessibility::IUIAutomation> {
-        use windows::Win32::System::Com::{
-            CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-        };
+        use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
         use windows::Win32::UI::Accessibility::CUIAutomation;
         if !self.tried {
             self.tried = true;
-            // SAFETY: COM bu iş parçacığında başlatılır (zaten başlatıldıysa dönen hata
-            // önemsiz); UI Automation her iş parçacığı modelinde çalışır.
-            self.client = unsafe {
-                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()
-            };
+            self.com.init();
+            // SAFETY: COM bu iş parçacığında başlatıldı; UI Automation her modelde çalışır.
+            self.client =
+                unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok() };
         }
         self.client.as_ref()
     }
@@ -488,6 +509,7 @@ fn foreground_fullscreen() -> bool {
 struct Media {
     manager: Option<windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager>,
     tried: bool,
+    com: ComGuard,
 }
 
 impl std::fmt::Debug for Media {
@@ -525,12 +547,9 @@ impl Media {
         &mut self,
     ) -> Option<&windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager> {
         use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as Manager;
-        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
         if !self.tried {
             self.tried = true;
-            // SAFETY: COM/WinRT bu iş parçacığında başlatılır (zaten başlatıldıysa dönen hata
-            // önemsiz).
-            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            self.com.init();
             self.manager = Manager::RequestAsync().and_then(|op| op.join()).ok();
         }
         self.manager.as_ref()
@@ -666,30 +685,49 @@ pub fn app_icon(app_id: &str, px: u32) -> Option<Vec<u8>> {
         if !ok {
             return None;
         }
-        let read = |bitmap| {
+        let read = |bitmap| -> Option<(u32, u32, Vec<u8>)> {
+            let dc = GetDC(ptr::null_mut());
+            let mut probe: BITMAPINFO = std::mem::zeroed();
+            probe.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+            let got = GetDIBits(
+                dc,
+                bitmap,
+                0,
+                0,
+                ptr::null_mut(),
+                &mut probe,
+                DIB_RGB_COLORS,
+            );
+            let (w, h) = (
+                probe.bmiHeader.biWidth.unsigned_abs(),
+                probe.bmiHeader.biHeight.unsigned_abs(),
+            );
+            if got == 0 || w == 0 || h == 0 || w > 1024 || h > 1024 {
+                ReleaseDC(ptr::null_mut(), dc);
+                return None;
+            }
             let mut header: BITMAPINFO = std::mem::zeroed();
             header.bmiHeader = BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: side,
-                biHeight: -side, // yukarıdan aşağı satırlar
+                biWidth: w as i32,
+                biHeight: -(h as i32), // yukarıdan aşağı satırlar
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB,
                 ..std::mem::zeroed()
             };
-            let mut pixels = vec![0u8; (px * px * 4) as usize];
-            let dc = GetDC(ptr::null_mut());
+            let mut pixels = vec![0u8; (w * h * 4) as usize];
             let lines = GetDIBits(
                 dc,
                 bitmap,
                 0,
-                px,
+                h,
                 pixels.as_mut_ptr().cast(),
                 &mut header,
                 DIB_RGB_COLORS,
             );
             ReleaseDC(ptr::null_mut(), dc);
-            (lines == side).then_some(pixels)
+            (lines == h as i32).then_some((w, h, pixels))
         };
         let color = (!info.hbmColor.is_null())
             .then(|| read(info.hbmColor))
@@ -703,23 +741,24 @@ pub fn app_icon(app_id: &str, px: u32) -> Option<Vec<u8>> {
         if !info.hbmMask.is_null() {
             DeleteObject(info.hbmMask);
         }
-        let mut rgba = color?;
+        let (w, h, mut rgba) = color?;
+        let mask_pixels = mask.and_then(|(mw, mh, mp)| (mw == w && mh == h).then_some(mp));
         // Eski simgelerde alfa kanalı boştur; saydamlık maskeden gelir (beyaz = saydam).
         let has_alpha = rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
         for (i, p) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             p.swap(0, 2); // BGRA -> RGBA
             if !has_alpha {
-                let opaque = mask.as_ref().is_none_or(|m| m[i * 4] == 0);
+                let opaque = mask_pixels.as_ref().is_none_or(|m| m[i * 4] == 0);
                 p[3] = if opaque { 255 } else { 0 };
             }
         }
-        encode_png(&rgba, px)
+        encode_png(&rgba, w, h)
     }
 }
 
-fn encode_png(rgba: &[u8], px: u32) -> Option<Vec<u8>> {
+fn encode_png(rgba: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
     let mut out = Vec::new();
-    let mut encoder = png::Encoder::new(&mut out, px, px);
+    let mut encoder = png::Encoder::new(&mut out, w, h);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.write_header().ok()?.write_image_data(rgba).ok()?;

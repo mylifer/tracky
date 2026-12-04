@@ -114,7 +114,11 @@ function serial_(iso) {
  */
 function setText_(range, v) {
   const s = String(v);
-  range.setValue(s === "" ? "" : "'" + s);
+  if (s === "" || range.getNumberFormat() === "@") {
+    range.setValue(s);
+  } else {
+    range.setValue("'" + s);
+  }
 }
 
 function blank_(v) {
@@ -229,14 +233,23 @@ function read_(v, d, r, cols, tz) {
   const date = iso_(v[cols.date - 1], tz);
   if (!date) return null;
   const text = (c) => (c ? String(v[c - 1]).trim() : "");
-  // Görünen metin ("09:30"); biçimsiz hücrede gün kesri ya da tarih-saat değeri.
+  // Önce kesin değer (Date ya da gün kesri); metin hücrede 24 saat ya da AM/PM.
   const raw = v[cols.start - 1];
-  let hm = /(\d{1,2}):(\d{2})/.exec(String(d[cols.start - 1]));
-  if (!hm && typeof raw === "number" && raw >= 0) {
+  let hm = null;
+  if (Object.prototype.toString.call(raw) === "[object Date]" && !isNaN(raw)) {
+    hm = /(\d{2}):(\d{2})/.exec(Utilities.formatDate(raw, tz, "HH:mm"));
+  } else if (typeof raw === "number" && isFinite(raw) && raw >= 0) {
     const min = Math.round((raw % 1) * 1440) % 1440;
     hm = [null, String(Math.floor(min / 60)), ("0" + (min % 60)).slice(-2)];
-  } else if (!hm && Object.prototype.toString.call(raw) === "[object Date]" && !isNaN(raw)) {
-    hm = /(\d{2}):(\d{2})/.exec(Utilities.formatDate(raw, tz, "HH:mm"));
+  } else {
+    const m = /(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?/i.exec(String(d[cols.start - 1]));
+    if (m) {
+      let h = parseInt(m[1], 10);
+      const ap = m[3] ? m[3].toUpperCase() : "";
+      if (ap === "PM" && h < 12) h += 12;
+      else if (ap === "AM" && h === 12) h = 0;
+      hm = [null, String(h), m[2]];
+    }
   }
   const start = hm ? ("0" + hm[1]).slice(-2) + ":" + hm[2] + ":00" : null;
   let hours = v[cols.hours - 1];
@@ -360,7 +373,11 @@ function inOrder_(lines, i, date, start) {
 function place_(sheet, cols, date, start, tz) {
   const s = slot_(lines_(sheet, cols, tz), date, start);
   if (!s.fresh) return s;
-  sheet.insertRowBefore(s.target);
+  if (s.target > sheet.getMaxRows()) {
+    sheet.insertRowAfter(sheet.getMaxRows());
+  } else {
+    sheet.insertRowBefore(s.target);
+  }
   const from = s.target - 1 > HEADER_ROW ? s.target - 1 : s.target + 1;
   if (from <= sheet.getLastRow()) {
     sheet
