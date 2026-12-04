@@ -45,6 +45,7 @@ export function DayCard({
   config,
   sheet,
   projects,
+  parties,
   onOpenDay,
   onReviewDay,
   run,
@@ -63,6 +64,7 @@ export function DayCard({
   config: TimesheetConfig;
   sheet: TimesheetInfo;
   projects: Tag[];
+  parties: string[];
   onOpenDay: (iso: string) => void;
   onReviewDay: (iso: string) => void;
   run: Run;
@@ -330,6 +332,7 @@ export function DayCard({
                   key={e.key}
                   entry={e}
                   divisions={divisions}
+                  parties={parties}
                   projects={projects}
                   run={run}
                   runFile={runFile}
@@ -347,6 +350,7 @@ export function DayCard({
                   row={row}
                   sheet={sheet}
                   divisions={divisions}
+                  parties={parties}
                   runFile={runFile}
                   patchFile={patchFile}
                 />

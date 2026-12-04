@@ -15,6 +15,7 @@ import { type PatchFile, type FileState, fileWords } from "./fileRows";
 export function EntryRow({
   entry,
   divisions,
+  parties,
   projects,
   run,
   runFile,
@@ -29,6 +30,8 @@ export function EntryRow({
   entry: EntryView;
   /** Çizelgenin birimleri (satırın birimi bunlardan seçilir). */
   divisions: string[];
+  /** Dosyadan gelen taraf seçenekleri (açılır liste). */
+  parties: string[];
   projects: Tag[];
   run: Run;
   runFile: Run;
@@ -100,6 +103,7 @@ export function EntryRow({
   const project = projects.find((p) => p.id === entry.projectId);
   const options =
     divisions.some((d) => d === draft.division) || !draft.division ? divisions : [...divisions, draft.division];
+  const partyOptions = parties.some((p) => p === draft.party) || !draft.party ? parties : [...parties, draft.party];
   const cell = "h-7 px-1.5 text-xs";
   // Açıklaması boş satır gönderilemez: hafifçe vurgulanır.
   const missing = !entry.exported && !draft.details.trim();
@@ -190,15 +194,38 @@ export function EntryRow({
           onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
           aria-label="Açıklama"
         />
-        <Input
-          className={cell}
-          disabled={!editable}
-          list="timesheet-parties"
-          value={draft.party}
-          onChange={(e) => setDraft({ ...draft, party: e.target.value })}
-          onBlur={commit}
-          aria-label="Taraf"
-        />
+        {partyOptions.length > 0 ? (
+          <Select
+            value={draft.party}
+            disabled={!editable}
+            onValueChange={(party) => {
+              const next = { ...draft, party };
+              setDraft(next);
+              save(next);
+            }}
+          >
+            <SelectTrigger size="sm" className="h-7 min-w-0 text-xs" aria-label="Taraf">
+              <SelectValue placeholder="Taraf seç" />
+            </SelectTrigger>
+            <SelectContent>
+              {partyOptions.map((p) => (
+                <SelectItem key={p} value={p}>
+                  {p}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        ) : (
+          <Input
+            className={cell}
+            disabled={!editable}
+            list="timesheet-parties"
+            value={draft.party}
+            onChange={(e) => setDraft({ ...draft, party: e.target.value })}
+            onBlur={commit}
+            aria-label="Taraf"
+          />
+        )}
         <Select
           value={draft.division}
           disabled={!editable}

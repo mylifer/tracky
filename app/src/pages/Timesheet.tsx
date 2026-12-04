@@ -495,6 +495,17 @@ export default function Timesheet({
   for (const d of sheet.divisions) addDivision(d);
   for (const e of all) addDivision(e.division);
   for (const r of outside) addDivision(r.division);
+  // Taraf seçenekleri: şablondan/açılır listeden gelenler, dosyadaki satırlardaki taraflar ve proje varsayılanları.
+  const partyList: string[] = [];
+  const addParty = (p: string | null | undefined) => {
+    const t = (p ?? "").trim();
+    if (t && !partyList.some((x) => x.toLocaleLowerCase("tr") === t.toLocaleLowerCase("tr"))) partyList.push(t);
+  };
+  for (const p of sheet.parties ?? []) addParty(p);
+  for (const r of fileData?.rows ?? []) addParty(r.party);
+  addParty(sheet.defaultParty);
+  for (const m of sheet.projects) addParty(m.party);
+  for (const e of all) addParty(e.party);
   const summaries = days.map((d) =>
     summarizeDay(
       d,
@@ -511,6 +522,7 @@ export default function Timesheet({
       config={config}
       sheet={sheet}
       projects={projects}
+      parties={partyList}
       onOpenDay={onOpenDay}
       onReviewDay={onReviewDay}
       run={run}

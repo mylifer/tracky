@@ -108,6 +108,9 @@ pub struct Timesheet {
     pub projects: Vec<ProjectMapping>,
     /// Dosyadaki birimler (şablondan): satırın birimi bunlardan seçilebilir.
     pub divisions: Vec<String>,
+    /// Dosyadaki taraflar (şablondan / açılır listeden): satırın tarafı bunlardan seçilir.
+    #[serde(default)]
+    pub parties: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,6 +180,14 @@ impl TimesheetConfig {
                 }
             }
             sheet.divisions = divisions;
+            let mut parties: Vec<String> = Vec::new();
+            for p in sheet.parties.drain(..) {
+                let p = p.trim();
+                if !p.is_empty() && !parties.iter().any(|x| x.eq_ignore_ascii_case(p)) {
+                    parties.push(p.to_string());
+                }
+            }
+            sheet.parties = parties;
         }
     }
 }

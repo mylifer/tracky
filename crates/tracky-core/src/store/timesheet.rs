@@ -324,6 +324,7 @@ impl Store {
                 default_party: old.default_party,
                 projects: Vec::new(),
                 divisions: Vec::new(),
+                parties: Vec::new(),
             };
             for m in old.projects {
                 sheet.divisions.push(m.division.trim().to_string());
