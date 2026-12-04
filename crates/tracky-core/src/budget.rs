@@ -28,14 +28,14 @@ pub struct ContractExtraItem {
     pub amount: f64,
 }
 
-/// Bütçenin kapsadığı dönem: her ay yenilenen aylık bütçe ya da tüm zamanlar sözleşmesi.
+/// Bütçenin kapsadığı dönem: her ay yenilenen aylık bütçe (varsayılan) ya da tüm zamanlar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BudgetPeriod {
-    /// İçinde bulunulan takvim ayı (her ay sıfırlanır).
-    Monthly,
-    /// Tüm zamanlar (toplam sözleşme).
+    /// İçinde bulunulan takvim ayı (her ayın 1'inde yenilenir).
     #[default]
+    Monthly,
+    /// Tüm zamanlar (yalnızca müşterisiz bağımsız proje bütçeleri için).
     Total,
 }
 
