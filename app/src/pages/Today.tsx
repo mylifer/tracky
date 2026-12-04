@@ -2,17 +2,21 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react
 import {
   CalendarDays,
   ChevronRight,
+  Clock,
   FileSpreadsheet,
   FolderKanban,
   Inbox,
   Pause,
   Play,
+  Sunrise,
   Tags,
   Wallet,
+  X,
 } from "lucide-react";
 import {
   api,
   type Budgets,
+  type CalendarMeeting,
   formatDuration,
   type ProjectGoal,
   type Report,
@@ -43,6 +47,10 @@ type Data = {
   report: Report;
   /** Dünün bu saate kadarki raporu (kıyas için). */
   yesterday: Report | null;
+  /** Dünün tam raporu (son çalışılan proje ve pencereler — "Dün nerede kaldım?"). */
+  yesterdayFull: Report | null;
+  /** Bugünün takvim toplantıları. */
+  meetings: CalendarMeeting[];
   week: Report | null;
   unassigned: Unassigned | null;
   pending: string[];
@@ -76,20 +84,25 @@ export default function Today({ tracking, onTogglePause, onOpenDay, onReview, on
     const until = new Date(+yesterday + (+now - +parseIsoDate(day))).toISOString();
     const soft = <T,>(p: Promise<T>) => p.catch(() => null);
     try {
-      const [report, prev, week, unassigned, pending, suggestions, budgets, goals] = await Promise.all([
-        // Şerit için çalışma blokları gerekir (zaman çizelgesiyle gelir).
-        api.report(day, 1, true),
-        soft(api.report(isoDate(yesterday), 1, false, until)),
-        soft(api.report(isoDate(startOfWeek(today())), 7, false)),
-        soft(api.unassigned(day, 1)),
-        soft(api.pendingTimesheetDays()),
-        soft(api.suggestions()),
-        soft(api.budgets()),
-        soft(api.goals()),
-      ]);
+      const [report, prev, prevFull, meetings, week, unassigned, pending, suggestions, budgets, goals] =
+        await Promise.all([
+          // Şerit için çalışma blokları gerekir (zaman çizelgesiyle gelir).
+          api.report(day, 1, true),
+          soft(api.report(isoDate(yesterday), 1, false, until)),
+          soft(api.report(isoDate(yesterday), 1, true)),
+          soft(api.meetings(day, 1)),
+          soft(api.report(isoDate(startOfWeek(today())), 7, false)),
+          soft(api.unassigned(day, 1)),
+          soft(api.pendingTimesheetDays()),
+          soft(api.suggestions()),
+          soft(api.budgets()),
+          soft(api.goals()),
+        ]);
       setData({
         report,
         yesterday: prev,
+        yesterdayFull: prevFull,
+        meetings: meetings ?? [],
         week,
         unassigned,
         pending: pending ?? [],
@@ -137,6 +150,7 @@ export default function Today({ tracking, onTogglePause, onOpenDay, onReview, on
         )}
         {data && (
           <div className="mx-auto grid max-w-[1100px] gap-4">
+            <ResumeCard data={data} todayIso={todayIso} onOpenDay={onOpenDay} />
             <div className="grid gap-4 @[760px]:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
               <Hero data={data} tracking={tracking} />
               <Now tracking={tracking} onToggle={onTogglePause} />
@@ -153,6 +167,108 @@ export default function Today({ tracking, onTogglePause, onOpenDay, onReview, on
 
 function Label({ children }: { children: ReactNode }) {
   return <div className="text-[11px] font-medium text-muted-foreground">{children}</div>;
+}
+
+/** "Dün nerede kaldım?" sabah kartı: dünün son projesi/pencereleri ve bugünün sıradaki toplantısı. */
+function ResumeCard({ data, todayIso, onOpenDay }: { data: Data; todayIso: string; onOpenDay: (iso: string) => void }) {
+  const storageKey = `kum.resume.dismissed.${todayIso}`;
+  const [dismissed, setDismissed] = useState(() => {
+    try {
+      return localStorage.getItem(storageKey) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const yesterdayIso = isoDate(addDays(parseIsoDate(todayIso), -1));
+
+  const lastWork = useMemo(() => {
+    const r = data.yesterdayFull;
+    if (!r) return null;
+    const tags = tagMap(r.tags);
+    const blocks = (r.work?.blocks ?? []).filter((b) => b.activeSeconds >= 60);
+    const lastBlock = blocks[blocks.length - 1];
+    const project = lastBlock?.projectId ? tags.get(lastBlock.projectId) : undefined;
+    const wins = (r.windows ?? []).slice().reverse();
+    const seen = new Set<string>();
+    const recentTitles: string[] = [];
+    for (const w of wins) {
+      const t = w.title.trim();
+      if (!t || seen.has(t.toLowerCase())) continue;
+      seen.add(t.toLowerCase());
+      recentTitles.push(t);
+      if (recentTitles.length >= 2) break;
+    }
+    if (!project && recentTitles.length === 0) return null;
+    return { project, recentTitles };
+  }, [data.yesterdayFull]);
+
+  const upcoming = useMemo(() => {
+    const now = Date.now();
+    return data.meetings
+      .filter((m) => !m.ignored && Date.parse(m.end) > now)
+      .sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+  }, [data.meetings]);
+
+  if (dismissed || (!lastWork && upcoming.length === 0)) return null;
+
+  const dismiss = () => {
+    setDismissed(true);
+    try {
+      localStorage.setItem(storageKey, "1");
+    } catch {
+      /* depolama kapalı */
+    }
+  };
+
+  const nextMeeting = upcoming[0];
+
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border bg-card/80 px-4 py-2.5 text-xs shadow-xs">
+      <span className="flex items-center gap-1.5 font-medium text-muted-foreground">
+        <Sunrise className="size-3.5 text-amber-500" />
+        Dün nerede kaldım
+      </span>
+      {lastWork && (
+        <button
+          type="button"
+          onClick={() => onOpenDay(yesterdayIso)}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left hover:underline"
+          title="Dünü takvimde aç"
+        >
+          {lastWork.project && (
+            <span className="inline-flex shrink-0 items-center gap-1.5 font-semibold text-foreground">
+              <i className="size-2 rounded-full" style={{ background: tagColor(lastWork.project) }} />
+              {lastWork.project.name}
+            </span>
+          )}
+          {lastWork.recentTitles.length > 0 && (
+            <span className="truncate text-muted-foreground">
+              {lastWork.project ? "· " : ""}
+              {lastWork.recentTitles.join(" · ")}
+            </span>
+          )}
+        </button>
+      )}
+      {nextMeeting && (
+        <span className="flex items-center gap-1.5 text-muted-foreground tabular">
+          <Clock className="size-3 shrink-0" />
+          <span>
+            Sıradaki ({formatTime(new Date(nextMeeting.start))}):{" "}
+            <b className="font-medium text-foreground">{nextMeeting.subject || "Toplantı"}</b>
+            {upcoming.length > 1 && ` (+${upcoming.length - 1})`}
+          </span>
+        </span>
+      )}
+      <button
+        type="button"
+        onClick={dismiss}
+        aria-label="Sabah kartını kapat"
+        className="ml-auto rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+      >
+        <X className="size-3.5" />
+      </button>
+    </div>
+  );
 }
 
 /** Günün süresi, düne göre farkı ve hedef halkası; takip sürüyorsa hedefe tahmini varış. */
