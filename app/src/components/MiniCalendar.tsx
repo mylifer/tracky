@@ -17,6 +17,7 @@ export default function MiniCalendar({
   days,
   onSelect,
   max,
+  closedDays,
   className,
 }: {
   /** Seçili dönemin ilk günü (YYYY-MM-DD). */
@@ -26,6 +27,8 @@ export default function MiniCalendar({
   onSelect: (iso: string) => void;
   /** Bu tarihten sonrası seçilemez (YYYY-MM-DD). */
   max?: string;
+  /** Kapatılmış günler (YYYY-MM-DD): yeşil çerçeveyle gösterilir. */
+  closedDays?: ReadonlySet<string>;
   className?: string;
 }) {
   const selStart = parseIsoDate(start);
@@ -95,15 +98,17 @@ export default function MiniCalendar({
         {weeks.map((week) => (
           <div key={isoDate(week[0])} role="row" className="contents">
             {week.map((d, col) => {
+              const iso = isoDate(d);
               const selected = inSel(d);
               const prevSel = col > 0 && inSel(addDays(d, -1));
               const nextSel = col < 6 && inSel(addDays(d, 1));
               const outside = d.getMonth() !== shown.getMonth();
               const isToday = +d === +now;
               const disabled = !!limit && d > limit;
+              const closed = !!closedDays?.has(iso);
               return (
                 <div
-                  key={isoDate(d)}
+                  key={iso}
                   role="gridcell"
                   aria-selected={selected}
                   className={cn(
@@ -116,14 +121,19 @@ export default function MiniCalendar({
                   <button
                     type="button"
                     disabled={disabled}
-                    aria-label={dayLabel.format(d)}
+                    aria-label={closed ? `${dayLabel.format(d)} (kapatıldı)` : dayLabel.format(d)}
+                    title={closed ? "Gün kapatıldı" : undefined}
                     aria-current={isToday ? "date" : undefined}
-                    onClick={() => onSelect(isoDate(d))}
+                    onClick={() => onSelect(iso)}
                     className={cn(
                       "grid size-7 place-items-center rounded-full text-[12px] tabular transition-colors",
                       outside ? "text-muted-foreground" : "text-foreground",
                       !isToday && "hover:bg-primary/20",
                       isToday && "bg-primary font-semibold text-primary-foreground",
+                      closed &&
+                        (isToday
+                          ? "ring-2 ring-emerald-500 ring-offset-1 ring-offset-card dark:ring-emerald-400"
+                          : "ring-[1.5px] ring-emerald-500 ring-inset dark:ring-emerald-400"),
                       disabled && "opacity-35 hover:bg-transparent",
                     )}
                   >
