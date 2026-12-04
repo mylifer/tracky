@@ -35,6 +35,7 @@ pub struct SearchApp {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchTitle {
+    pub app_id: String,
     pub app_name: String,
     pub title: String,
     pub seconds: i64,
@@ -78,7 +79,7 @@ pub fn search(
     }
     // Süreler milisaniye olarak toplanır, en sonda saniyeye çevrilir (oturum başına kırpılmaz).
     let mut apps: HashMap<&str, (&str, i64)> = HashMap::new();
-    let mut titles: HashMap<(&str, &str), i64> = HashMap::new();
+    let mut titles: HashMap<(&str, &str, &str), i64> = HashMap::new();
     let mut total_ms = 0;
     let mut days_ms = vec![0; day_starts.len()];
     for s in sessions {
@@ -100,7 +101,9 @@ pub fn search(
             }
         }
         apps.entry(&s.app_id).or_insert((&s.app_name, 0)).1 += ms;
-        *titles.entry((&s.app_name, &s.title)).or_default() += ms;
+        *titles
+            .entry((&s.app_id, &s.app_name, &s.title))
+            .or_default() += ms;
     }
     result.total_seconds = total_ms / 1000;
     result.days = days_ms.into_iter().map(|ms| ms / 1000).collect();
@@ -117,7 +120,8 @@ pub fn search(
         .sort_by(|a, b| b.seconds.cmp(&a.seconds).then(a.app_name.cmp(&b.app_name)));
     result.titles = titles
         .into_iter()
-        .map(|((app, title), ms)| SearchTitle {
+        .map(|((app_id, app, title), ms)| SearchTitle {
+            app_id: app_id.to_string(),
             app_name: app.to_string(),
             title: title.to_string(),
             seconds: ms / 1000,

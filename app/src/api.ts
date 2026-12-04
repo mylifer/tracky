@@ -64,6 +64,14 @@ export type RuleField = "app" | "title" | "domain";
 export type Rule = { id: string; tagId: string; field: RuleField; pattern: string };
 export type RuleMatch = { rule: Rule; kind: TagKind; winner: boolean };
 export type RuleExplanation = { category: string | null; project: string | null; matches: RuleMatch[] };
+export type RuleAuditIssue = {
+  rule: Rule;
+  kind: TagKind;
+  reason: "shadowed" | "unused";
+  shadowedBy: Rule | null;
+  matchedSessions: number;
+};
+export type RuleAuditReport = { days: number; issues: RuleAuditIssue[] };
 export type Client = { id: string; name: string; budgetDays?: number | null };
 export type BudgetPeriod = "monthly" | "total";
 /** Proje ya da müşterinin bütçesi ve ilgili dönemde harcanan süre. */
@@ -91,6 +99,16 @@ export type InvalidSheetRow = {
   details: string;
   suggestedHours: number | null;
 };
+export type DuplicateSheetRow = {
+  timesheetId: string;
+  company: string;
+  row: number;
+  firstRow: number;
+  date: string;
+  start: string | null;
+  hours: number;
+  details: string;
+};
 export type BudgetYearReport = {
   year: number;
   dayHours: number;
@@ -104,6 +122,8 @@ export type BudgetYearReport = {
   earliestDate: string | null;
   /** Saat hücresi geçersiz (ör. tarihe dönmüş) Google Sheet / Excel satırları. */
   invalidRows?: InvalidSheetRow[];
+  /** Aynı gün, başlangıç, saat ve açıklamayla tekrarlı girilmiş satırlar. */
+  duplicateRows?: DuplicateSheetRow[];
 };
 export type ContractExtraItem = { label: string; amount: number };
 export type ClientContract = {
@@ -239,7 +259,7 @@ export type ProjectStats = {
   /** Yerel saate göre günün 24 saatine dağılım. */
   hours: number[];
   apps: { appId: string; appName: string; seconds: number }[];
-  titles: { appName: string; title: string; seconds: number }[];
+  titles: { appId: string; appName: string; seconds: number; title: string }[];
   categories: Bucket[];
   /** Çoğunluğu bu projede geçen çalışma blokları. */
   blocks: number;
@@ -264,7 +284,7 @@ export type SearchResult = {
   /** Dönemin her günü için süre (saniye). */
   days: number[];
   apps: { appId: string; appName: string; seconds: number }[];
-  titles: { appName: string; title: string; seconds: number }[];
+  titles: { appId: string; appName: string; seconds: number; title: string }[];
 };
 
 export type Trends = {
@@ -754,6 +774,8 @@ export const api = {
     invoke<RulePreview>("preview_rule", { tagId, field, pattern }),
   testRules: (appId: string, title: string, url?: string | null) =>
     invoke<RuleExplanation>("test_rules", { appId, title, url: url ?? null }),
+  /** Son `days` (varsayılan 90) günde çakışan veya hiç eşleşmeyen kuralları denetler. */
+  auditRules: (days = 90) => invoke<RuleAuditReport>("audit_rules", { days }),
   /** Son 30 günün elle atamalarından öğrenilen kural önerileri. */
   ruleSuggestions: () => invoke<RuleSuggestion[]>("rule_suggestions"),
   /** Kural önerisini bir daha gösterme. */
@@ -780,6 +802,14 @@ export const api = {
   /** Takvim bloğundaki bir pencereyi (`from`–`to` içinde) projeye atar; `null` kurallara bırakır. */
   assignWindow: (from: string, to: string, appId: string, title: string, projectId: string | null) =>
     invoke<Edited>("assign_window", { from, to, appId, title, projectId }),
+  /** Arama sonuçlarındaki oturumları (veya seçilen `[appId, title]` pencerelerini) projeye toplu atar. */
+  assignSearchResults: (
+    query: string,
+    start: string,
+    days: number,
+    projectId: string | null,
+    windows: [string, string][] | null = null,
+  ) => invoke<Edited>("assign_search_results", { query, start, days, projectId, windows }),
   /** `month` ayının proje × gün saatleri; `client` `null` ise tüm müşteriler, `source` `null` ise kendisi seçer. */
   /** `start` gününden `days` (en çok 62) günde bütün zaman çizelgelerinin satırları. */
   timesheetRows: (start: string, days: number) => invoke<TimesheetEntry[]>("timesheet_rows", { start, days }),
@@ -834,6 +864,9 @@ export const api = {
   /** Birden fazla bozuk saat hücresini çizelge başına tek toplu istekle düzeltir; düzeltilen satır sayısını döner. */
   fixAllInvalidSheetHours: (fixes: { timesheetId: string; row: number; date: string; hours: number }[]) =>
     invoke<number>("fix_all_invalid_sheet_hours", { fixes }),
+  /** Çift girilmiş Google Sheet / Excel satırlarını tek toplu işlemle siler; silinen sayıyı döner. */
+  deleteDuplicateSheetRows: (rows: { timesheetId: string; row: number; date: string; details: string }[]) =>
+    invoke<number>("delete_duplicate_sheet_rows", { rows }),
   undismissTimesheetEntries: (ids: string[]) => invoke<void>("undismiss_timesheet_entries", { ids }),
   /** Takvim bloğunu zaman çizelgesine gönderir: işi satır olur, blok değiştikçe satırı da değişir. */
   sendBlockToTimesheet: (start: string, end: string, projectId: string | null) =>

@@ -341,6 +341,42 @@ fn assign(
     Ok((changed, ops, ids))
 }
 
+/// Arama sonuçlarındaki oturumları (ve verilirse yalnızca seçilen `[app_id, title]` pencerelerini)
+/// toplu olarak bir projeye atar; `None` kurallara döndürür. Geri alınabilir.
+#[tauri::command]
+pub async fn assign_search_results(
+    app: AppHandle,
+    query: String,
+    start: String,
+    days: u32,
+    project_id: Option<String>,
+    windows: Option<Vec<(String, String)>>,
+) -> CmdResult<Edited> {
+    let first = NaiveDate::parse_from_str(&start, "%Y-%m-%d").map_err(err)?;
+    let from = local_midnight(first);
+    let to = local_midnight(first + Days::new(days.clamp(1, 366).into()))
+        .min(Utc::now())
+        .max(from);
+    let shared = app.state::<Shared>();
+    let store = lock(&shared.store);
+    let (changed, ops) = store
+        .atomic(|store| {
+            let ids = store.search_sessions(&query, from, to, windows.as_deref())?;
+            if ids.is_empty() {
+                return Ok((0, Vec::new()));
+            }
+            let snap = store.snapshot_sessions(&ids)?;
+            let changed = store.set_project_for(&ids, project_id.as_deref())?;
+            Ok((changed, vec![UndoOp::Sessions(snap)]))
+        })
+        .map_err(err)?;
+    drop(store);
+    Ok(Edited::new(
+        changed,
+        if ops.is_empty() { 0 } else { record(&app, ops) },
+    ))
+}
+
 /// Takvim bloğundaki bir pencereyi (uygulama + başlık, `[from, to)` içinde) projeye atar;
 /// `None` elle atamayı kaldırıp kurallara bırakır. Geri alınabilir.
 #[tauri::command]

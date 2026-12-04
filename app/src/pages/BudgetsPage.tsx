@@ -6,8 +6,10 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Gauge,
   Loader2,
+  Trash2,
   Wallet,
 } from "lucide-react";
 import {
@@ -15,6 +17,7 @@ import {
   type BudgetYearReport,
   type Client,
   type ClientContract,
+  type DuplicateSheetRow,
   type InvalidSheetRow,
   type Tag,
   type Taxonomy,
@@ -126,8 +129,10 @@ export default function BudgetsPage({
   const [year, setYear] = useState(currentYear);
   const [openProjects, setOpenProjects] = useState<Set<string>>(new Set());
   const [showInvalid, setShowInvalid] = useState(false);
+  const [showDuplicates, setShowDuplicates] = useState(false);
   const [fixDrafts, setFixDrafts] = useState<Record<string, string>>({});
   const [fixingKey, setFixingKey] = useState<string | null>(null);
+  const [deletingDupKey, setDeletingDupKey] = useState<string | null>(null);
   const initial = budgetsCache.get(year);
   const [taxonomy, setTaxonomy] = useState<Taxonomy | null>(() => initial?.taxonomy ?? null);
   const [contracts, setContracts] = useState<Record<string, ClientContract>>(() => initial?.contracts ?? {});
@@ -330,6 +335,23 @@ export default function BudgetsPage({
     }
   }
 
+  async function handleDeleteDuplicates(dups: DuplicateSheetRow[], key: string) {
+    if (dups.length === 0) return;
+    setDeletingDupKey(key);
+    try {
+      const count = await api.deleteDuplicateSheetRows(
+        dups.map((d) => ({ timesheetId: d.timesheetId, row: d.row, date: d.date, details: d.details })),
+      );
+      toast(count === 1 ? `Satır ${dups[0].row} silindi` : `${count} çift satır silindi`, { tone: "success" });
+      budgetsCache.delete(year);
+      reload();
+    } catch (e) {
+      toast(friendlyError(e), { tone: "error" });
+    } finally {
+      setDeletingDupKey(null);
+    }
+  }
+
   const start = Math.min(globalStartMonth, Math.max(0, endMonth));
   const periodRangeLabel =
     endMonth < 0
@@ -467,6 +489,77 @@ export default function BudgetsPage({
             </div>
           );
         })()}
+
+      {report?.duplicateRows && report.duplicateRows.length > 0 && (
+        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setShowDuplicates((v) => !v)}
+              className="flex min-w-0 flex-1 items-center gap-2 text-left font-medium text-rose-800 dark:text-rose-300"
+            >
+              <Copy className="size-3.5 shrink-0" />
+              <span>
+                Google Sheet'te {report.duplicateRows.length} çift (tekrarlı) satır bulundu — toplamı şişiriyor olabilir
+              </span>
+              <ChevronDown className={cn("size-3.5 shrink-0 transition-transform", !showDuplicates && "-rotate-90")} />
+            </button>
+            {report.duplicateRows.length > 1 && (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={deletingDupKey !== null}
+                onClick={() => void handleDeleteDuplicates(report.duplicateRows ?? [], "__all__")}
+                className="h-6 shrink-0 gap-1 px-2.5 text-[11px] text-destructive hover:text-destructive"
+              >
+                {deletingDupKey === "__all__" ? (
+                  <Loader2 className="size-3 animate-spin" />
+                ) : (
+                  <Trash2 className="size-3" />
+                )}
+                Tüm çiftleri sil ({report.duplicateRows.length})
+              </Button>
+            )}
+          </div>
+          {showDuplicates && (
+            <ul className="mt-2 max-h-60 space-y-1.5 overflow-y-auto border-t border-rose-500/20 pt-2 text-[11px] text-rose-950/85 dark:text-rose-200/90">
+              {report.duplicateRows.map((dup, idx) => {
+                const key = `${dup.timesheetId}:${dup.row}:${dup.date}`;
+                const busy = deletingDupKey === key || deletingDupKey === "__all__";
+                return (
+                  <li
+                    key={`${key}-${idx}`}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md px-1 py-0.5 tabular hover:bg-rose-500/10"
+                  >
+                    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                      <span className="rounded bg-rose-500/20 px-1.5 py-0.5 font-medium">Satır {dup.row}</span>
+                      <span className="text-muted-foreground">(Satır {dup.firstRow} ile aynı)</span>
+                      <span className="font-medium">{dup.company}</span>
+                      <span className="text-muted-foreground">
+                        · {fmtIsoDateTr(dup.date)}
+                        {dup.start ? ` ${dup.start}` : ""} · {fmtNum(dup.hours)} sa
+                      </span>
+                      {dup.details && <span className="truncate text-muted-foreground">— {dup.details}</span>}
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      disabled={deletingDupKey !== null}
+                      onClick={() => void handleDeleteDuplicates([dup], key)}
+                      className="h-6 shrink-0 gap-1 px-2 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    >
+                      {busy ? <Loader2 className="size-3 animate-spin" /> : <Trash2 className="size-3" />}
+                      Sil
+                    </Button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      )}
 
       {!loading && taxonomy && rows.length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-3 rounded-xl border bg-card px-6 py-12 text-center shadow-xs">

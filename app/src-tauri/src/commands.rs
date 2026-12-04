@@ -374,19 +374,21 @@ pub struct BudgetYearReport {
     pub earliest_date: Option<String>,
     /// Saat hücresi geçersiz (ör. tarihe dönmüş) Google Sheet / Excel satırları.
     pub invalid_rows: Vec<crate::timesheet::InvalidSheetRow>,
+    /// Aynı gün, saat ve açıklamayla birden fazla kez girilmiş satırlar.
+    pub duplicate_rows: Vec<crate::timesheet::DuplicateSheetRow>,
 }
 
 /// Seçilen yılın 12 ayı için proje & çizelge bazlı süreler (Bütçeler sayfası için).
 #[tauri::command]
 pub async fn get_budget_year_report(app: AppHandle, year: i32) -> CmdResult<BudgetYearReport> {
-    let (sheet_clients, client_start_dates, invalid_rows) =
-        crate::timesheet::sheet_year_totals(&app, year).await;
+    let sheet = crate::timesheet::sheet_year_totals(&app, year).await;
     let shared = app.state::<Shared>();
     let store = lock(&shared.store);
     let day_hours = store.timesheet_config().map_err(err)?.day_hours;
     let monthly_projects = store.monthly_project_totals(year).map_err(err)?;
     let earliest_session = store.earliest_session_date_in_year(year).map_err(err)?;
-    let earliest_date = client_start_dates
+    let earliest_date = sheet
+        .client_start_dates
         .values()
         .min()
         .cloned()
@@ -395,10 +397,11 @@ pub async fn get_budget_year_report(app: AppHandle, year: i32) -> CmdResult<Budg
         year,
         day_hours,
         monthly_projects,
-        sheet_clients,
-        client_start_dates,
+        sheet_clients: sheet.sheet_clients,
+        client_start_dates: sheet.client_start_dates,
         earliest_date,
-        invalid_rows,
+        invalid_rows: sheet.invalid_rows,
+        duplicate_rows: sheet.duplicate_rows,
     })
 }
 
@@ -491,6 +494,23 @@ pub async fn add_rule(
         })
         .map_err(err)?;
     Ok(record(&app, vec![UndoOp::AddedRule(id)]))
+}
+
+/// Kural denetçisi: son `days` günde (varsayılan 90) çakışan veya hiç eşleşmeyen kurallar.
+#[tauri::command]
+pub async fn audit_rules(
+    app: AppHandle,
+    days: Option<u32>,
+) -> CmdResult<tracky_core::classify::RuleAuditReport> {
+    let days = days.unwrap_or(90);
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        lock(&app.state::<Shared>().store)
+            .audit_rules(days)
+            .map_err(err)
+    })
+    .await
+    .map_err(err)?
 }
 
 /// Kuralı siler; geri alma numarasını döndürür.

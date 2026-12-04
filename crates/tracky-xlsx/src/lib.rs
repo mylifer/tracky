@@ -601,6 +601,41 @@ pub fn set_hours_cell(path: &Path, row: u32, expected_date: NaiveDate, hours: f6
     set_hours_cells(path, &[(row, expected_date, hours)]).map(|_| ())
 }
 
+/// Çift girilmiş satırları satır numarasına göre topluca kaldırır (yüksek satır numarasından
+/// düşüğe doğru; tarih ve açıklama doğrulanır).
+pub fn delete_rows_by_numbers(path: &Path, targets: &[(u32, NaiveDate, String)]) -> Result<usize> {
+    if targets.is_empty() {
+        return Ok(0);
+    }
+    let mut book =
+        umya_spreadsheet::reader::xlsx::read(path).map_err(|e| Error::Read(e.to_string()))?;
+    let ws = book.get_sheet_mut(&0).ok_or(Error::NoSheet)?;
+    let cols = columns(ws)?;
+    let mut valid: Vec<(u32, NaiveDate)> = Vec::new();
+    for (row, expected_date, expected_details) in targets {
+        if *row <= HEADER_ROW || valid.iter().any(|(r, _)| r == row) {
+            continue;
+        }
+        if let Some(cur) = read_row(ws, cols, *row)
+            && cur.date == *expected_date
+            && cur.details.trim() == expected_details.trim()
+        {
+            valid.push((*row, *expected_date));
+        }
+    }
+    if valid.is_empty() {
+        return Err(Error::Changed);
+    }
+    // Yukarıdan silmek alttaki satır numaralarını kaydırır; bu yüzden büyükten küçüğe silinir.
+    valid.sort_by_key(|a| std::cmp::Reverse(a.0));
+    for (row, date) in &valid {
+        vacate(ws, cols, *row, *date);
+    }
+    edit_backup(path)?;
+    umya_spreadsheet::writer::xlsx::write(&book, path).map_err(|e| Error::Write(e.to_string()))?;
+    Ok(valid.len())
+}
+
 /// Tek satırı gününe ekler (silmenin geri alınması); yazılan satırın numarası.
 pub fn insert(path: &Path, consultant: &str, row: &Row) -> Result<u32> {
     let mut book =

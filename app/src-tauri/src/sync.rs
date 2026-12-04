@@ -77,6 +77,7 @@ const EDIT_COMMANDS: &[&str] = &[
     "archive_project",
     "assign_app_category",
     "assign_meeting",
+    "assign_search_results",
     "assign_unassigned",
     "assign_window",
     "connect_sheet",

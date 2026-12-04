@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { FileDown, Search as SearchIcon } from "lucide-react";
-import { api, formatDuration, type SearchResult } from "../api";
+import { Check, FileDown, FolderKanban, Search as SearchIcon } from "lucide-react";
+import { api, formatDuration, NO_PROJECT, type SearchResult } from "../api";
+import { ProjectSelect } from "../components/ProjectSelect";
 import { ErrorText, Page } from "../components/settings";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -8,7 +9,8 @@ import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { addDays, formatDate, isoDate, today } from "../lib/dates";
 import { cn } from "../lib/utils";
 import { useLatest } from "../lib/latest";
-import { friendlyError } from "../lib/feedback";
+import { friendlyError, notifyChanged, toast, undoable } from "../lib/feedback";
+import { useTaxonomy } from "../lib/taxonomy";
 
 export const PERIODS = [
   { days: 7, label: "7 gün" },
@@ -100,6 +102,8 @@ export default function Search({
       ) : result ? (
         <Results
           result={result}
+          query={state.query.trim()}
+          days={state.days}
           start={start}
           onSelectDay={onSelectDay}
           onExport={() => api.exportSearch(state.query.trim(), isoDate(start), state.days)}
@@ -111,23 +115,74 @@ export default function Search({
 
 function Results({
   result,
+  query,
+  days,
   start,
   onSelectDay,
   onExport,
 }: {
   result: SearchResult;
+  query: string;
+  days: number;
   start: Date;
   onSelectDay: (iso: string) => void;
   /** CSV'yi yazar, dosya yolunu döndürür. */
   onExport: () => Promise<string>;
 }) {
+  const taxonomy = useTaxonomy();
+  const projects = useMemo(() => taxonomy?.tags.filter((t) => t.kind === "project") ?? [], [taxonomy]);
   const [saved, setSaved] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
-  // Başka bir arama için eski "Kaydedildi" mesajı kalmasın.
+  const [targetProject, setTargetProject] = useState("");
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [assigning, setAssigning] = useState(false);
+  // Başka bir arama için eski "Kaydedildi" mesajı ve seçimler kalmasın.
   useEffect(() => {
     setSaved(null);
     setExportError(null);
+    setSelected(new Set());
   }, [result]);
+
+  const titleKey = (t: { appId: string; title: string }) => `${t.appId}\u0000${t.title}`;
+  const toggleTitle = (key: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  async function assignToProject() {
+    if (!targetProject || assigning) return;
+    const projectId = targetProject === "__rules__" ? null : targetProject;
+    const windows: [string, string][] | null =
+      selected.size > 0 ? result.titles.filter((t) => selected.has(titleKey(t))).map((t) => [t.appId, t.title]) : null;
+    const label =
+      projectId === null
+        ? "kurallara döndürüldü"
+        : projectId === NO_PROJECT
+          ? "projesiz olarak işaretlendi"
+          : `“${projects.find((p) => p.id === projectId)?.name ?? "proje"}” projesine atandı`;
+    setAssigning(true);
+    try {
+      const edited = await undoable(
+        api.assignSearchResults(query, isoDate(start), days, projectId, windows),
+        windows ? `${windows.length} pencere ${label}` : `“${query}” araması ${label}`,
+      );
+      if (edited.changed === 0) {
+        toast("Değişecek oturum bulunamadı");
+      } else {
+        setSelected(new Set());
+        notifyChanged();
+      }
+    } catch (e) {
+      toast(friendlyError(e), { tone: "error" });
+    } finally {
+      setAssigning(false);
+    }
+  }
+
   const active = result.days.filter((s) => s > 0).length;
   const maxApp = result.apps[0]?.seconds || 1;
   return (
@@ -141,7 +196,7 @@ function Results({
           </span>
         </div>
         <Bars days={result.days} start={start} onSelectDay={onSelectDay} />
-        <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t pt-3">
+        <div className="mt-3 flex flex-wrap items-center gap-2 border-t pt-3">
           <Button
             variant="outline"
             size="sm"
@@ -157,16 +212,37 @@ function Results({
           >
             <FileDown /> CSV olarak dışa aktar
           </Button>
-          <span className="min-w-0 truncate text-xs text-muted-foreground selectable" title={saved ?? undefined}>
-            {exportError ? (
-              <span className="text-destructive">{exportError}</span>
-            ) : saved ? (
-              `Kaydedildi: ${saved}`
-            ) : (
-              "Eşleşen oturumlar; faturalama ya da Excel için"
-            )}
-          </span>
+          {projects.length > 0 && (
+            <div className="ml-auto flex flex-wrap items-center gap-1.5">
+              <ProjectSelect
+                value={targetProject}
+                onChange={setTargetProject}
+                projects={projects}
+                placeholder="Toplu proje ata…"
+                extra={[
+                  { value: NO_PROJECT, label: "Proje yok (iş değil)" },
+                  { value: "__rules__", label: "Kurallara döndür" },
+                ]}
+                className="h-8 text-xs"
+                aria-label="Arama sonuçlarını projeye ata"
+              />
+              <Button
+                size="sm"
+                disabled={!targetProject || assigning}
+                onClick={() => void assignToProject()}
+                className="gap-1.5"
+              >
+                <FolderKanban className="size-3.5" />
+                {selected.size > 0 ? `Seçilenleri ata (${selected.size})` : "Tümünü ata"}
+              </Button>
+            </div>
+          )}
         </div>
+        {(exportError || saved) && (
+          <p className="mt-2 truncate text-xs text-muted-foreground selectable" title={saved ?? undefined}>
+            {exportError ? <span className="text-destructive">{exportError}</span> : `Kaydedildi: ${saved}`}
+          </p>
+        )}
       </section>
 
       <section className="space-y-2">
@@ -188,19 +264,52 @@ function Results({
       </section>
 
       <section className="space-y-2">
-        <h2 className="px-1 text-[13px] font-semibold">Pencereler</h2>
+        <div className="flex items-center justify-between px-1">
+          <h2 className="text-[13px] font-semibold">Pencereler</h2>
+          {selected.size > 0 && (
+            <button
+              type="button"
+              onClick={() => setSelected(new Set())}
+              className="text-xs text-muted-foreground hover:text-foreground"
+            >
+              Seçimi temizle ({selected.size})
+            </button>
+          )}
+        </div>
         <ul className="divide-y rounded-xl border bg-card shadow-xs">
-          {result.titles.map((t) => (
-            <li key={`${t.appName}\u0000${t.title}`} className="flex items-center gap-3 px-4 py-2">
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-[13px] selectable" title={t.title}>
-                  {t.title || "(başlıksız)"}
+          {result.titles.map((t) => {
+            const key = titleKey(t);
+            const checked = selected.has(key);
+            return (
+              <li
+                key={key}
+                className={cn("flex items-center gap-3 px-4 py-2 transition-colors", checked && "bg-primary/5")}
+              >
+                <button
+                  type="button"
+                  role="checkbox"
+                  aria-checked={checked}
+                  aria-label={`${t.title || t.appName} seç`}
+                  onClick={() => toggleTitle(key)}
+                  className={cn(
+                    "flex size-4 shrink-0 items-center justify-center rounded border transition-colors",
+                    checked
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-muted-foreground/35 hover:border-foreground/60",
+                  )}
+                >
+                  {checked && <Check className="size-3" />}
+                </button>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[13px] selectable" title={t.title}>
+                    {t.title || "(başlıksız)"}
+                  </span>
+                  <span className="block text-xs text-muted-foreground">{t.appName}</span>
                 </span>
-                <span className="block text-xs text-muted-foreground">{t.appName}</span>
-              </span>
-              <span className="shrink-0 text-[13px] text-muted-foreground tabular">{formatDuration(t.seconds)}</span>
-            </li>
-          ))}
+                <span className="shrink-0 text-[13px] text-muted-foreground tabular">{formatDuration(t.seconds)}</span>
+              </li>
+            );
+          })}
         </ul>
       </section>
     </div>
