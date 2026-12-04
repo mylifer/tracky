@@ -399,6 +399,7 @@ pub async fn google_connect(
         refresh_token: Some(refresh),
         email,
     };
+    crate::timesheet::target::clear_denied();
     crate::secrets::save(&lock(&app.state::<Shared>().store), KEY, &auth)
         .map_err(|e| e.to_string())?;
     Ok(status(&auth))
@@ -426,6 +427,7 @@ pub async fn google_disconnect(app: AppHandle) -> CmdResult<GoogleStatus> {
     }
     auth.email = None;
     forget_access();
+    crate::timesheet::target::clear_denied();
     crate::secrets::save(&lock(&app.state::<Shared>().store), KEY, &auth)
         .map_err(|e| e.to_string())?;
     Ok(status(&auth))

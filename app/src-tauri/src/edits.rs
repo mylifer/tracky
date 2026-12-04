@@ -224,13 +224,13 @@ fn apply(store: &Store, op: &UndoOp) -> tracky_core::store::Result<()> {
 /// Düzenlemeyi geri alır (en son yapılan önce).
 #[tauri::command]
 pub async fn undo(app: AppHandle, id: u64) -> CmdResult<()> {
+    let shared = app.state::<Shared>();
+    let store = lock(&shared.store);
     let log = app.state::<UndoLog>();
     let entry = log
         .take(id)
         .map_err(|()| "Bu aralıkta daha sonra yapılan bir değişiklik var; önce onu geri al.")?
         .ok_or("Bu değişiklik artık geri alınamıyor.")?;
-    let shared = app.state::<Shared>();
-    let store = lock(&shared.store);
     undo_ops(&store, &entry.ops).map_err(|e| {
         log.put_back(entry);
         err(e)

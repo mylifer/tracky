@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -875,7 +875,27 @@ impl Store {
                         same
                     }
                     None => {
-                        let id = id.map_or_else(|| new_entry_id(entry), str::to_string);
+                        let id = match id {
+                            Some(id) => id.to_string(),
+                            None => {
+                                let candidate = new_entry_id(entry);
+                                let taken = self
+                                    .conn
+                                    .query_row(
+                                        "SELECT 1 FROM timesheet_entries
+                                         WHERE id = ?1 AND deleted_at IS NULL",
+                                        [&candidate],
+                                        |_| Ok(()),
+                                    )
+                                    .optional()?
+                                    .is_some();
+                                if taken {
+                                    Uuid::new_v4().to_string()
+                                } else {
+                                    candidate
+                                }
+                            }
+                        };
                         self.insert_entry(
                             &id,
                             &TimesheetEntry {
