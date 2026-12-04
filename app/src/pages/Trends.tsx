@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Plus, Search as SearchIcon } from "lucide-react";
 import {
   api,
@@ -18,8 +18,8 @@ import { addDays, formatDate, today } from "../lib/dates";
 import { UNCATEGORIZED, clientColor, tagColor } from "../lib/tags";
 import { budgetRatio, budgetState, burnDown, formatDays, weeksLeft } from "../lib/budget";
 import { cn } from "../lib/utils";
-import { friendlyError } from "../lib/feedback";
-import { formatHours, timesheetWeekly } from "../lib/insights";
+import { friendlyError, useChanged } from "../lib/feedback";
+import { formatHours, timesheetWeekly, weekPeriodStarts } from "../lib/insights";
 
 const WEEK_OPTIONS = [8, 12, 26] as const;
 type Kind = "projects" | "categories" | "rhythm";
@@ -29,6 +29,24 @@ type Kind = "projects" | "categories" | "rhythm";
  * haftalık çubuk grafik; tüm satırlar aynı ölçekte (büyüklükler kıyaslanabilsin). Süren hafta
  * yarım olduğundan soluk çizilir ve ortalamaya katılmaz.
  */
+type TrendsSnapshot = {
+  data: TrendsData;
+  tags: Map<string, Tag>;
+  patterns: Map<string, string>;
+  targets: Map<string, number>;
+  budgets: Budgets | null;
+  clients: Client[];
+  links: Record<string, string>;
+  sheet: boolean;
+  version: number;
+  at: number;
+};
+
+const trendsCache = new Map<number, TrendsSnapshot>();
+const rhythmCache = new Map<number, { report: RhythmReport; version: number; at: number }>();
+let trendsVersion = 0;
+const TRENDS_FRESH_MS = 30_000;
+
 export default function Trends({
   onSearch,
   onAddProject,
@@ -38,62 +56,115 @@ export default function Trends({
 }) {
   const [weeks, setWeeks] = useState<number>(8);
   const [kind, setKind] = useState<Kind | null>(null);
-  const [data, setData] = useState<TrendsData | null>(null);
-  const [tags, setTags] = useState<Map<string, Tag>>(new Map());
+  const initial = trendsCache.get(weeks);
+  const [data, setData] = useState<TrendsData | null>(() => initial?.data ?? null);
+  const [tags, setTags] = useState<Map<string, Tag>>(() => initial?.tags ?? new Map());
   // Proje → aranacak sözcük: ilk başlık kuralının deseni (proje adı kuralla aynı olmayabilir).
-  const [patterns, setPatterns] = useState<Map<string, string>>(new Map());
+  const [patterns, setPatterns] = useState<Map<string, string>>(() => initial?.patterns ?? new Map());
   // Proje → haftalık hedef (saniye).
-  const [targets, setTargets] = useState<Map<string, number>>(new Map());
-  const [budgets, setBudgets] = useState<Budgets | null>(null);
-  const [rhythm, setRhythm] = useState<RhythmReport | null>(null);
-  const [clients, setClients] = useState<Client[]>([]);
-  const [links, setLinks] = useState<Record<string, string>>({});
+  const [targets, setTargets] = useState<Map<string, number>>(() => initial?.targets ?? new Map());
+  const [budgets, setBudgets] = useState<Budgets | null>(() => initial?.budgets ?? null);
+  const [rhythm, setRhythm] = useState<RhythmReport | null>(() => rhythmCache.get(weeks)?.report ?? null);
+  const [clients, setClients] = useState<Client[]>(() => initial?.clients ?? []);
+  const [links, setLinks] = useState<Record<string, string>>(() => initial?.links ?? {});
   const [error, setError] = useState<string | null>(null);
   // Proje serileri zaman çizelgesinden mi (yoksa takip edilen süre).
-  const [sheet, setSheet] = useState(false);
+  const [sheet, setSheet] = useState(() => initial?.sheet ?? false);
+  const [tick, setTick] = useState(0);
+  const bump = useCallback(() => {
+    trendsVersion += 1;
+    setTick((t) => t + 1);
+  }, []);
+  useChanged(bump);
 
   useEffect(() => {
+    const cached = trendsCache.get(weeks);
+    if (cached) {
+      setData(cached.data);
+      setTags(cached.tags);
+      setPatterns(cached.patterns);
+      setTargets(cached.targets);
+      setBudgets(cached.budgets);
+      setClients(cached.clients);
+      setLinks(cached.links);
+      setSheet(cached.sheet);
+      if (cached.version === trendsVersion && Date.now() - cached.at < TRENDS_FRESH_MS) return;
+    }
+
     let live = true;
-    api
-      .trends(weeks)
-      .then(async (d) => {
-        // Projelerde ana sayı zaman çizelgesine yazılan saat (aslolan); çizelge yoksa takip edilen.
-        const sheet = await timesheetWeekly(d.periods).catch(() => null);
-        const trends: TrendsData = sheet ? { ...d, projects: [...sheet].map(([id, seconds]) => ({ id, seconds })) } : d;
-        return Promise.all([
-          trends,
-          api.taxonomy(),
-          api.goals(),
-          api.budgets().catch(() => null),
-          api.rhythm(weeks * 7).catch(() => null),
-          !!sheet,
-        ] as const);
-      })
-      .then(
-        ([d, t, g, b, r, fromSheet]) => {
-          setSheet(fromSheet);
-          setTargets(new Map((g.projectGoals ?? []).map((x) => [x.projectId, x.minutes * 60])));
-          if (!live) return;
-          setData(d);
-          setTags(new Map(t.tags.map((x) => [x.id, x])));
-          setBudgets(b);
-          setRhythm(r);
-          setClients(t.clients);
-          setLinks(t.projectClients);
-          const first = new Map<string, string>();
-          for (const r of t.rules) if (r.field === "title" && !first.has(r.tagId)) first.set(r.tagId, r.pattern);
-          setPatterns(first);
-          setError(null);
-        },
-        (e) => live && setError(friendlyError(e)),
-      );
+    const fetchVersion = trendsVersion;
+    const expectedPeriods = weekPeriodStarts(weeks);
+    Promise.all([
+      api.trends(weeks),
+      timesheetWeekly(expectedPeriods).catch(() => null),
+      api.taxonomy(),
+      api.goals(),
+      api.budgets().catch(() => null),
+    ]).then(
+      ([rawTrends, sheetMap, t, g, b]) => {
+        if (!live) return;
+        const d: TrendsData = sheetMap
+          ? { ...rawTrends, projects: [...sheetMap].map(([id, seconds]) => ({ id, seconds })) }
+          : rawTrends;
+        const nextTargets = new Map((g.projectGoals ?? []).map((x) => [x.projectId, x.minutes * 60]));
+        const nextTags = new Map(t.tags.map((x) => [x.id, x]));
+        const first = new Map<string, string>();
+        for (const r of t.rules) if (r.field === "title" && !first.has(r.tagId)) first.set(r.tagId, r.pattern);
+        const snap: TrendsSnapshot = {
+          data: d,
+          tags: nextTags,
+          patterns: first,
+          targets: nextTargets,
+          budgets: b,
+          clients: t.clients,
+          links: t.projectClients,
+          sheet: !!sheetMap,
+          version: fetchVersion,
+          at: Date.now(),
+        };
+        trendsCache.set(weeks, snap);
+        setSheet(snap.sheet);
+        setTargets(snap.targets);
+        setData(snap.data);
+        setTags(snap.tags);
+        setBudgets(snap.budgets);
+        setClients(snap.clients);
+        setLinks(snap.links);
+        setPatterns(snap.patterns);
+        setError(null);
+      },
+      (e) => live && setError(friendlyError(e)),
+    );
     return () => {
       live = false;
     };
-  }, [weeks]);
+  }, [weeks, tick]);
 
   // Proje yoksa kategorilerle açılır.
   const shownKind: Kind = kind ?? (data && data.projects.length === 0 ? "categories" : "projects");
+
+  // Ritim ısı haritası yalnızca Ritim sekmesine geçildiğinde yüklenir (ilk açılışı yavaşlatmaz).
+  useEffect(() => {
+    if (shownKind !== "rhythm") return;
+    const cached = rhythmCache.get(weeks);
+    if (cached) {
+      setRhythm(cached.report);
+      if (cached.version === trendsVersion && Date.now() - cached.at < TRENDS_FRESH_MS) return;
+    }
+    let live = true;
+    const fetchVersion = trendsVersion;
+    api.rhythm(weeks * 7).then(
+      (r) => {
+        if (!live) return;
+        rhythmCache.set(weeks, { report: r, version: fetchVersion, at: Date.now() });
+        setRhythm(r);
+      },
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [shownKind, weeks, tick]);
   const series = data ? (shownKind === "projects" ? data.projects : data.categories) : [];
   const max = useMemo(() => Math.max(1, ...series.flatMap((s) => s.seconds)), [series]);
 
