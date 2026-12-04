@@ -260,6 +260,62 @@ impl Store {
         Ok(out)
     }
 
+    /// Seçilen yılın 12 ayı (0 = Ocak .. 11 = Aralık) için proje bazlı toplam süreler (saniye).
+    pub fn monthly_project_totals(&self, year: i32) -> Result<Vec<HashMap<String, i64>>> {
+        use chrono::{Datelike, Local, TimeZone};
+
+        let mut month_bounds: Vec<(DateTime<Utc>, DateTime<Utc>)> = Vec::with_capacity(12);
+        for m in 1..=12u32 {
+            let Some(start_local) = Local.with_ymd_and_hms(year, m, 1, 0, 0, 0).earliest() else {
+                return Ok(vec![HashMap::new(); 12]);
+            };
+            let (ny, nm) = if m == 12 {
+                (year + 1, 1)
+            } else {
+                (year, m + 1)
+            };
+            let Some(end_local) = Local.with_ymd_and_hms(ny, nm, 1, 0, 0, 0).earliest() else {
+                return Ok(vec![HashMap::new(); 12]);
+            };
+            month_bounds.push((
+                start_local.with_timezone(&Utc),
+                end_local.with_timezone(&Utc),
+            ));
+        }
+
+        let year_start = month_bounds[0].0;
+        let year_end = month_bounds[11].1;
+        let classifier = Classifier::new(&self.tags()?, &self.rules()?);
+        let mut months_ms: Vec<HashMap<String, i64>> = vec![HashMap::new(); 12];
+
+        for s in self.merged_sessions_between(year_start, year_end)? {
+            let Some(pid) = classifier.classify(&s).project else {
+                continue;
+            };
+            let s_start = s.started_at.max(year_start);
+            let s_end = s.ended_at.min(year_end);
+            if s_end <= s_start {
+                continue;
+            }
+            let first_m = s_start.with_timezone(&Local).month0() as usize;
+            let last_m = (s_end - chrono::Duration::milliseconds(1))
+                .with_timezone(&Local)
+                .month0() as usize;
+            for m in first_m..=last_m.min(11) {
+                let (m_start, m_end) = month_bounds[m];
+                let ms = (s_end.min(m_end) - s_start.max(m_start)).num_milliseconds();
+                if ms > 0 {
+                    *months_ms[m].entry(pid.clone()).or_default() += ms;
+                }
+            }
+        }
+
+        for map in &mut months_ms {
+            map.values_mut().for_each(|v| *v /= 1000);
+        }
+        Ok(months_ms)
+    }
+
     /// `cutoff`'tan önce başlayan oturumlar ve sınıflandırmayı belirleyen etiket ve kurallar
     /// değişince değişen özet. Her satır değişikliği `updated_at`'i değiştirir; toplamlar
     /// taşmasın diye zaman damgaları bir asal sayıya göre kalanla toplanır.

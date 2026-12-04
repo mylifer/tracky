@@ -9,6 +9,7 @@ export type View =
   | "timesheet"
   | "trends"
   | "client-report"
+  | "budgets"
   | "search"
   | "clients"
   | "projects"

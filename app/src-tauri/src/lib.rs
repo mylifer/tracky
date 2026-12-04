@@ -563,6 +563,7 @@ pub fn run() {
             commands::get_client_contracts,
             commands::save_client_contract,
             commands::get_budgets,
+            commands::get_budget_year_report,
             commands::add_rule,
             commands::test_rules,
             commands::rhythm,

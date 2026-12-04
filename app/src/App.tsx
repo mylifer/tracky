@@ -42,6 +42,7 @@ const ProjectsPage = lazy(() => import("./pages/ProjectsPage"));
 const Search = lazy(() => import("./pages/Search"));
 const Trends = lazy(() => import("./pages/Trends"));
 const ClientReport = lazy(() => import("./pages/ClientReport"));
+const BudgetsPage = lazy(() => import("./pages/BudgetsPage"));
 const Timesheet = lazy(() => import("./pages/Timesheet"));
 const Review = lazy(() => import("./pages/Review"));
 const Settings = lazy(() => import("./pages/Settings"));
@@ -54,6 +55,7 @@ const TITLES: Partial<Record<View, string>> = {
   timesheet: "Zaman çizelgesi",
   trends: "Eğilimler",
   "client-report": "Müşteri raporu",
+  budgets: "Bütçeler",
   search: "Ara",
   clients: "Müşteriler",
   projects: "Projeler",
@@ -441,6 +443,15 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
                     />
                   )}
                   {view === "client-report" && <ClientReport />}
+                  {view === "budgets" && (
+                    <BudgetsPage
+                      onOpenClients={() => setView("clients")}
+                      onOpenProject={(id) => {
+                        setView("projects");
+                        setOpenProject(id);
+                      }}
+                    />
+                  )}
                   {view === "search" && (
                     <Search
                       state={search}
