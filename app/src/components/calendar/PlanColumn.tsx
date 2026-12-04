@@ -42,64 +42,6 @@ const time = (t: number) => formatTime(new Date(t));
 /** Öneri modelinin baktığı geçmiş (gün). */
 const HISTORY_DAYS = 60;
 
-/**
- * Yeni onaylanan ve notu boş bir plan bloğu için, o saat aralığındaki baskın pencere
- * başlıklarından ve iş anahtarlarından (`LOY-214` gibi) kısa bir zaman çizelgesi özeti çıkarır.
- */
-function suggestBlockNote(windows: WindowSpan[], start: number, end: number): string {
-  const byTitle = new Map<string, { title: string; appName: string; ms: number }>();
-  for (const w of windows) {
-    const a = Math.max(Date.parse(w.start), start);
-    const b = Math.min(Date.parse(w.end), end);
-    if (b <= a) continue;
-    const t = w.title.trim();
-    const key = `${w.appName}\0${t}`;
-    const prev = byTitle.get(key);
-    if (prev) prev.ms += b - a;
-    else byTitle.set(key, { title: t, appName: w.appName, ms: b - a });
-  }
-  const rows = [...byTitle.values()].sort((a, b) => b.ms - a.ms);
-  if (rows.length === 0) return "";
-  const keys: string[] = [];
-  const seenKeys = new Set<string>();
-  const keyRe = /\b[A-Z]{2,10}-\d+\b/g;
-  for (const r of rows) {
-    for (const m of r.title.matchAll(keyRe)) {
-      if (!seenKeys.has(m[0])) {
-        seenKeys.add(m[0]);
-        keys.push(m[0]);
-      }
-    }
-  }
-  const cleanTitle = (t: string, app: string) => {
-    let s = t.trim();
-    for (const sep of [" — ", " - ", " | "]) {
-      const i = s.lastIndexOf(sep);
-      if (
-        i > 0 &&
-        s
-          .slice(i + sep.length)
-          .toLowerCase()
-          .includes(app.toLowerCase())
-      ) {
-        s = s.slice(0, i).trim();
-      }
-    }
-    return s;
-  };
-  const top = rows.find((r) => r.title) ?? rows[0];
-  const primary = top ? cleanTitle(top.title, top.appName) : "";
-  let note = "";
-  if (keys.length > 0) {
-    const prefix = keys.slice(0, 3).join(", ");
-    const hasKeyInPrimary = keys.some((k) => primary.includes(k));
-    note = primary && !hasKeyInPrimary ? `${prefix} · ${primary}` : primary || prefix;
-  } else {
-    note = primary;
-  }
-  return note.length > 90 ? `${note.slice(0, 89).trimEnd()}…` : note;
-}
-
 /** Önerilerden verilen aralıkları çıkarır (5 dakikadan kısa kalan parçalar düşer). */
 function cutOut(list: Slot[], spans: { start: number; end: number }[]): Slot[] {
   return list.flatMap((d) =>
@@ -181,13 +123,9 @@ export function usePlan(from: Date, windows: WindowSpan[], meetings: CalendarMee
   const save = useCallback(
     async (next: Slot[], message: string) => {
       if (!confirmed) return;
-      const beforeIds = new Set(confirmed.map((b) => b.id));
       const clipped = next
         .map((b) => ({ ...b, start: Math.max(b.start, dayStart), end: Math.min(b.end, dayEnd) }))
-        .filter((b) => b.end > b.start && !b.draft)
-        .map((b) =>
-          !beforeIds.has(b.id) && !b.note.trim() ? { ...b, note: suggestBlockNote(windows, b.start, b.end) } : b,
-        );
+        .filter((b) => b.end > b.start && !b.draft);
       const before = confirmed;
       setConfirmed(clipped);
       // Onaylanan saatin önerisi bir daha görünmez: blok sonra küçülse ya da silinse de orası
@@ -649,14 +587,10 @@ function PlanDetails({
   useEffect(() => setNote(b.note), [b.note]);
   const [quick] = useState(() => quickProjects(projects));
   const apps = useMemo(() => blockWindows(windows, iso(b.start), iso(b.end)).slice(0, 4), [windows, b.start, b.end]);
-  // Ad önerileri (zaman çizelgesindeki gibi): önce bloğun pencere başlıkları, sonra daha önce
-  // yazılan açıklamalar. Yazdıkça süzülür.
+  // Ad önerileri: yalnızca daha önce zaman çizelgesine girilmiş açıklamalardan gelir (pencere başlıkları yok).
   const past = usePastNames();
   const listId = useId();
-  const suggestions = useMemo(() => {
-    const titles = blockWindows(windows, iso(b.start), iso(b.end)).flatMap((a) => a.windows.map((w) => w.title.trim()));
-    return [...new Set([...titles, ...past.map((d) => d.trim())].filter(Boolean))].slice(0, 200);
-  }, [windows, b.start, b.end, past]);
+  const suggestions = useMemo(() => [...new Set(past.map((d) => d.trim()).filter(Boolean))].slice(0, 200), [past]);
   const run = (f: () => void) => {
     onDone();
     f();
@@ -677,7 +611,7 @@ function PlanDetails({
         <span className="block text-[11px] text-muted-foreground">Blok adı · zaman çizelgesinde açıklama olur</span>
         <input
           value={note}
-          placeholder={titleOf({ ...b, note: "" }, tags, windows)}
+          placeholder={b.projectId ? projectName(b.projectId, tags) : "Açıklama yaz"}
           aria-label="Blok adı"
           list={listId}
           autoComplete="off"
