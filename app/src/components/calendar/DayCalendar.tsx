@@ -229,7 +229,11 @@ export function DayCalendar({
   // Taslaklar; "Parçaları aç" denenler (başlangıçlarıyla) bloklarıyla çizilir.
   const groups = useMemo(() => draftGroups(blocks, draft), [blocks, draft]);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
-  useEffect(() => setExpanded(new Set()), [from, draft]);
+  const [hoverRange, setHoverRange] = useState<[number, number] | null>(null);
+  useEffect(() => {
+    setExpanded(new Set());
+    setHoverRange(null);
+  }, [from, draft]);
   const [hint, hintSeen] = useDragHint();
   const collapsed = groups.filter((g) => g.blocks.length > 1 && !expanded.has(g.start));
   const loose = collapsed.length
@@ -385,6 +389,7 @@ export function DayCalendar({
             className="col-start-2 row-start-1"
             onDrag={hintSeen}
           >
+            <Preview range={preview ?? hoverRange} top={top} />
             <NowLine day={from} range={range} />
           </PlanColumn>
         ) : (
@@ -445,7 +450,7 @@ export function DayCalendar({
                   />
                 ),
             )}
-            <Preview range={preview} top={top} />
+            <Preview range={preview ?? hoverRange} top={top} />
             <NowLine day={from} range={range} />
           </Column>
         )}
@@ -471,7 +476,15 @@ export function DayCalendar({
         )}
         <div ref={detailRef} className="row-start-1 min-w-0" style={{ gridColumnStart: detail }}>
           <Column range={range}>
-            <WindowItems placed={placed} lanes={lanes} tags={tags} lens={lens} top={top} onSelect={onRange} />
+            <WindowItems
+              placed={placed}
+              lanes={lanes}
+              tags={tags}
+              lens={lens}
+              top={top}
+              onSelect={onRange}
+              onHover={setHoverRange}
+            />
             <NowLine day={from} range={range} />
           </Column>
         </div>

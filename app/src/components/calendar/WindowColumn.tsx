@@ -33,6 +33,7 @@ export function WindowItems({
   lens,
   top,
   onSelect,
+  onHover,
 }: {
   placed: PlacedItem[];
   lanes: number;
@@ -40,6 +41,7 @@ export function WindowItems({
   lens: ColorLens;
   top: (t: number) => number;
   onSelect?: Select;
+  onHover?: (range: [number, number] | null) => void;
 }) {
   const laneBox = (lane: number) => ({
     left: `calc(100% * ${lane / lanes})`,
@@ -81,9 +83,13 @@ export function WindowItems({
             type="button"
             disabled={!onSelect}
             title={tip}
-            className="group absolute text-left enabled:cursor-pointer"
+            className="group absolute rounded-md border border-transparent text-left transition-colors enabled:cursor-pointer enabled:hover:border-foreground/20 enabled:hover:bg-accent/55 focus-visible:border-ring focus-visible:bg-accent/55"
             style={{ top: p.top, height: p.height, ...laneBox(p.lane) }}
             onClick={(e) => pick(e, p)}
+            onMouseEnter={() => onHover?.([p.start, p.end])}
+            onMouseLeave={() => onHover?.(null)}
+            onFocus={() => onHover?.([p.start, p.end])}
+            onBlur={() => onHover?.(null)}
           >
             {/* Çubuk simgenin altından geçer: ilk ve son görüldüğü an arası soluk, geçen anlar dolu. */}
             <span
@@ -105,7 +111,7 @@ export function WindowItems({
               ))}
             </span>
             <span
-              className="absolute inset-x-0 top-0 flex items-center gap-1.5 rounded-[4px] px-1 group-enabled:group-hover:bg-accent"
+              className="absolute inset-x-0 top-0 flex items-center gap-1.5 rounded-[4px] px-1"
               style={{ height: ITEM_LABEL_PX }}
             >
               <AppIcon appId={p.appId} name={p.appName} size={ICON_PX} />
