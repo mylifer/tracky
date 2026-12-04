@@ -111,6 +111,9 @@ pub struct Timesheet {
     /// Dosyadaki taraflar (şablondan / açılır listeden): satırın tarafı bunlardan seçilir.
     #[serde(default)]
     pub parties: Vec<String>,
+    /// Özel şablon sütun eşlemesi (alan adı → dosyadaki başlık).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column_map: Option<HashMap<String, String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -158,16 +158,45 @@ pub(crate) fn columns_of(headers: &[String]) -> Result<Columns> {
             .ok_or(Error::MissingColumn(name))
     };
     Ok(Columns {
-        date: find("Date", &|h| h == "date")?,
-        day: find("Day", &|h| h == "day").ok(),
-        consultant: find("Consultant", &|h| h == "consultant").ok(),
-        start: find("Started at", &|h| h.starts_with("started"))?,
-        hours: find("Amount of Hours", &|h| h.contains("hours"))?,
-        kind: find("Type", &|h| h == "type")?,
-        details: find("Details", &|h| h == "details")?,
-        party: find("Parties", &|h| h.starts_with("part"))?,
+        date: find("Date", &|h| {
+            h == "date" || h == "tarih" || h.starts_with("tarih")
+        })?,
+        day: find("Day", &|h| h == "day" || h == "gün" || h == "gun").ok(),
+        consultant: find("Consultant", &|h| {
+            h == "consultant" || h == "danışman" || h == "danisman"
+        })
+        .ok(),
+        start: find("Started at", &|h| {
+            h.starts_with("started")
+                || h == "start"
+                || h.starts_with("başlangıç")
+                || h.starts_with("baslangic")
+        })?,
+        hours: find("Amount of Hours", &|h| {
+            h.contains("hours")
+                || h == "hour"
+                || h.contains("saat")
+                || h.contains("süre")
+                || h.contains("sure")
+                || h.contains("efor")
+        })?,
+        kind: find("Type", &|h| h == "type" || h == "tür" || h == "tur")?,
+        details: find("Details", &|h| {
+            h == "details"
+                || h == "description"
+                || h == "açıklama"
+                || h == "aciklama"
+                || h == "konu"
+        })?,
+        party: find("Parties", &|h| {
+            h.starts_with("part")
+                || h == "taraf"
+                || h == "müşteri"
+                || h == "musteri"
+                || h == "client"
+        })?,
         division: find("Division", &|h| {
-            h.contains("division") || h == "project" || h == "proje"
+            h.contains("division") || h == "project" || h == "proje" || h.contains("birim")
         })?,
     })
 }
