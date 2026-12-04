@@ -634,6 +634,7 @@ pub fn run() {
             calendar::set_calendar_url,
             calendar::add_calendar_url,
             calendar::remove_calendar_url,
+            calendar::update_calendar_source,
             calendar::refresh_calendar,
             calendar::restore_ignored_meetings,
             commands::get_trends,

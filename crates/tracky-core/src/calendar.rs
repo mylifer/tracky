@@ -89,6 +89,8 @@ struct Event {
     recurrence_id: Option<Stamp>,
     organizer: Option<String>,
     attendees: Vec<String>,
+    attendee_status: HashMap<String, String>,
+    tentative: bool,
     /// Davet metninden gündem ([`agenda::agenda`]); yoksa boş.
     agenda: String,
 }
@@ -454,6 +456,9 @@ impl Calendar {
                 online: e.online,
                 organizer: e.organizer.clone(),
                 attendees: e.attendees.clone(),
+                attendee_status: e.attendee_status.clone(),
+                tentative: e.tentative,
+                calendar_project_id: None,
                 agenda: e.agenda.clone(),
             };
             match seen.get(e.uid.as_str()) {
@@ -491,6 +496,9 @@ impl Calendar {
                     online: e.online,
                     organizer: e.organizer.clone(),
                     attendees: e.attendees.clone(),
+                    attendee_status: e.attendee_status.clone(),
+                    tentative: e.tentative,
+                    calendar_project_id: None,
                     agenda: e.agenda.clone(),
                 });
             }
@@ -743,18 +751,27 @@ impl Event {
                 }
             }
             "RECURRENCE-ID" => self.recurrence_id = parse_stamp(value, tzid),
-            "STATUS" => self.skip |= value.trim().eq_ignore_ascii_case("CANCELLED"),
+            "STATUS" => {
+                let v = value.trim().to_ascii_uppercase();
+                self.skip |= v == "CANCELLED";
+                self.tentative |= v == "TENTATIVE";
+            }
             "TRANSP" => self.skip |= value.trim().eq_ignore_ascii_case("TRANSPARENT"),
             "X-MICROSOFT-CDO-BUSYSTATUS" => {
                 let v = value.trim().to_ascii_uppercase();
                 self.skip |= v == "FREE" || v == "OOF";
+                self.tentative |= v == "TENTATIVE";
             }
             "ORGANIZER" => self.organizer = email_of(line),
             "ATTENDEE" => {
-                if let Some(a) = email_of(line)
-                    && !self.attendees.contains(&a)
-                {
-                    self.attendees.push(a);
+                if let Some(a) = email_of(line) {
+                    if let Some(partstat) = line.param("PARTSTAT") {
+                        self.attendee_status
+                            .insert(a.clone(), partstat.trim().to_ascii_uppercase());
+                    }
+                    if !self.attendees.contains(&a) {
+                        self.attendees.push(a);
+                    }
                 }
             }
             _ => {}

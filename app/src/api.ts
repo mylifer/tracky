@@ -349,10 +349,21 @@ export type TimesheetDay = {
   /** Hiçbir projeye düşmeyen takvim toplantıları. */
   meetings: UnassignedMeeting[];
 };
+export type CalendarSource = {
+  url: string;
+  label?: string | null;
+  /** Doluysa bu takvimdeki toplantılar kurala uymasa bile doğrudan bu projeye yazılır. */
+  projectId?: string | null;
+  /** LCV (Katıldım / PARTSTAT=ACCEPTED) kontrolü için bu iş hesabının e-posta adresi. */
+  email?: string | null;
+  /** Yalnızca LCV'de "Katıldım" olan toplantıları otomatik ata. */
+  onlyAccepted: boolean;
+};
 export type CalendarStatus = {
   url: string | null;
   /** Bağlı tüm ICS takvim bağlantıları (Outlook, Google, müşteri takvimleri). */
   urls?: string[];
+  sources?: CalendarSource[];
   events: number;
   last: { at: string; ok: boolean; message: string } | null;
   /** Son başarılı okuma; okunamıyorsa toplantılar bu andaki takvimden. */
@@ -807,6 +818,7 @@ export const api = {
   setCalendarUrl: (url: string | null) => invoke<CalendarStatus>("set_calendar_url", { url }),
   addCalendarUrl: (url: string) => invoke<CalendarStatus>("add_calendar_url", { url }),
   removeCalendarUrl: (url: string) => invoke<CalendarStatus>("remove_calendar_url", { url }),
+  updateCalendarSource: (source: CalendarSource) => invoke<CalendarStatus>("update_calendar_source", { source }),
   refreshCalendar: () => invoke<void>("refresh_calendar"),
   restoreIgnoredMeetings: () => invoke<CalendarStatus>("restore_ignored_meetings"),
   onCalendar: (cb: (s: CalendarStatus) => void): Promise<UnlistenFn> =>

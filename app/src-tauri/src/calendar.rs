@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 use tracky_core::calendar::Calendar;
 use tracky_core::timesheet::Meeting;
@@ -21,6 +21,41 @@ use crate::tracking::Shared;
 
 const URL_KEY: &str = "calendar_url";
 const URLS_KEY: &str = "calendar_urls";
+const SOURCES_KEY: &str = "calendar_sources";
+
+fn default_true() -> bool {
+    true
+}
+
+/// Tek bir ICS takvim bağlantısı ve (isteğe bağlı) otomatik proje + LCV kuralı.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarSource {
+    pub url: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Doluysa bu takvimdeki toplantılar kurala uymasa bile doğrudan bu projeye yazılır.
+    #[serde(default)]
+    pub project_id: Option<String>,
+    /// LCV (`PARTSTAT=ACCEPTED`) denetimi için bu iş hesabının e-postası (isteğe bağlı).
+    #[serde(default)]
+    pub email: Option<String>,
+    /// Yalnızca LCV'de "Katıldım" (`ACCEPTED` / Outlook `BUSY`) olan toplantıları otomatik ata.
+    #[serde(default = "default_true")]
+    pub only_accepted: bool,
+}
+
+impl CalendarSource {
+    fn from_url(url: String) -> Self {
+        Self {
+            url,
+            label: None,
+            project_id: None,
+            email: None,
+            only_accepted: true,
+        }
+    }
+}
 /// Arka planda bu aralıkla yeniden okunur.
 const INTERVAL: Duration = Duration::from_secs(15 * 60);
 /// Okunamazsa bu aralıklarla yeniden denenir, sonra olağan aralığa dönülür.
@@ -70,6 +105,7 @@ pub struct LastFetch {
 pub struct CalendarStatus {
     url: Option<String>,
     urls: Vec<String>,
+    sources: Vec<CalendarSource>,
     /// Takvimlerdeki toplam etkinlik sayısı (tekrarlar açılmadan).
     events: usize,
     last: Option<LastFetch>,
@@ -125,6 +161,35 @@ fn save_urls(app: &AppHandle, urls: &[String]) -> CmdResult<()> {
     Ok(())
 }
 
+fn saved_sources(app: &AppHandle) -> Vec<CalendarSource> {
+    let shared = app.state::<Shared>();
+    let store = lock(&shared.store);
+    if let Ok(Some(list)) = store.setting::<Vec<CalendarSource>>(SOURCES_KEY) {
+        let clean: Vec<CalendarSource> = list
+            .into_iter()
+            .filter(|s| !s.url.trim().is_empty())
+            .collect();
+        if !clean.is_empty() {
+            return clean;
+        }
+    }
+    drop(store);
+    saved_urls(app)
+        .into_iter()
+        .map(CalendarSource::from_url)
+        .collect()
+}
+
+fn save_sources(app: &AppHandle, sources: &[CalendarSource]) -> CmdResult<()> {
+    let urls: Vec<String> = sources.iter().map(|s| s.url.clone()).collect();
+    save_urls(app, &urls)?;
+    let shared = app.state::<Shared>();
+    let store = lock(&shared.store);
+    store
+        .save_setting(SOURCES_KEY, &sources)
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
 /// `webcal://` (Outlook'un "abone ol" bağlantısı) da kabul edilir.
 fn normalize(url: &str) -> CmdResult<String> {
     let url = url.trim();
@@ -295,10 +360,12 @@ fn status(app: &AppHandle) -> CalendarStatus {
         .meeting_assignments()
         .map(|a| a.values().filter(|p| p.is_none()).count())
         .unwrap_or(0);
-    let urls = saved_urls(app);
+    let sources = saved_sources(app);
+    let urls: Vec<String> = sources.iter().map(|s| s.url.clone()).collect();
     CalendarStatus {
         url: urls.first().cloned(),
         urls,
+        sources,
         events,
         last: lock(&state.last).clone(),
         last_ok: *lock(&state.last_ok),
@@ -307,12 +374,27 @@ fn status(app: &AppHandle) -> CalendarStatus {
 }
 
 /// `[from, to)` ile kesişen toplantılar; takvim bağlı değilse boş.
+/// Takvime varsayılan proje bağlandıysa ve (istendiyse) LCV "Katıldım" ise `calendar_project_id`
+/// doldurulur; açıkça reddedilen (`DECLINED`) toplantılar atlanır.
 pub fn meetings(app: &AppHandle, from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<Meeting> {
     let calendars = lock(&app.state::<CalendarState>().calendars).clone();
+    let sources = saved_sources(app);
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for cal in calendars {
-        for m in cal.meetings(from, to) {
+    for (i, cal) in calendars.into_iter().enumerate() {
+        let src = sources.get(i);
+        for mut m in cal.meetings(from, to) {
+            if let Some(src) = src {
+                if src.only_accepted && m.is_declined(src.email.as_deref()) {
+                    continue;
+                }
+                if let Some(ref pid) = src.project_id
+                    && !pid.is_empty()
+                    && (!src.only_accepted || m.is_accepted(src.email.as_deref()))
+                {
+                    m.calendar_project_id = Some(pid.clone());
+                }
+            }
             if seen.insert((m.uid.clone(), m.start, m.end)) {
                 out.push(m);
             }
@@ -438,7 +520,7 @@ pub async fn set_calendar_url(app: AppHandle, url: Option<String>) -> CmdResult<
             }
             cleanup_extra_caches(&app, 1);
             *lock(&state.last_ok) = Some(Utc::now());
-            save_urls(&app, std::slice::from_ref(&url))?;
+            save_sources(&app, &[CalendarSource::from_url(url.clone())])?;
             *lock(&state.last) = Some(LastFetch {
                 at: Utc::now(),
                 ok: true,
@@ -449,7 +531,7 @@ pub async fn set_calendar_url(app: AppHandle, url: Option<String>) -> CmdResult<
         }
         None => {
             let _update = lock(&state.update);
-            save_urls(&app, &[])?;
+            save_sources(&app, &[])?;
             forget(&app);
         }
     }
@@ -474,16 +556,17 @@ pub async fn add_calendar_url(app: AppHandle, url: String) -> CmdResult<Calendar
     let cal = Calendar::parse(&text);
     let state = app.state::<CalendarState>();
     let _update = lock(&state.update);
-    let mut urls = saved_urls(&app);
-    if urls.iter().any(|u| u == &url) {
+    let mut sources = saved_sources(&app);
+    if sources.iter().any(|s| s.url == url) {
         return Ok(status(&app));
     }
-    let idx = urls.len();
+    let idx = sources.len();
     if let Some(path) = cache_path(&app, idx) {
         let _ = std::fs::write(path, &text);
     }
-    urls.push(url);
-    save_urls(&app, &urls)?;
+    sources.push(CalendarSource::from_url(url));
+    let urls: Vec<String> = sources.iter().map(|s| s.url.clone()).collect();
+    save_sources(&app, &sources)?;
     let mut cals = lock(&state.calendars);
     cals.push(Arc::new(cal));
     let total: usize = cals.iter().map(|c| c.len()).sum();
@@ -507,14 +590,15 @@ pub async fn add_calendar_url(app: AppHandle, url: String) -> CmdResult<Calendar
 pub async fn remove_calendar_url(app: AppHandle, url: String) -> CmdResult<CalendarStatus> {
     let state = app.state::<CalendarState>();
     let _update = lock(&state.update);
-    let mut urls = saved_urls(&app);
-    let pos = urls.iter().position(|u| u == &url);
+    let mut sources = saved_sources(&app);
+    let pos = sources.iter().position(|s| s.url == url);
     if let Some(i) = pos {
-        urls.remove(i);
-        save_urls(&app, &urls)?;
-        if urls.is_empty() {
+        sources.remove(i);
+        save_sources(&app, &sources)?;
+        if sources.is_empty() {
             forget(&app);
         } else {
+            let urls: Vec<String> = sources.iter().map(|s| s.url.clone()).collect();
             let mut cals = lock(&state.calendars);
             if i < cals.len() {
                 cals.remove(i);
@@ -524,6 +608,39 @@ pub async fn remove_calendar_url(app: AppHandle, url: String) -> CmdResult<Calen
             cleanup_extra_caches(&app, urls.len());
             let _ = lock(&state.tx).send(CalendarCommand::Now);
         }
+    }
+    drop(_update);
+    let status = status(&app);
+    let _ = app.emit("calendar", status.clone());
+    crate::sync::soon(&app);
+    Ok(status)
+}
+
+/// Bir takvim bağlantısının adını, otomatik atanacak projesini, LCV e-postasını ve
+/// "yalnızca katıldıklarım" seçeneğini günceller.
+#[tauri::command]
+pub async fn update_calendar_source(
+    app: AppHandle,
+    mut source: CalendarSource,
+) -> CmdResult<CalendarStatus> {
+    source.label = source
+        .label
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    source.project_id = source
+        .project_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    source.email = source
+        .email
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+    let state = app.state::<CalendarState>();
+    let _update = lock(&state.update);
+    let mut sources = saved_sources(&app);
+    if let Some(slot) = sources.iter_mut().find(|s| s.url == source.url) {
+        *slot = source;
+        save_sources(&app, &sources)?;
     }
     drop(_update);
     let status = status(&app);
