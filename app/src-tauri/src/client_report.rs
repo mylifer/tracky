@@ -71,28 +71,34 @@ fn build(
 }
 
 /// `start` gününden `days` günde bütün zaman çizelgelerinin satırları (Projeler ve Müşteriler
-/// sayfalarının ana sayısı). Henüz başlamamış toplantılar girmez. Uzun dönemler arayüzden
-/// parça parça istenir: depo her parçada kısa süre kilitli kalır.
+/// sayfalarının ana sayısı). Henüz başlamamış toplantılar girmez.
 #[tauri::command]
 pub async fn timesheet_rows(
     app: AppHandle,
     start: String,
     days: u32,
 ) -> CmdResult<Vec<TimesheetEntry>> {
-    let first = NaiveDate::parse_from_str(&start, "%Y-%m-%d").map_err(err)?;
-    let days: Vec<NaiveDate> = first.iter_days().take(days.clamp(1, 62) as usize).collect();
-    let last = *days.last().ok_or("geçersiz dönem")?;
-    let mut starts: Vec<_> = days.iter().map(|d| local_midnight(*d)).collect();
-    starts.push(local_midnight(last + Days::new(1)));
-    let until = starts[days.len()].min(Utc::now());
-    let meetings = if until > starts[0] {
-        crate::calendar::meetings(&app, starts[0], until)
-    } else {
-        Vec::new()
-    };
-    let shared = app.state::<Shared>();
-    let store = lock(&shared.store);
-    store.timesheet_rows(&days, &starts, &meetings).map_err(err)
+    tauri::async_runtime::spawn_blocking(move || {
+        let first = NaiveDate::parse_from_str(&start, "%Y-%m-%d").map_err(err)?;
+        let days: Vec<NaiveDate> = first
+            .iter_days()
+            .take(days.clamp(1, 400) as usize)
+            .collect();
+        let last = *days.last().ok_or("geçersiz dönem")?;
+        let mut starts: Vec<_> = days.iter().map(|d| local_midnight(*d)).collect();
+        starts.push(local_midnight(last + Days::new(1)));
+        let until = starts[days.len()].min(Utc::now());
+        let meetings = if until > starts[0] {
+            crate::calendar::meetings(&app, starts[0], until)
+        } else {
+            Vec::new()
+        };
+        let shared = app.state::<Shared>();
+        let store = lock(&shared.store);
+        store.timesheet_rows(&days, &starts, &meetings).map_err(err)
+    })
+    .await
+    .map_err(err)?
 }
 
 /// Ayın raporu. `client` verilmezse tüm müşteriler; `source` verilmezse ayda zaman çizelgesi

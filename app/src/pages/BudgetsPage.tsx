@@ -76,6 +76,18 @@ function statusText(usedAg: number, budgetAg: number): { label: string; tone: "o
   return { label: "Tam", tone: "ok" };
 }
 
+type BudgetsSnapshot = {
+  taxonomy: Taxonomy;
+  contracts: Record<string, ClientContract>;
+  report: BudgetYearReport;
+  version: number;
+  at: number;
+};
+
+const budgetsCache = new Map<number, BudgetsSnapshot>();
+let budgetsVersion = 0;
+const BUDGETS_FRESH_MS = 60_000;
+
 /**
  * Bütçeler sayfası: her müşteri için yatay kaydırma gerektirmeyen dikey ay-ay tablo;
  * çalışılan & beklenen adam-gün, çalışılan & beklenen saat, ilerleme çubuğu ve açık durum.
@@ -93,21 +105,37 @@ export default function BudgetsPage({
 
   const [year, setYear] = useState(currentYear);
   const [openProjects, setOpenProjects] = useState<Set<string>>(new Set());
-  const [taxonomy, setTaxonomy] = useState<Taxonomy | null>(null);
-  const [contracts, setContracts] = useState<Record<string, ClientContract>>({});
-  const [report, setReport] = useState<BudgetYearReport | null>(null);
-  const [loading, setLoading] = useState(true);
+  const initial = budgetsCache.get(year);
+  const [taxonomy, setTaxonomy] = useState<Taxonomy | null>(() => initial?.taxonomy ?? null);
+  const [contracts, setContracts] = useState<Record<string, ClientContract>>(() => initial?.contracts ?? {});
+  const [report, setReport] = useState<BudgetYearReport | null>(() => initial?.report ?? null);
+  const [loading, setLoading] = useState(() => !initial);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
-  const reload = useCallback(() => setTick((t) => t + 1), []);
+  const reload = useCallback(() => {
+    budgetsVersion += 1;
+    setTick((t) => t + 1);
+  }, []);
   useChanged(reload);
 
   useEffect(() => {
+    const cached = budgetsCache.get(year);
+    if (cached) {
+      setTaxonomy(cached.taxonomy);
+      setContracts(cached.contracts);
+      setReport(cached.report);
+      setLoading(false);
+      if (cached.version === budgetsVersion && Date.now() - cached.at < BUDGETS_FRESH_MS) return;
+    } else {
+      setLoading(true);
+    }
+
     let live = true;
-    setLoading(true);
+    const fetchVersion = budgetsVersion;
     Promise.all([api.taxonomy(), api.clientContracts(), api.budgetYearReport(year)]).then(
       ([t, c, r]) => {
         if (!live) return;
+        budgetsCache.set(year, { taxonomy: t, contracts: c, report: r, version: fetchVersion, at: Date.now() });
         setTaxonomy(t);
         setContracts(c);
         setReport(r);
