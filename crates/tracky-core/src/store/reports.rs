@@ -18,6 +18,16 @@ pub(super) struct TotalsCache {
 }
 
 impl Store {
+    /// Son `days` günlük oturumlarda çakışan (gölgelenen) ve hiç eşleşmeyen kuralları denetler.
+    pub fn audit_rules(&self, days: u32) -> Result<crate::classify::RuleAuditReport> {
+        let days = days.clamp(7, 365);
+        let to = Utc::now();
+        let from = to - chrono::Duration::days(i64::from(days));
+        let sessions = self.merged_sessions_between(from, to)?;
+        let classifier = Classifier::new(&self.tags()?, &self.rules()?);
+        Ok(classifier.audit(&sessions, days))
+    }
+
     /// `[from, to)` aralığındaki çalışma ritmi (7×24 ısı haritası) ve proje parçalanma raporu.
     pub fn rhythm(
         &self,

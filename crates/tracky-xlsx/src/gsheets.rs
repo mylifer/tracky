@@ -936,6 +936,42 @@ pub fn set_hours_cell(
     set_hours_cells(token, id, &[(row, expected_date, hours)]).map(|_| ())
 }
 
+/// Çift girilmiş satırları satır numarasına göre tek `batchUpdate` ile kaldırır (yüksek satır
+/// numarasından düşüğe doğru; tarih ve açıklama doğrulanır).
+pub fn delete_rows_by_numbers(
+    token: &str,
+    id: &str,
+    targets: &[(u32, NaiveDate, String)],
+) -> Result<usize> {
+    if targets.is_empty() {
+        return Ok(0);
+    }
+    let lock_arc = sheet_lock(id);
+    let _guard = lock_arc.lock().unwrap_or_else(|e| e.into_inner());
+    let mut sheet = Sheet::open(token, id)?;
+    let mut valid: Vec<(u32, NaiveDate)> = Vec::new();
+    for (row, expected_date, expected_details) in targets {
+        if *row <= HEADER_ROW || valid.iter().any(|(r, _)| r == row) {
+            continue;
+        }
+        if let Some(cur) = sheet.read_row(*row)
+            && cur.date == *expected_date
+            && cur.details.trim() == expected_details.trim()
+        {
+            valid.push((*row, *expected_date));
+        }
+    }
+    if valid.is_empty() {
+        return Err(Error::Changed);
+    }
+    valid.sort_by_key(|a| std::cmp::Reverse(a.0));
+    for (row, date) in &valid {
+        sheet.vacate(*row, *date);
+    }
+    sheet.commit(token, id)?;
+    Ok(valid.len())
+}
+
 /// `expect` satırını `row` değerleriyle değiştirir (tarih değiştiyse satır yeni gününe taşınır);
 /// yazılan satırın numarası. Paylaşımlı tabloda satır kaydıysa bir kez yeniden açıp dener.
 pub fn update(

@@ -260,6 +260,39 @@ impl Store {
         Ok(ids)
     }
 
+    /// `[from, to)` aralığında `query` aramasıyla eşleşen (ve verilirse yalnızca seçilen
+    /// `(app_id, title)` pencerelerindeki) çalışma oturumları.
+    pub fn search_sessions(
+        &self,
+        query: &str,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        windows: Option<&[(String, String)]>,
+    ) -> Result<Vec<Uuid>> {
+        let needle = crate::search::fold(query.trim());
+        if needle.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut ids: Vec<Uuid> = self
+            .merged_sessions_between(from, to)?
+            .into_iter()
+            .filter(|s| {
+                !s.is_idle()
+                    && s.ended_at > from
+                    && s.started_at < to
+                    && crate::search::matches(s, &needle)
+                    && windows.is_none_or(|list| {
+                        list.iter()
+                            .any(|(app_id, title)| s.app_id == *app_id && s.title == *title)
+                    })
+            })
+            .map(|s| s.id)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        Ok(ids)
+    }
+
     /// `[from, to)` aralığında aynı uygulama ve pencere başlığındaki çalışma oturumları
     /// (takvim bloğundaki bir pencereyi projeye atamak için; projesi olsa da olmasa da).
     pub fn window_sessions(

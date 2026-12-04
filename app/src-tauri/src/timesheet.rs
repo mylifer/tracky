@@ -1006,32 +1006,91 @@ pub async fn fix_all_invalid_sheet_hours(
     Ok(total)
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateSheetRow {
+    pub timesheet_id: String,
+    pub company: String,
+    pub row: u32,
+    pub first_row: u32,
+    pub date: String,
+    pub start: Option<String>,
+    pub hours: f64,
+    pub details: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateRowTarget {
+    pub timesheet_id: String,
+    pub row: u32,
+    pub date: String,
+    pub details: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SheetYearTotals {
+    pub sheet_clients: HashMap<String, Vec<i64>>,
+    pub client_start_dates: HashMap<String, String>,
+    pub invalid_rows: Vec<InvalidSheetRow>,
+    pub duplicate_rows: Vec<DuplicateSheetRow>,
+}
+
+/// Çift girilmiş Google Sheet / Excel satırlarını tek toplu işlemle siler; silinen sayıyı döner.
+#[tauri::command]
+pub async fn delete_duplicate_sheet_rows(
+    app: AppHandle,
+    rows: Vec<DuplicateRowTarget>,
+) -> CmdResult<usize> {
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    type DupTarget = (u32, NaiveDate, String);
+    let mut by_sheet: HashMap<String, Vec<DupTarget>> = HashMap::new();
+    for r in rows {
+        let expected_date = NaiveDate::parse_from_str(&r.date, "%Y-%m-%d").map_err(err)?;
+        by_sheet
+            .entry(r.timesheet_id)
+            .or_default()
+            .push((r.row, expected_date, r.details));
+    }
+    let _write = FILE_WRITES.lock().await;
+    let targets: Vec<(FileTarget, Vec<DupTarget>)> = {
+        let shared = app.state::<Shared>();
+        let store = lock(&shared.store);
+        not_exporting()?;
+        let mut out = Vec::with_capacity(by_sheet.len());
+        for (sheet_id, list) in by_sheet {
+            let (_, target) = FileTarget::load(&store, &sheet_id)?;
+            out.push((target, list));
+        }
+        out
+    };
+    let mut total = 0usize;
+    for (target, list) in targets {
+        total += target.delete_rows_by_numbers(list).await?;
+    }
+    Ok(total)
+}
+
 /// Tüm bağlı zaman çizelgelerinin (Google Sheets / Excel) seçilen yıldaki satırlarını okur:
-/// müşteri bazlı 12 aylık toplam saniye (`sheet_clients`), ilk kayıt tarihi (`client_start_dates`)
-/// ve saat hücresi geçersiz/tarihe dönmüş satırlar (`invalid_rows`).
-pub(crate) async fn sheet_year_totals(
-    app: &AppHandle,
-    year: i32,
-) -> (
-    HashMap<String, Vec<i64>>,
-    HashMap<String, String>,
-    Vec<InvalidSheetRow>,
-) {
-    use chrono::Datelike;
+/// müşteri bazlı 12 aylık toplam saniye, ilk kayıt tarihi, bozuk saat satırları ve çift satırlar.
+pub(crate) async fn sheet_year_totals(app: &AppHandle, year: i32) -> SheetYearTotals {
+    use chrono::{Datelike, Timelike};
     use std::collections::HashSet;
 
     let Some(from) = NaiveDate::from_ymd_opt(year, 1, 1) else {
-        return (HashMap::new(), HashMap::new(), Vec::new());
+        return SheetYearTotals::default();
     };
     let Some(to) = NaiveDate::from_ymd_opt(year, 12, 31) else {
-        return (HashMap::new(), HashMap::new(), Vec::new());
+        return SheetYearTotals::default();
     };
 
     let jobs: Vec<(Timesheet, FileTarget, Vec<String>)> = {
         let shared = app.state::<Shared>();
         let store = lock(&shared.store);
         let Ok(config) = store.timesheet_config() else {
-            return (HashMap::new(), HashMap::new(), Vec::new());
+            return SheetYearTotals::default();
         };
         let project_clients = store.project_clients().unwrap_or_default();
         let google = crate::google::load(&store);
@@ -1055,9 +1114,7 @@ pub(crate) async fn sheet_year_totals(
             .collect()
     };
 
-    let mut sheet_clients: HashMap<String, Vec<i64>> = HashMap::new();
-    let mut client_start_dates: HashMap<String, String> = HashMap::new();
-    let mut invalid_rows: Vec<InvalidSheetRow> = Vec::new();
+    let mut out = SheetYearTotals::default();
 
     for (sheet, target, client_ids) in jobs {
         let Ok(mut rows) = target.list(from, to).await else {
@@ -1066,10 +1123,13 @@ pub(crate) async fn sheet_year_totals(
         rows.retain(|r| mine(&sheet.consultant, r));
         let mut months = vec![0i64; 12];
         let mut min_date: Option<NaiveDate> = None;
+        // Aynı gün + aynı başlangıç dakikası + aynı saat + aynı açıklama = çift satır.
+        type DupKey = (NaiveDate, Option<(u32, u32)>, i64, String);
+        let mut seen: HashMap<DupKey, u32> = HashMap::new();
         for row in rows {
             if row.invalid_hours {
-                if invalid_rows.len() < 50 {
-                    invalid_rows.push(InvalidSheetRow {
+                if out.invalid_rows.len() < 50 {
+                    out.invalid_rows.push(InvalidSheetRow {
                         timesheet_id: sheet.id.clone(),
                         company: sheet.company.clone(),
                         row: row.row,
@@ -1086,6 +1146,31 @@ pub(crate) async fn sheet_year_totals(
             else {
                 continue;
             };
+            let norm_details = row.details.trim().to_lowercase();
+            if !norm_details.is_empty() {
+                let key: DupKey = (
+                    row.date,
+                    row.start.map(|t| (t.hour(), t.minute())),
+                    (hours * 100.0).round() as i64,
+                    norm_details,
+                );
+                if let Some(&first_row) = seen.get(&key) {
+                    if out.duplicate_rows.len() < 50 {
+                        out.duplicate_rows.push(DuplicateSheetRow {
+                            timesheet_id: sheet.id.clone(),
+                            company: sheet.company.clone(),
+                            row: row.row,
+                            first_row,
+                            date: row.date.format("%Y-%m-%d").to_string(),
+                            start: row.start.map(|t| t.format("%H:%M").to_string()),
+                            hours,
+                            details: row.details.clone(),
+                        });
+                    }
+                } else {
+                    seen.insert(key, row.row);
+                }
+            }
             let m = row.date.month0() as usize;
             if m < 12 {
                 months[m] += (hours * 3600.0).round() as i64;
@@ -1095,13 +1180,14 @@ pub(crate) async fn sheet_year_totals(
         if let Some(first) = min_date {
             let first_iso = first.format("%Y-%m-%d").to_string();
             for cid in client_ids {
-                let entry = sheet_clients
+                let entry = out
+                    .sheet_clients
                     .entry(cid.clone())
                     .or_insert_with(|| vec![0; 12]);
                 for (dst, src) in entry.iter_mut().zip(&months) {
                     *dst += *src;
                 }
-                client_start_dates
+                out.client_start_dates
                     .entry(cid)
                     .and_modify(|cur| {
                         if first_iso < *cur {
@@ -1113,5 +1199,5 @@ pub(crate) async fn sheet_year_totals(
         }
     }
 
-    (sheet_clients, client_start_dates, invalid_rows)
+    out
 }

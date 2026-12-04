@@ -153,6 +153,28 @@ impl Rule {
     }
 }
 
+/// Daha yüksek öncelikli `earlier` kuralı, `later` kuralının eşleştiği her oturumda mutlaka
+/// eşleşiyorsa `later` tamamen gölgeleniyordur.
+fn rule_shadows(earlier: &Rule, pat_e: &str, later: &Rule, pat_l: &str) -> bool {
+    if earlier.field != later.field {
+        return false;
+    }
+    if pat_e == pat_l {
+        return true;
+    }
+    match earlier.field {
+        RuleField::Title => !pat_e.is_empty() && pat_l.contains(pat_e),
+        RuleField::App => {
+            if let Some(prefix) = pat_e.strip_suffix('*') {
+                !prefix.is_empty() && pat_l.starts_with(prefix)
+            } else {
+                false
+            }
+        }
+        RuleField::Domain => crate::url_util::pattern_matches(pat_e, pat_l),
+    }
+}
+
 /// Windows'ta `app_id` tam exe yoludur; desen yalnızca exe adı da olabilir.
 /// İkisi de küçük harfli gelir.
 pub(crate) fn app_matches(pattern: &str, id: &str) -> bool {
@@ -192,6 +214,36 @@ pub struct RuleExplanation {
     pub category: Option<String>,
     pub project: Option<String>,
     pub matches: Vec<RuleMatch>,
+}
+
+/// Kural denetiminde bulunan sorun türü.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RuleAuditReason {
+    /// Daha yüksek öncelikli başka bir kural tarafından tamamen gölgeleniyor.
+    Shadowed,
+    /// İncelenen dönemde hiçbir oturumla eşleşmedi.
+    Unused,
+}
+
+/// Kural denetçisinin işaretlediği tek bir kural.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleAuditIssue {
+    pub rule: Rule,
+    pub kind: TagKind,
+    pub reason: RuleAuditReason,
+    /// Gölgeleniyorsa onu ezen yüksek öncelikli kural.
+    pub shadowed_by: Option<Rule>,
+    pub matched_sessions: usize,
+}
+
+/// Son `days` günlük kural denetimi özeti.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleAuditReport {
+    pub days: u32,
+    pub issues: Vec<RuleAuditIssue>,
 }
 
 type ClassifyKey = (String, String, Option<String>);
@@ -347,6 +399,94 @@ impl Classifier {
             project,
             matches,
         }
+    }
+
+    /// Verilen oturumlara bakarak çakışan (gölgelenen) ve hiç eşleşmeyen kuralları raporlar.
+    pub fn audit(&self, sessions: &[Session], days: u32) -> RuleAuditReport {
+        // Benzersiz `(app_id, title, address)` üçlülerine indirgeyip taramayı hızlandır.
+        let mut counts: std::collections::HashMap<ClassifyKey, usize> =
+            std::collections::HashMap::new();
+        for s in sessions {
+            if s.is_idle() {
+                continue;
+            }
+            let key = (
+                s.app_id.to_lowercase(),
+                crate::search::fold(&s.title),
+                s.url.as_deref().and_then(crate::url_util::host_path),
+            );
+            *counts.entry(key).or_default() += 1;
+        }
+        let subjects: Vec<(ClassifyKey, usize)> = counts.into_iter().collect();
+
+        let mut issues = Vec::new();
+        for (rules, kind) in [
+            (&self.project_rules, TagKind::Project),
+            (&self.category_rules, TagKind::Category),
+        ] {
+            let n = rules.len();
+            let mut matched = vec![0usize; n];
+            let mut won = vec![0usize; n];
+            let mut lost_to: Vec<Option<usize>> = vec![None; n];
+
+            for ((app_id, title, address), cnt) in &subjects {
+                let subject = Subject {
+                    app_id,
+                    title,
+                    address: address.as_deref(),
+                };
+                let mut first_winner: Option<usize> = None;
+                for (i, (rule, pattern)) in rules.iter().enumerate() {
+                    if rule.matches_lower(pattern, &subject) {
+                        matched[i] += *cnt;
+                        match first_winner {
+                            None => {
+                                first_winner = Some(i);
+                                won[i] += *cnt;
+                            }
+                            Some(w) => {
+                                if lost_to[i].is_none() {
+                                    lost_to[i] = Some(w);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            for (i, (rule, pat_i)) in rules.iter().enumerate() {
+                let static_shadow = rules[..i]
+                    .iter()
+                    .find(|(earlier, pat_j)| rule_shadows(earlier, pat_j, rule, pat_i))
+                    .map(|(r, _)| r.clone());
+                if let Some(by) = static_shadow {
+                    issues.push(RuleAuditIssue {
+                        rule: rule.clone(),
+                        kind,
+                        reason: RuleAuditReason::Shadowed,
+                        shadowed_by: Some(by),
+                        matched_sessions: matched[i],
+                    });
+                } else if matched[i] > 0 && won[i] == 0 {
+                    issues.push(RuleAuditIssue {
+                        rule: rule.clone(),
+                        kind,
+                        reason: RuleAuditReason::Shadowed,
+                        shadowed_by: lost_to[i].map(|w| rules[w].0.clone()),
+                        matched_sessions: matched[i],
+                    });
+                } else if matched[i] == 0 {
+                    issues.push(RuleAuditIssue {
+                        rule: rule.clone(),
+                        kind,
+                        reason: RuleAuditReason::Unused,
+                        shadowed_by: None,
+                        matched_sessions: 0,
+                    });
+                }
+            }
+        }
+        RuleAuditReport { days, issues }
     }
 
     /// `address` tarayıcı adresinin `alan/yol` biçimidir ([`crate::url_util::host_path`]).

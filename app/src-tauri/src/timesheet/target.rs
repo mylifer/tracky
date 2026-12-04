@@ -239,6 +239,24 @@ impl FileTarget {
             .await
             .map(|_| ())
     }
+
+    /// Çift girilmiş satırları tek toplu işlemle kaldırır (Google Sheets API ya da Excel).
+    pub(super) async fn delete_rows_by_numbers(
+        &self,
+        targets: Vec<(u32, NaiveDate, String)>,
+    ) -> CmdResult<usize> {
+        self.run(move |target| match target {
+            Self::Api { id, auth, .. } => with_google(auth, |t| {
+                tracky_xlsx::gsheets::delete_rows_by_numbers(t, id, &targets)
+            }),
+            Self::Sheets { .. } => Err(tracky_xlsx::Error::Sheets(
+                "Tek tıkla silmek için Ayarlar'dan Google hesabını bağla.".into(),
+            )),
+            Self::Excel { path } => tracky_xlsx::delete_rows_by_numbers(path, &targets),
+        })
+        .await
+        .map(|(n, _)| n)
+    }
 }
 
 /// Dosya satırı çizelgenin danışmanının olabilir: danışmanı yazılı değil ya da aynı (ortak
