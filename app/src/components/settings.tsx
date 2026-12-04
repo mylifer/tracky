@@ -95,7 +95,7 @@ export function ToggleRow({
 /** Sayfa düzeni: başlık ve dar, ortalanmış içerik (ayarlar ve kategoriler). */
 export function Page({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <div className="mx-auto w-full max-w-3xl space-y-7 px-6 pt-2 pb-10">
+    <div className="w-full space-y-7 px-6 pt-2 pb-10">
       <h1 className="sr-only">{title}</h1>
       {children}
     </div>

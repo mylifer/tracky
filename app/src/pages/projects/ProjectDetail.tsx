@@ -51,7 +51,7 @@ export default function ProjectDetail({
   const color = tagColor(project);
   const client = data.clients.find((c) => c.id === data.links[project.id]);
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-5 px-6 pt-2 pb-10">
+    <div className="w-full space-y-5 px-6 pt-2 pb-10">
       <div className="flex flex-wrap items-center gap-3">
         <Button variant="ghost" size="sm" className="-ml-2 text-muted-foreground" onClick={onBack}>
           <ChevronLeft /> Projeler
@@ -86,7 +86,7 @@ export default function ProjectDetail({
       ) : tab === "blocks" ? (
         <ProjectBlocks projectIds={[project.id]} />
       ) : (
-        <div className="max-w-3xl rounded-xl border bg-card px-5 py-4 shadow-xs">
+        <div className="w-full rounded-xl border bg-card px-5 py-4 shadow-xs">
           <TagEditor
             tag={project}
             rules={data.rules.filter((r) => r.tagId === project.id)}

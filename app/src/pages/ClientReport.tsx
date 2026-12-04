@@ -91,7 +91,7 @@ export default function ClientReport() {
   const shown = report?.source ?? source ?? "timesheet";
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-5 px-6 pt-2 pb-10">
+    <div className="w-full space-y-5 px-6 pt-2 pb-10">
       <h1 className="sr-only">Müşteri raporu</h1>
       <div className="flex flex-wrap items-center gap-3">
         <div className="flex items-center gap-1">

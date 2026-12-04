@@ -394,7 +394,7 @@ export default function Timesheet({
             <ErrorText>{error}</ErrorText>
           </div>
         ) : (
-          <div className="mx-auto w-full max-w-[1400px] space-y-3 px-5 pt-1 pb-10" aria-busy>
+          <div className="w-full space-y-3 px-5 pt-1 pb-10" aria-busy>
             {[0, 1, 2].map((i) => (
               <div key={i} className="skeleton h-28 rounded-xl" style={{ animationDelay: `${i * 120}ms` }} />
             ))}
@@ -621,7 +621,7 @@ export default function Timesheet({
 
   return (
     <Page title={rangeTitle(mode, rangeStart)} controls={controls}>
-      <div className="mx-auto grid w-full max-w-[1400px] items-start gap-4 px-5 pt-1 pb-10 @[1060px]:grid-cols-[minmax(0,1fr)_256px]">
+      <div className="grid w-full items-start gap-4 px-5 pt-1 pb-10 @[1060px]:grid-cols-[minmax(0,1fr)_256px]">
         {/* Dönemin özeti, durumu ve kaynakları. Dar pencerede satırlar ezilmesin diye panel üstte
             yan yana üç bölüm olur. */}
         <div className="min-w-0 space-y-4 @[1060px]:sticky @[1060px]:top-1 @[1060px]:order-last">

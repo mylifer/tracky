@@ -231,7 +231,7 @@ export default function BudgetsPage({
   const invoiceEntries = [...summary.invoicesByCurrency.entries()];
 
   return (
-    <div className="mx-auto w-full max-w-5xl space-y-5 px-6 pt-2 pb-10">
+    <div className="w-full space-y-5 px-6 pt-2 pb-10">
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-lg font-semibold tracking-tight">Bütçeler</h1>
         <div className="inline-flex items-center gap-1 rounded-lg border bg-card p-0.5">
