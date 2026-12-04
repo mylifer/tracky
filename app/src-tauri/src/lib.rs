@@ -369,10 +369,9 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    // Dock'ta ve uygulama değiştiricide (⌘⇥) görünür; pencere kapansa da takip menü
-    // çubuğunda sürer, Dock simgesine tıklamak pencereyi geri açar.
+    // Yalnızca menü çubuğunda yaşar (Dock'ta yer almaz); pencere menü çubuğundan açılır.
     #[cfg(target_os = "macos")]
-    app.set_activation_policy(tauri::ActivationPolicy::Regular);
+    app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     effects::apply(app);
     #[cfg(target_os = "macos")]
     dock::install(app.handle());
