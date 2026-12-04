@@ -559,26 +559,46 @@ pub fn remove(path: &Path, expect: &SheetRow) -> Result<()> {
     Ok(())
 }
 
-/// Belirli bir satırın yalnızca saat hücresini sayı olarak yazar ve biçimini `General` yapar.
-/// Satırın tarihi `expected_date` ile uyuşmuyorsa (dosya kaymışsa) dokunmaz.
-pub fn set_hours_cell(path: &Path, row: u32, expected_date: NaiveDate, hours: f64) -> Result<()> {
-    if !(hours.is_finite() && hours > 0.0 && hours <= 24.0) {
-        return Err(Error::Write("saat 0 ile 24 arasında olmalı".into()));
+/// Birden fazla satırın saat hücresini tek okumada/yazmada sayı olarak düzeltir ve biçimini
+/// `General` yapar. Tarihi uyuşmayan satırlar atlanır; hiçbiri uyuşmazsa [`Error::Changed`].
+pub fn set_hours_cells(path: &Path, fixes: &[(u32, NaiveDate, f64)]) -> Result<usize> {
+    if fixes.is_empty() {
+        return Ok(0);
+    }
+    for &(_, _, hours) in fixes {
+        if !(hours.is_finite() && hours > 0.0 && hours <= 24.0) {
+            return Err(Error::Write("saat 0 ile 24 arasında olmalı".into()));
+        }
     }
     let mut book =
         umya_spreadsheet::reader::xlsx::read(path).map_err(|e| Error::Read(e.to_string()))?;
     let ws = book.get_sheet_mut(&0).ok_or(Error::NoSheet)?;
     let cols = columns(ws)?;
-    if row <= HEADER_ROW || serial_to_date(&ws.get_value((cols.date, row))) != Some(expected_date) {
+    let mut fixed = 0usize;
+    for &(row, expected_date, hours) in fixes {
+        if row <= HEADER_ROW
+            || serial_to_date(&ws.get_value((cols.date, row))) != Some(expected_date)
+        {
+            continue;
+        }
+        ws.get_cell_mut((cols.hours, row)).set_value_number(hours);
+        ws.get_style_mut((cols.hours, row))
+            .get_number_format_mut()
+            .set_format_code("General");
+        fixed += 1;
+    }
+    if fixed == 0 {
         return Err(Error::Changed);
     }
-    ws.get_cell_mut((cols.hours, row)).set_value_number(hours);
-    ws.get_style_mut((cols.hours, row))
-        .get_number_format_mut()
-        .set_format_code("General");
     edit_backup(path)?;
     umya_spreadsheet::writer::xlsx::write(&book, path).map_err(|e| Error::Write(e.to_string()))?;
-    Ok(())
+    Ok(fixed)
+}
+
+/// Belirli bir satırın yalnızca saat hücresini sayı olarak yazar ve biçimini `General` yapar.
+/// Satırın tarihi `expected_date` ile uyuşmuyorsa (dosya kaymışsa) dokunmaz.
+pub fn set_hours_cell(path: &Path, row: u32, expected_date: NaiveDate, hours: f64) -> Result<()> {
+    set_hours_cells(path, &[(row, expected_date, hours)]).map(|_| ())
 }
 
 /// Tek satırı gününe ekler (silmenin geri alınması); yazılan satırın numarası.

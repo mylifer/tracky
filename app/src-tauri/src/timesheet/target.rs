@@ -210,6 +210,24 @@ impl FileTarget {
         .map(|(r, _)| r)
     }
 
+    /// Belirli satırların saat hücrelerini tek toplu işlemle düzeltir (Google Sheets API ya da Excel).
+    pub(super) async fn set_hours_cells(
+        &self,
+        fixes: Vec<(u32, NaiveDate, f64)>,
+    ) -> CmdResult<usize> {
+        self.run(move |target| match target {
+            Self::Api { id, auth, .. } => with_google(auth, |t| {
+                tracky_xlsx::gsheets::set_hours_cells(t, id, &fixes)
+            }),
+            Self::Sheets { .. } => Err(tracky_xlsx::Error::Sheets(
+                "Tek tıkla düzeltmek için Ayarlar'dan Google hesabını bağla.".into(),
+            )),
+            Self::Excel { path } => tracky_xlsx::set_hours_cells(path, &fixes),
+        })
+        .await
+        .map(|(n, _)| n)
+    }
+
     /// Belirli bir satırın yalnızca saat hücresini düzeltir (Google Sheets API ya da Excel).
     pub(super) async fn set_hours_cell(
         &self,
@@ -217,17 +235,9 @@ impl FileTarget {
         expected_date: NaiveDate,
         hours: f64,
     ) -> CmdResult<()> {
-        self.run(move |target| match target {
-            Self::Api { id, auth, .. } => with_google(auth, |t| {
-                tracky_xlsx::gsheets::set_hours_cell(t, id, row, expected_date, hours)
-            }),
-            Self::Sheets { .. } => Err(tracky_xlsx::Error::Sheets(
-                "Tek tıkla düzeltmek için Ayarlar'dan Google hesabını bağla.".into(),
-            )),
-            Self::Excel { path } => tracky_xlsx::set_hours_cell(path, row, expected_date, hours),
-        })
-        .await
-        .map(|(r, _)| r)
+        self.set_hours_cells(vec![(row, expected_date, hours)])
+            .await
+            .map(|_| ())
     }
 }
 

@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Check, ChevronDown, ChevronLeft, ChevronRight, Gauge, Loader2, Wallet } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  CheckCheck,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Gauge,
+  Loader2,
+  Wallet,
+} from "lucide-react";
 import {
   api,
   type BudgetYearReport,
@@ -294,6 +304,32 @@ export default function BudgetsPage({
     }
   }
 
+  async function handleFixAllInvalidRows() {
+    const list = report?.invalidRows ?? [];
+    const fixes: { timesheetId: string; row: number; date: string; hours: number }[] = [];
+    for (const inv of list) {
+      const hours = parseHoursDraft(invalidDraftOf(inv));
+      if (hours != null) {
+        fixes.push({ timesheetId: inv.timesheetId, row: inv.row, date: inv.date, hours });
+      }
+    }
+    if (fixes.length === 0) {
+      toast("Düzeltilecek geçerli saat değeri yok; boş satırlara saat gir", { tone: "error" });
+      return;
+    }
+    setFixingKey("__all__");
+    try {
+      const count = await api.fixAllInvalidSheetHours(fixes);
+      toast(`${count} satır tek seferde düzeltildi`, { tone: "success" });
+      budgetsCache.delete(year);
+      reload();
+    } catch (e) {
+      toast(friendlyError(e), { tone: "error" });
+    } finally {
+      setFixingKey(null);
+    }
+  }
+
   const start = Math.min(globalStartMonth, Math.max(0, endMonth));
   const periodRangeLabel =
     endMonth < 0
@@ -342,74 +378,95 @@ export default function BudgetsPage({
 
       <ErrorText>{error}</ErrorText>
 
-      {report?.invalidRows && report.invalidRows.length > 0 && (
-        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs">
-          <button
-            type="button"
-            onClick={() => setShowInvalid((v) => !v)}
-            className="flex w-full items-center justify-between gap-2 text-left font-medium text-amber-800 dark:text-amber-300"
-          >
-            <span className="flex items-center gap-2">
-              <AlertTriangle className="size-3.5 shrink-0" />
-              Google Sheet'te {report.invalidRows.length} satırda saat hücresi geçersiz veya tarih formatında — tıkla ve
-              düzelt
-            </span>
-            <ChevronDown className={cn("size-3.5 shrink-0 transition-transform", !showInvalid && "-rotate-90")} />
-          </button>
-          {showInvalid && (
-            <ul className="mt-2 max-h-60 space-y-1.5 overflow-y-auto border-t border-amber-500/20 pt-2 text-[11px] text-amber-900/85 dark:text-amber-200/90">
-              {report.invalidRows.map((inv, idx) => {
-                const key = invalidRowKey(inv);
-                const draft = invalidDraftOf(inv);
-                const parsed = parseHoursDraft(draft);
-                const busy = fixingKey === key;
-                return (
-                  <li
-                    key={`${key}-${idx}`}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-md px-1 py-0.5 tabular hover:bg-amber-500/10"
+      {report?.invalidRows &&
+        report.invalidRows.length > 0 &&
+        (() => {
+          const fixableCount = report.invalidRows.filter((inv) => parseHoursDraft(invalidDraftOf(inv)) != null).length;
+          const fixingAll = fixingKey === "__all__";
+          return (
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowInvalid((v) => !v)}
+                  className="flex min-w-0 flex-1 items-center gap-2 text-left font-medium text-amber-800 dark:text-amber-300"
+                >
+                  <AlertTriangle className="size-3.5 shrink-0" />
+                  <span>
+                    Google Sheet'te {report.invalidRows.length} satırda saat hücresi geçersiz veya tarih formatında —
+                    tıkla ve düzelt
+                  </span>
+                  <ChevronDown className={cn("size-3.5 shrink-0 transition-transform", !showInvalid && "-rotate-90")} />
+                </button>
+                {report.invalidRows.length > 1 && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled={fixingKey !== null || fixableCount === 0}
+                    onClick={() => void handleFixAllInvalidRows()}
+                    className="h-6 shrink-0 gap-1 px-2.5 text-[11px]"
                   >
-                    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                      <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-medium">Satır {inv.row}</span>
-                      <span className="font-medium">{inv.company}</span>
-                      <span className="text-muted-foreground">· {fmtIsoDateTr(inv.date)}</span>
-                      {inv.details && <span className="truncate text-muted-foreground">— {inv.details}</span>}
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <Input
-                        type="text"
-                        inputMode="decimal"
-                        value={draft}
-                        disabled={fixingKey !== null}
-                        placeholder="saat"
-                        aria-label={`Satır ${inv.row} saat`}
-                        onChange={(e) => setFixDrafts((prev) => ({ ...prev, [key]: e.target.value }))}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" && parsed != null && fixingKey === null) {
-                            e.preventDefault();
-                            void handleFixInvalidRow(inv);
-                          }
-                        }}
-                        className="h-6 w-16 bg-background/85 px-1.5 text-right text-[11px] text-foreground tabular"
-                      />
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="secondary"
-                        disabled={fixingKey !== null || parsed == null}
-                        onClick={() => void handleFixInvalidRow(inv)}
-                        className="h-6 gap-1 px-2 text-[11px]"
+                    {fixingAll ? <Loader2 className="size-3 animate-spin" /> : <CheckCheck className="size-3" />}
+                    Hepsini düzelt ({fixableCount})
+                  </Button>
+                )}
+              </div>
+              {showInvalid && (
+                <ul className="mt-2 max-h-60 space-y-1.5 overflow-y-auto border-t border-amber-500/20 pt-2 text-[11px] text-amber-900/85 dark:text-amber-200/90">
+                  {report.invalidRows.map((inv, idx) => {
+                    const key = invalidRowKey(inv);
+                    const draft = invalidDraftOf(inv);
+                    const parsed = parseHoursDraft(draft);
+                    const busy = fixingKey === key || fixingAll;
+                    return (
+                      <li
+                        key={`${key}-${idx}`}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-md px-1 py-0.5 tabular hover:bg-amber-500/10"
                       >
-                        {busy ? <Loader2 className="size-3 animate-spin" /> : <Check className="size-3" />}
-                        Düzelt
-                      </Button>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-      )}
+                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-medium">Satır {inv.row}</span>
+                          <span className="font-medium">{inv.company}</span>
+                          <span className="text-muted-foreground">· {fmtIsoDateTr(inv.date)}</span>
+                          {inv.details && <span className="truncate text-muted-foreground">— {inv.details}</span>}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <Input
+                            type="text"
+                            inputMode="decimal"
+                            value={draft}
+                            disabled={fixingKey !== null}
+                            placeholder="saat"
+                            aria-label={`Satır ${inv.row} saat`}
+                            onChange={(e) => setFixDrafts((prev) => ({ ...prev, [key]: e.target.value }))}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" && parsed != null && fixingKey === null) {
+                                e.preventDefault();
+                                void handleFixInvalidRow(inv);
+                              }
+                            }}
+                            className="h-6 w-16 bg-background/85 px-1.5 text-right text-[11px] text-foreground tabular"
+                          />
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            disabled={fixingKey !== null || parsed == null}
+                            onClick={() => void handleFixInvalidRow(inv)}
+                            className="h-6 gap-1 px-2 text-[11px]"
+                          >
+                            {busy ? <Loader2 className="size-3 animate-spin" /> : <Check className="size-3" />}
+                            Düzelt
+                          </Button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          );
+        })()}
 
       {!loading && taxonomy && rows.length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-3 rounded-xl border bg-card px-6 py-12 text-center shadow-xs">

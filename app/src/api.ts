@@ -831,6 +831,9 @@ export const api = {
   /** Google Sheet / Excel'deki bozuk (ör. tarihe dönmüş) bir saat hücresini tek tıkla düzeltir. */
   fixInvalidSheetHours: (timesheetId: string, row: number, date: string, hours: number) =>
     invoke<void>("fix_invalid_sheet_hours", { timesheetId, row, date, hours }),
+  /** Birden fazla bozuk saat hücresini çizelge başına tek toplu istekle düzeltir; düzeltilen satır sayısını döner. */
+  fixAllInvalidSheetHours: (fixes: { timesheetId: string; row: number; date: string; hours: number }[]) =>
+    invoke<number>("fix_all_invalid_sheet_hours", { fixes }),
   undismissTimesheetEntries: (ids: string[]) => invoke<void>("undismiss_timesheet_entries", { ids }),
   /** Takvim bloğunu zaman çizelgesine gönderir: işi satır olur, blok değiştikçe satırı da değişir. */
   sendBlockToTimesheet: (start: string, end: string, projectId: string | null) =>

@@ -888,6 +888,42 @@ fn row_matches_live(
     Ok(live.same(expect))
 }
 
+/// Birden fazla satırın saat hücresini tek `batchUpdate` isteğiyle sayı olarak yazar ve biçimini
+/// otomatik (tarih değil) yapar. Tarihi uyuşmayan satırlar atlanır; hiçbiri uyuşmazsa [`Error::Changed`].
+pub fn set_hours_cells(token: &str, id: &str, fixes: &[(u32, NaiveDate, f64)]) -> Result<usize> {
+    if fixes.is_empty() {
+        return Ok(0);
+    }
+    for &(_, _, hours) in fixes {
+        if !(hours.is_finite() && hours > 0.0 && hours <= 24.0) {
+            return Err(Error::Sheets("saat 0 ile 24 arasında olmalı".into()));
+        }
+    }
+    let lock_arc = sheet_lock(id);
+    let _guard = lock_arc.lock().unwrap_or_else(|e| e.into_inner());
+    let mut sheet = Sheet::open(token, id)?;
+    let col = sheet.cols.hours;
+    let mut fixed = 0usize;
+    for &(row, expected_date, hours) in fixes {
+        if row <= HEADER_ROW || sheet.date_at(row) != Some(expected_date) {
+            continue;
+        }
+        sheet.write(
+            row,
+            col,
+            json!({ "userEnteredValue": { "numberValue": hours }, "userEnteredFormat": {} }),
+            "userEnteredValue,userEnteredFormat.numberFormat",
+            json!(hours),
+        );
+        fixed += 1;
+    }
+    if fixed == 0 {
+        return Err(Error::Changed);
+    }
+    sheet.commit(token, id)?;
+    Ok(fixed)
+}
+
 /// Belirli bir satırın yalnızca saat hücresini sayı olarak yazar ve sayı biçimini otomatik
 /// (tarih değil) yapar. Satırın tarihi `expected_date` ile uyuşmuyorsa dokunmaz.
 pub fn set_hours_cell(
@@ -897,24 +933,7 @@ pub fn set_hours_cell(
     expected_date: NaiveDate,
     hours: f64,
 ) -> Result<()> {
-    if !(hours.is_finite() && hours > 0.0 && hours <= 24.0) {
-        return Err(Error::Sheets("saat 0 ile 24 arasında olmalı".into()));
-    }
-    let lock_arc = sheet_lock(id);
-    let _guard = lock_arc.lock().unwrap_or_else(|e| e.into_inner());
-    let mut sheet = Sheet::open(token, id)?;
-    if row <= HEADER_ROW || sheet.date_at(row) != Some(expected_date) {
-        return Err(Error::Changed);
-    }
-    let col = sheet.cols.hours;
-    sheet.write(
-        row,
-        col,
-        json!({ "userEnteredValue": { "numberValue": hours }, "userEnteredFormat": {} }),
-        "userEnteredValue,userEnteredFormat.numberFormat",
-        json!(hours),
-    );
-    sheet.commit(token, id)
+    set_hours_cells(token, id, &[(row, expected_date, hours)]).map(|_| ())
 }
 
 /// `expect` satırını `row` değerleriyle değiştirir (tarih değiştiyse satır yeni gününe taşınır);
