@@ -24,6 +24,7 @@ pub mod platform;
 pub mod privacy;
 pub mod project_stats;
 pub mod report;
+pub mod rhythm;
 pub mod search;
 #[cfg(feature = "store")]
 pub mod store;

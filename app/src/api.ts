@@ -230,6 +230,29 @@ export type Trends = {
   projects: TrendSeries[];
 };
 export type TrendSeries = { id: string | null; seconds: number[] };
+export type RhythmCell = {
+  weekday: number;
+  hour: number;
+  activeSeconds: number;
+  deepSeconds: number;
+  switches: number;
+};
+export type ProjectFragmentation = {
+  projectId: string;
+  totalSeconds: number;
+  blockCount: number;
+  avgBlockSeconds: number;
+  switchesPerHour: number;
+  score: number;
+  label: string;
+};
+export type RhythmReport = {
+  cells: RhythmCell[];
+  peakHours: number[];
+  totalSeconds: number;
+  deepSeconds: number;
+  projects: ProjectFragmentation[];
+};
 
 export type EntryKind = "Working" | "Online" | "F2F";
 export type TimesheetEntry = {
@@ -425,6 +448,8 @@ export type Timesheet = {
   divisions: string[];
   /** Dosyadaki taraflar (şablondan / açılır listeden): satırın tarafı bunlardan seçilir. */
   parties?: string[];
+  /** Özel şablon sütun eşlemesi (alan → dosyadaki başlık). */
+  columnMap?: Record<string, string> | null;
 };
 export type TimesheetConfig = {
   timesheets: Timesheet[];
@@ -726,6 +751,7 @@ export const api = {
   /** `start` (YYYY-MM-DD) gününden itibaren `days` günde `query` geçen süre. */
   search: (query: string, start: string, days: number) => invoke<SearchResult>("search", { query, start, days }),
   trends: (weeks: number) => invoke<Trends>("get_trends", { weeks }),
+  rhythm: (days: number) => invoke<RhythmReport>("rhythm", { days }),
   projectStats: (id: string, start: string, days: number) =>
     invoke<ProjectStats>("get_project_stats", { id, start, days }),
   timesheetConfig: () => invoke<TimesheetConfig>("get_timesheet_config"),

@@ -18,6 +18,17 @@ pub(super) struct TotalsCache {
 }
 
 impl Store {
+    /// `[from, to)` aralığındaki çalışma ritmi (7×24 ısı haritası) ve proje parçalanma raporu.
+    pub fn rhythm(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<crate::rhythm::RhythmReport> {
+        let sessions = self.merged_sessions_between(from, to)?;
+        let classifier = Classifier::new(&self.tags()?, &self.rules()?);
+        Ok(crate::rhythm::build(&sessions, &classifier, from, to))
+    }
+
     /// `[from, to)` aralığında başlığında ya da uygulama adında `query` geçen süre.
     pub fn search(
         &self,

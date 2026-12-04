@@ -563,6 +563,7 @@ pub fn run() {
             commands::get_budgets,
             commands::add_rule,
             commands::test_rules,
+            commands::rhythm,
             commands::delete_rule,
             commands::assign_app_category,
             commands::known_apps,
