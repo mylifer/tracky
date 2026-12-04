@@ -147,11 +147,19 @@ export default function ReportView(p: Props) {
     const start = parseIsoDate(p.start);
     const prevStart = p.mode === "month" ? addMonths(start, -1) : addDays(start, -days);
     const fullPrev = p.mode === "month" ? daysInMonth(prevStart) : days;
-    // Süren dönem, önceki dönemin aynı noktasına kadarki kısmıyla kıyaslanır
-    // (bugün 10:00'da dünün 10:00'una kadarı; ayın 3'ünde geçen ayın ilk 3 günü).
-    const elapsed = Date.now() - +start;
+    // Süren dönem, önceki dönemin aynı duvar saati noktasına kadarki kısmıyla kıyaslanır
+    // (bugün 10:00'da dünün 10:00'una kadarı; ayın 3'ünde geçen ayın ilk 3 günü; yaz saati güvenli).
+    const now = new Date();
+    const elapsed = +now - +start;
     const live = elapsed > 0 && elapsed < +addDays(start, days) - +start;
-    const until = live ? new Date(+prevStart + elapsed).toISOString() : undefined;
+    let until: string | undefined;
+    if (live) {
+      const nowDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      const dayOffset = Math.round((+nowDay - +start) / 86_400_000);
+      const prevCut = addDays(prevStart, dayOffset);
+      prevCut.setHours(now.getHours(), now.getMinutes(), now.getSeconds(), now.getMilliseconds());
+      until = prevCut.toISOString();
+    }
     api.report(isoDate(prevStart), fullPrev, false, until, device).then(
       (r) => current() && setPrevious(r),
       () => current() && setPrevious(null),

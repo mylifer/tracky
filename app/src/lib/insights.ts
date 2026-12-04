@@ -227,7 +227,10 @@ async function fromTimesheet(cur: Range, prev: Range, periods: string[], now: Da
   const weekStarts = periods.map((p) => new Date(p));
   const day = today();
   const from = [prev.start, weekStarts[0] ?? cur.start].reduce((a, b) => (b < a ? b : a), cur.start);
-  const end = addDays(cur.start, cur.days) < addDays(day, 1) ? addDays(cur.start, cur.days) : addDays(day, 1);
+  const curEnd = addDays(cur.start, cur.days);
+  const seriesEnd = weekStarts.length > 0 ? addDays(weekStarts[weekStarts.length - 1], 7) : curEnd;
+  const wantEnd = seriesEnd > curEnd ? seriesEnd : curEnd;
+  const end = wantEnd < addDays(day, 1) ? wantEnd : addDays(day, 1);
   const days = Math.max(0, Math.round((+end - +from) / 86_400_000));
   const rows = days > 0 ? await timesheetRows(from, days) : [];
   const out: Sheet = { cur: new Map(), prev: new Map(), weekly: new Map() };

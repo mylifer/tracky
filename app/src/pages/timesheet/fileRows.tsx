@@ -351,7 +351,14 @@ export function FileRowItem({
           onBlur={() => save(draft)}
           aria-label="Saat"
         />
-        <Select value={draft.kind} onValueChange={(kind) => save({ ...draft, kind })}>
+        <Select
+          value={draft.kind}
+          onValueChange={(kind) => {
+            const next = { ...draft, kind };
+            setDraft(next);
+            save(next);
+          }}
+        >
           <SelectTrigger size="sm" className="h-7 text-xs" aria-label="Tür">
             <SelectValue placeholder="Tür" />
           </SelectTrigger>
@@ -380,7 +387,14 @@ export function FileRowItem({
           onBlur={() => save(draft)}
           aria-label="Taraf"
         />
-        <Select value={draft.division} onValueChange={(division) => save({ ...draft, division })}>
+        <Select
+          value={draft.division}
+          onValueChange={(division) => {
+            const next = { ...draft, division };
+            setDraft(next);
+            save(next);
+          }}
+        >
           <SelectTrigger size="sm" className="h-7 min-w-0 text-xs" aria-label="Birim">
             <SelectValue placeholder="Birim seç" />
           </SelectTrigger>

@@ -14,9 +14,16 @@ export function useTauriEvent<T>(
     latest.current = handler;
   });
   useEffect(() => {
-    const unlisten = subscribe((payload) => latest.current(payload));
+    let cancelled = false;
+    const unlisten = subscribe((payload) => {
+      if (!cancelled) latest.current(payload);
+    });
     return () => {
-      unlisten.then((f) => f());
+      cancelled = true;
+      unlisten.then(
+        (f) => f(),
+        () => {},
+      );
     };
   }, [subscribe]);
 }
