@@ -345,7 +345,9 @@ pub(crate) fn cell_hours(v: &str) -> Option<f64> {
         .replace(',', ".")
         .parse::<f64>()
         .ok()
-        .filter(|h| h.is_finite())
+        // Tek satır 0..=24 saat aralığında olmalı; Google Sheets'in "1.5" → 1 Mayıs (46143)
+        // gibi tarihe çevirdiği seri numaralar saat olarak okunmasın.
+        .filter(|h| h.is_finite() && *h > 0.0 && *h <= 24.0)
 }
 
 fn read_row(ws: &Worksheet, cols: Columns, r: u32) -> Option<SheetRow> {
@@ -1075,6 +1077,8 @@ mod tests {
         assert_eq!(cell_time("öğlen"), None);
         assert_eq!(cell_hours("1,5"), Some(1.5));
         assert_eq!(cell_hours(" 2 "), Some(2.0));
+        assert_eq!(cell_hours("46143"), None);
+        assert_eq!(cell_hours("0"), None);
         assert_eq!(cell_hours(""), None);
     }
 

@@ -378,7 +378,9 @@ impl Sheet {
                 v => cell_time(&text(v)),
             },
             hours: match self.cell(cols.hours, r) {
-                Value::Number(n) => n.as_f64(),
+                Value::Number(n) => n
+                    .as_f64()
+                    .filter(|h| h.is_finite() && *h > 0.0 && *h <= 24.0),
                 v => cell_hours(&text(v)),
             },
             kind: t(cols.kind),

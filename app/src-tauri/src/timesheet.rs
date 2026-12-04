@@ -977,7 +977,10 @@ pub(crate) async fn sheet_year_totals(
         let mut months = vec![0i64; 12];
         let mut min_date: Option<NaiveDate> = None;
         for row in rows {
-            let Some(hours) = row.hours.filter(|h| *h > 0.0) else {
+            let Some(hours) = row
+                .hours
+                .filter(|h| h.is_finite() && *h > 0.0 && *h <= 24.0)
+            else {
                 continue;
             };
             let m = row.date.month0() as usize;
