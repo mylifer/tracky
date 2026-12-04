@@ -631,6 +631,7 @@ export default function Timesheet({
             start={isoDate(rangeStart)}
             days={rangeDays}
             max={isoDate(today())}
+            closedDays={closedDays}
             onSelect={setAnchor}
           />
           <aside
