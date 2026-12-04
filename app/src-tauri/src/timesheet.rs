@@ -933,6 +933,15 @@ pub struct InvalidSheetRow {
     pub suggested_hours: Option<f64>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SheetHoursFix {
+    pub timesheet_id: String,
+    pub row: u32,
+    pub date: String,
+    pub hours: f64,
+}
+
 /// Google Sheets / Excel'deki bozuk (ör. tarihe dönmüş) bir saat hücresini tek tıkla düzeltir.
 #[tauri::command]
 pub async fn fix_invalid_sheet_hours(
@@ -955,6 +964,46 @@ pub async fn fix_invalid_sheet_hours(
     };
     target.set_hours_cell(row, expected_date, hours).await?;
     Ok(())
+}
+
+/// Birden fazla bozuk saat hücresini çizelge başına tek toplu işlemle düzeltir; düzeltilen satır sayısını döner.
+#[tauri::command]
+pub async fn fix_all_invalid_sheet_hours(
+    app: AppHandle,
+    fixes: Vec<SheetHoursFix>,
+) -> CmdResult<usize> {
+    if fixes.is_empty() {
+        return Ok(0);
+    }
+    type HoursFix = (u32, NaiveDate, f64);
+    let mut by_sheet: HashMap<String, Vec<HoursFix>> = HashMap::new();
+    for f in fixes {
+        if !(f.hours.is_finite() && f.hours > 0.0 && f.hours <= 24.0) {
+            return Err("saat 0 ile 24 arasında olmalı".into());
+        }
+        let expected_date = NaiveDate::parse_from_str(&f.date, "%Y-%m-%d").map_err(err)?;
+        by_sheet
+            .entry(f.timesheet_id)
+            .or_default()
+            .push((f.row, expected_date, f.hours));
+    }
+    let _write = FILE_WRITES.lock().await;
+    let targets: Vec<(FileTarget, Vec<HoursFix>)> = {
+        let shared = app.state::<Shared>();
+        let store = lock(&shared.store);
+        not_exporting()?;
+        let mut out = Vec::with_capacity(by_sheet.len());
+        for (sheet_id, list) in by_sheet {
+            let (_, target) = FileTarget::load(&store, &sheet_id)?;
+            out.push((target, list));
+        }
+        out
+    };
+    let mut total = 0usize;
+    for (target, list) in targets {
+        total += target.set_hours_cells(list).await?;
+    }
+    Ok(total)
 }
 
 /// Tüm bağlı zaman çizelgelerinin (Google Sheets / Excel) seçilen yıldaki satırlarını okur:

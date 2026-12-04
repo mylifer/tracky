@@ -626,6 +626,7 @@ pub fn run() {
             timesheet::delete_sheet_row,
             timesheet::restore_sheet_row,
             timesheet::fix_invalid_sheet_hours,
+            timesheet::fix_all_invalid_sheet_hours,
             google::google_status,
             google::google_connect,
             google::google_cancel,
