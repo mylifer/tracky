@@ -638,9 +638,13 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Bütçeler ve bugüne (`now`) kadar harcanan süre. Adam-gün zaman çizelgesindeki gün
-    /// saatiyle çevrilir. Bütçe yoksa geçmiş taranmaz.
+    /// Bütçeler ve ilgili dönemdeki (`now`'a kadar) harcanan süre. Sözleşmesi "monthly"
+    /// olan müşteriler (ve bağlı projeleri) içinde bulunulan takvim ayı üzerinden, diğerleri
+    /// tüm zamanlar üzerinden hesaplanır.
     pub fn budgets(&self, now: DateTime<Utc>) -> Result<crate::budget::Budgets> {
+        use chrono::{Datelike, Local, TimeZone};
+        use std::collections::HashSet;
+
         let mut projects: Vec<(String, f64)> = self
             .tag_extras()?
             .into_iter()
@@ -652,17 +656,41 @@ impl Store {
         projects.sort_by(|a, b| a.0.cmp(&b.0));
         let mut clients: Vec<(String, f64)> = self.client_budgets()?.into_iter().collect();
         clients.sort_by(|a, b| a.0.cmp(&b.0));
-        let used = if projects.is_empty() && clients.is_empty() {
+        let project_clients = self.project_clients()?;
+
+        let contracts: HashMap<String, crate::budget::ClientContract> =
+            self.setting("client_contracts")?.unwrap_or_default();
+        let monthly_clients: HashSet<String> = contracts
+            .into_iter()
+            .filter(|(_, c)| c.period == crate::budget::BudgetPeriod::Monthly)
+            .map(|(id, _)| id)
+            .collect();
+
+        let used_all = if projects.is_empty() && clients.is_empty() {
             HashMap::new()
         } else {
             self.project_totals_all_time(now)?
         };
-        Ok(crate::budget::budgets(
+        let used_month =
+            if monthly_clients.is_empty() || (projects.is_empty() && clients.is_empty()) {
+                HashMap::new()
+            } else {
+                let local_now = now.with_timezone(&Local);
+                let month_start = Local
+                    .with_ymd_and_hms(local_now.year(), local_now.month(), 1, 0, 0, 0)
+                    .earliest()
+                    .map_or(now, |dt| dt.with_timezone(&Utc));
+                self.project_totals_since(month_start, now)?
+            };
+
+        Ok(crate::budget::budgets_with_periods(
             self.timesheet_config()?.day_hours,
             &projects,
             &clients,
-            &self.project_clients()?,
-            &used,
+            &project_clients,
+            &used_all,
+            &used_month,
+            &monthly_clients,
         ))
     }
 }

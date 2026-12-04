@@ -1,8 +1,17 @@
 import { useEffect, useState } from "react";
-import type { BudgetUsage } from "../api";
+import type { BudgetPeriod, BudgetUsage } from "../api";
 import { budgetRatio, budgetState, formatDays } from "../lib/budget";
 import { cn } from "../lib/utils";
 import { Input } from "./ui/input";
+
+/** Bütçenin kapsadığı dönem etiketi ("Aralık 2026" veya "Tüm zamanlar"). */
+export function budgetPeriodLabel(period?: BudgetPeriod): string {
+  if (period === "monthly") {
+    const raw = new Intl.DateTimeFormat("tr-TR", { month: "long", year: "numeric" }).format(new Date());
+    return raw.charAt(0).toLocaleUpperCase("tr-TR") + raw.slice(1);
+  }
+  return "Tüm zamanlar";
+}
 
 /** Dolan bütçe kırmızı, %80'i geçen sarı; değilse varlığın kendi rengi. */
 function barColor(u: BudgetUsage, color: string) {
@@ -12,7 +21,7 @@ function barColor(u: BudgetUsage, color: string) {
 
 /**
  * Bütçe çubuğu: harcanan / anlaşılan adam-gün. `compact` satır içinde kısa çubuk ve yüzde;
- * değilse altta "12,5 / 20 ag · 7,5 ag kaldı".
+ * değilse altta dönem etiketiyle birlikte "Aralık 2026 · 12,5 / 20 adam-gün · 7,5 ag kaldı".
  */
 export function BudgetMeter({
   usage,
@@ -32,7 +41,8 @@ export function BudgetMeter({
   const used = formatDays(usage.usedSeconds, dayHours);
   const total = formatDays(usage.budgetSeconds, dayHours);
   const left = usage.budgetSeconds - usage.usedSeconds;
-  const label = `Bütçe: ${used} / ${total} adam-gün (%${Math.round(ratio * 100)})`;
+  const periodText = budgetPeriodLabel(usage.period);
+  const label = `Bütçe (${periodText}): ${used} / ${total} adam-gün (%${Math.round(ratio * 100)})`;
   const bar = (
     <span className={cn("block h-1 overflow-hidden rounded-full bg-muted", compact ? "w-14" : "w-full")}>
       <span
@@ -62,11 +72,13 @@ export function BudgetMeter({
   return (
     <span className={cn("block space-y-1", className)} aria-label={label}>
       {bar}
-      <span className="flex justify-between gap-2 text-[11px] text-muted-foreground tabular">
+      <span className="flex flex-wrap justify-between gap-2 text-[11px] text-muted-foreground tabular">
         <span>
+          <span className="font-medium text-foreground/80">{periodText}</span>
+          {" · "}
           <span className="text-foreground">{used}</span> / {total} adam-gün
         </span>
-        <span className={cn(state === "over" && "text-destructive")}>
+        <span className={cn(state === "over" && "font-medium text-destructive")}>
           {left >= 0 ? `${formatDays(left, dayHours)} ag kaldı` : `${formatDays(-left, dayHours)} ag aşıldı`}
         </span>
       </span>
