@@ -944,6 +944,22 @@ pub async fn repair_data(app: AppHandle) -> CmdResult<tracky_core::store::Repair
     .map_err(err)?
 }
 
+/// Verilen pencere başlığı, uygulama ya da web adresi için hangi kuralların öncelik sırasıyla
+/// eşleşeceğini gösterir (kural test / öncelik simülatörü).
+#[tauri::command]
+pub async fn test_rules(
+    app: AppHandle,
+    app_id: String,
+    title: String,
+    url: Option<String>,
+) -> CmdResult<tracky_core::classify::RuleExplanation> {
+    let shared = app.state::<Shared>();
+    let store = lock(&shared.store);
+    let classifier =
+        tracky_core::Classifier::new(&store.tags().map_err(err)?, &store.rules().map_err(err)?);
+    Ok(classifier.explain(&app_id, &title, url.as_deref()))
+}
+
 /// Açılıştan bir süre sonra veriyi bir kez denetler; sorun varsa günlüğe yazar (Ayarlar →
 /// Hakkında'dan onarılır).
 pub fn check_data_later(app: &AppHandle) {

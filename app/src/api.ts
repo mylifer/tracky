@@ -62,6 +62,8 @@ export type Tag = {
 };
 export type RuleField = "app" | "title" | "domain";
 export type Rule = { id: string; tagId: string; field: RuleField; pattern: string };
+export type RuleMatch = { rule: Rule; kind: TagKind; winner: boolean };
+export type RuleExplanation = { category: string | null; project: string | null; matches: RuleMatch[] };
 export type Client = { id: string; name: string; budgetDays?: number | null };
 /** Proje ya da müşterinin bütçesi ve bugüne kadar harcanan süre. */
 export type BudgetUsage = {
@@ -349,6 +351,8 @@ export type TimesheetDay = {
 };
 export type CalendarStatus = {
   url: string | null;
+  /** Bağlı tüm ICS takvim bağlantıları (Outlook, Google, müşteri takvimleri). */
+  urls?: string[];
   events: number;
   last: { at: string; ok: boolean; message: string } | null;
   /** Son başarılı okuma; okunamıyorsa toplantılar bu andaki takvimden. */
@@ -408,6 +412,8 @@ export type Timesheet = {
   projects: ProjectMapping[];
   /** Dosyadaki birimler (şablondan): satırın birimi bunlardan seçilebilir. */
   divisions: string[];
+  /** Dosyadaki taraflar (şablondan / açılır listeden): satırın tarafı bunlardan seçilir. */
+  parties?: string[];
 };
 export type TimesheetConfig = {
   timesheets: Timesheet[];
@@ -663,6 +669,8 @@ export const api = {
   /** Kural eklenseydi son 30 günde ne değişirdi? */
   previewRule: (tagId: string, field: RuleField, pattern: string) =>
     invoke<RulePreview>("preview_rule", { tagId, field, pattern }),
+  testRules: (appId: string, title: string, url?: string | null) =>
+    invoke<RuleExplanation>("test_rules", { appId, title, url: url ?? null }),
   /** Son 30 günün elle atamalarından öğrenilen kural önerileri. */
   ruleSuggestions: () => invoke<RuleSuggestion[]>("rule_suggestions"),
   /** Kural önerisini bir daha gösterme. */
@@ -797,6 +805,8 @@ export const api = {
   meetings: (start: string, days: number) => invoke<CalendarMeeting[]>("calendar_meetings", { start, days }),
   calendarStatus: () => invoke<CalendarStatus>("calendar_status"),
   setCalendarUrl: (url: string | null) => invoke<CalendarStatus>("set_calendar_url", { url }),
+  addCalendarUrl: (url: string) => invoke<CalendarStatus>("add_calendar_url", { url }),
+  removeCalendarUrl: (url: string) => invoke<CalendarStatus>("remove_calendar_url", { url }),
   refreshCalendar: () => invoke<void>("refresh_calendar"),
   restoreIgnoredMeetings: () => invoke<CalendarStatus>("restore_ignored_meetings"),
   onCalendar: (cb: (s: CalendarStatus) => void): Promise<UnlistenFn> =>

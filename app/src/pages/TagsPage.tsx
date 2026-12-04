@@ -13,6 +13,7 @@ import {
   type UsageTotal,
 } from "../api";
 import { SuggestionsCard } from "../components/SuggestionsCard";
+import { RuleTester } from "../components/RuleTester";
 import { BudgetMeter } from "../components/Budget";
 import { AddTag, foreignRule, ruleSummary, TagEditor, TEXT, type Run } from "../components/TagEditor";
 import { friendlyError, undoable, useChanged } from "../lib/feedback";
@@ -123,6 +124,7 @@ export default function TagsPage({
         />
       </div>
       <ErrorText>{error}</ErrorText>
+      <RuleTester tags={tags} apps={apps} onSelectTag={(id) => setOpen(id)} />
       <SuggestionsCard suggestions={filtered} tags={tags} onChanged={load} onError={setError} />
 
       <section className="space-y-2">

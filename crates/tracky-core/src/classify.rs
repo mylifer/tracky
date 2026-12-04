@@ -175,6 +175,25 @@ pub struct Classification {
     pub project: Option<String>,
 }
 
+/// Kural simülatöründe eşleşen tek bir kural.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleMatch {
+    pub rule: Rule,
+    pub kind: TagKind,
+    /// Kendi türünde (kategori ya da proje) öncelik sırasına göre ilk eşleşen mi?
+    pub winner: bool,
+}
+
+/// Bir pencere/adres için hangi kuralların öncelik sırasıyla eşleştiği.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleExplanation {
+    pub category: Option<String>,
+    pub project: Option<String>,
+    pub matches: Vec<RuleMatch>,
+}
+
 /// Kuralları önceliğe göre dizer: adres ve başlık kuralları uygulama kurallarından
 /// daha özeldir ve önce denenir (örn. Safari'de "Google E-Tablolar" → Ofis).
 pub struct Classifier {
@@ -255,6 +274,63 @@ impl Classifier {
 
     pub fn classify_parts(&self, app_id: &str, title: &str) -> Classification {
         self.classify_with(app_id, title, None)
+    }
+
+    /// Verilen uygulama, başlık ve adres için eşleşen bütün kuralları öncelik sırasıyla döndürür.
+    pub fn explain(&self, app_id: &str, title: &str, url: Option<&str>) -> RuleExplanation {
+        let address = url.and_then(|u| {
+            let trimmed = u.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                crate::url_util::host_path(trimmed)
+                    .or_else(|| crate::url_util::normalize_pattern(trimmed))
+                    .filter(|s| !s.is_empty())
+            }
+        });
+        let (app_id, title) = (
+            app_id.trim().to_lowercase(),
+            crate::search::fold(title.trim()),
+        );
+        let subject = Subject {
+            app_id: &app_id,
+            title: &title,
+            address: address.as_deref(),
+        };
+        let mut matches = Vec::new();
+        let mut category = None;
+        for (rule, pattern) in &self.category_rules {
+            if rule.matches_lower(pattern, &subject) {
+                let winner = category.is_none();
+                if winner {
+                    category = Some(rule.tag_id.clone());
+                }
+                matches.push(RuleMatch {
+                    rule: rule.clone(),
+                    kind: TagKind::Category,
+                    winner,
+                });
+            }
+        }
+        let mut project = None;
+        for (rule, pattern) in &self.project_rules {
+            if rule.matches_lower(pattern, &subject) {
+                let winner = project.is_none();
+                if winner {
+                    project = Some(rule.tag_id.clone());
+                }
+                matches.push(RuleMatch {
+                    rule: rule.clone(),
+                    kind: TagKind::Project,
+                    winner,
+                });
+            }
+        }
+        RuleExplanation {
+            category,
+            project,
+            matches,
+        }
     }
 
     /// `address` tarayıcı adresinin `alan/yol` biçimidir ([`crate::url_util::host_path`]).
