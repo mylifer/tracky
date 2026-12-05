@@ -233,6 +233,13 @@ async fn set_app_icon(app: AppHandle, icon: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Kullanıcının isteğiyle macOS simge önbelleğini ve Finder'ı yeniler (otomatik çağrılmaz).
+#[tauri::command]
+fn refresh_finder_icons() {
+    #[cfg(target_os = "macos")]
+    dock::refresh_icon_cache(&["Finder"]);
+}
+
 /// macOS'ta sistem izin penceresini gösterir.
 #[tauri::command]
 fn request_accessibility() -> bool {
@@ -561,6 +568,7 @@ pub fn run() {
             diagnose,
             set_theme,
             set_app_icon,
+            refresh_finder_icons,
             commands::get_report,
             commands::list_devices,
             commands::data_health,

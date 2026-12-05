@@ -733,6 +733,7 @@ export const api = {
   setAutostart: (enabled: boolean) => invoke<void>("set_autostart", { enabled }),
   setTheme: (theme: "system" | "light" | "dark") => invoke<void>("set_theme", { theme }),
   setAppIcon: (icon: AppIcon) => invoke<void>("set_app_icon", { icon }),
+  refreshFinderIcons: () => invoke<void>("refresh_finder_icons"),
   setPaused: (paused: boolean) => invoke<void>("set_paused", { paused }),
   /** `null`: yarına kadar. */
   pauseFor: (minutes: number | null) => invoke<void>("pause_for", { minutes }),
