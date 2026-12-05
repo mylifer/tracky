@@ -176,13 +176,11 @@ export default function ReportView(p: Props) {
       (u) => current() && setReview({ seconds: u.totalSeconds, idle: u.idleSeconds }),
       () => current() && setReview(null),
     );
-    if (mode !== "month") {
-      const day = p.start;
-      dayEntries(day, days).then(
-        (list) => current() && setEntriesOf({ start: day, days, list }),
-        () => current() && setEntriesOf(null),
-      );
-    }
+    const day = p.start;
+    dayEntries(day, days).then(
+      (list) => current() && setEntriesOf({ start: day, days, list }),
+      () => current() && setEntriesOf(null),
+    );
   }, [p.start, p.mode, days, timeline, device]);
 
   useEffect(load, [load]);
@@ -542,6 +540,17 @@ export default function ReportView(p: Props) {
         ? "Çizelgede yakınlaştırma yok"
         : "Bu aralıkta kayıt yok";
 
+  const dayStatus = useMemo(() => {
+    const map = new Map<string, { stale: number; pending: number }>();
+    for (const e of entries ?? []) {
+      const cur = map.get(e.date) ?? { stale: 0, pending: 0 };
+      if (e.stale !== null) cur.stale += 1;
+      else if (!e.exported) cur.pending += 1;
+      if (cur.stale > 0 || cur.pending > 0) map.set(e.date, cur);
+    }
+    return map;
+  }, [entries]);
+
   return (
     <>
       <Toolbar title={p.title}>
@@ -706,6 +715,7 @@ export default function ReportView(p: Props) {
                             days={report.days}
                             tags={tags}
                             dailyHours={dailyHours}
+                            dayStatus={dayStatus}
                             onSelectDay={p.onSelectDay}
                           />
                         ) : appsView ? (
@@ -756,6 +766,7 @@ export default function ReportView(p: Props) {
                             lens={calLens}
                             sheet={sheet}
                             entries={entries}
+                            dayStatus={dayStatus}
                             meetings={meetings}
                           />
                         )}

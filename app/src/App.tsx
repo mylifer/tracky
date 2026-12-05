@@ -379,6 +379,7 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
         onView={setView}
         onMode={selectMode}
         onSettings={() => openSettings()}
+        onOpenSync={() => openSettings("sync")}
         onPalette={() => setPalette(true)}
         update={update}
         onUpdate={setUpdate}
