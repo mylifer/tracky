@@ -182,9 +182,10 @@ fn apply_app_icon(app: &AppHandle, icon: &str) {
     #[cfg(target_os = "macos")]
     {
         let custom = (png != KUM_ICON).then_some(png);
+        let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
             dock::set_app_icon(png);
-            dock::set_finder_icon(custom);
+            dock::set_finder_icon(&handle, custom);
         });
     }
     #[cfg(not(target_os = "macos"))]

@@ -90,7 +90,7 @@ pub fn set_app_icon(png: &[u8]) {
 /// paketin kökündeki `Icon\r` dosyasıyla yapar; dosya zaten istenen durumdaysa paket yazılmaz.
 /// Güncelleme paketi yenisiyle değiştirince özel simge gider; açılışta yeniden konur.
 /// Geliştirme sürümünde (paket dışında) bir şey yapmaz. Ana iş parçacığında çağrılmalı.
-pub fn set_finder_icon(png: Option<&[u8]>) {
+pub fn set_finder_icon(app: &AppHandle, png: Option<&[u8]>) {
     let Some(bundle) = bundle_path() else {
         return;
     };
@@ -111,9 +111,31 @@ pub fn set_finder_icon(png: Option<&[u8]>) {
     );
     if ok {
         log_info!("Finder simgesi güncellendi: {}", bundle.display());
-        // Finder/Dock'u kill etmek kullanıcının açık pencerelerini kapattığı için yalnızca
-        // IconServices önbelleğini sessizce sıfırla.
-        refresh_icon_cache(&[]);
+        // Finder'ı kill etmeden simgeyi yenilemenin sırası kritik:
+        // 1) IconServices önbelleğini sıfırla ve iconservicesagent'ı yenile.
+        // 2) LaunchServices'e paketi yeniden kaydet (`lsregister -f`).
+        // 3) Yeni iconservicesagent ayağa kalktıktan sonra paketin mtime'ını güncelle (`touch`)
+        //    ve `NSWorkspace.noteFileSystemChanged` ile Finder'a bildir — böylece Finder eski
+        //    önbellekten değil taze IconServices'ten yeni simgeyi çeker.
+        let app = app.clone();
+        std::thread::spawn(move || {
+            clear_icon_services_cache(&[]);
+            let _ = std::process::Command::new(
+                "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister",
+            )
+            .args(["-f"])
+            .arg(&bundle)
+            .output();
+            std::thread::sleep(std::time::Duration::from_millis(350));
+            let _ = std::process::Command::new("/usr/bin/touch")
+                .arg(&bundle)
+                .output();
+            let bundle_str = bundle.to_string_lossy().into_owned();
+            let _ = app.run_on_main_thread(move || {
+                let ns = NSString::from_str(&bundle_str);
+                NSWorkspace::sharedWorkspace().noteFileSystemChanged_(&ns);
+            });
+        });
     } else {
         // Örneğin paket başka bir kullanıcıya ait ve yazılamıyor.
         log_error!("Finder simgesi güncellenemedi: {}", bundle.display());
@@ -128,43 +150,37 @@ fn bundle_path() -> Option<std::path::PathBuf> {
         .map(|p| p.to_path_buf())
 }
 
-/// Paket simgesi değiştikten sonra kullanıcının simge önbelleğini sıfırlar. Bildirim Merkezi
-/// uygulama simgesini IconServices'ten alıyor ve kullanıcıya özgü dizin
-/// (`$DARWIN_USER_CACHE_DIR/com.apple.iconservices`) onu güncellemeden önceki simgenin kaydına
-/// yönlendirmeyi sürdürüyor. LaunchServices'e yeniden kayıt da, bildirim servislerini yeniden
-/// başlatmak da bunu düzeltmiyor. Dizin silinir (macOS yeniden kurar) ve onu tutan servisler
-/// yeniden başlatılır (launchd hemen yeniden açar; bekleyen bildirimler kaybolmaz). Arka planda
-/// çalışır. `also` ile yeniden başlatılacak başka süreçler de verilebilir (Finder, Dock).
+/// Paket simgesi değiştikten sonra kullanıcının simge önbelleğini arka planda sıfırlar.
 pub fn refresh_icon_cache(also: &'static [&'static str]) {
-    std::thread::spawn(move || {
-        let cache_dir = match std::process::Command::new("/usr/bin/getconf")
-            .arg("DARWIN_USER_CACHE_DIR")
-            .output()
-        {
-            Ok(out) if out.status.success() => {
-                String::from_utf8_lossy(&out.stdout).trim().to_owned()
-            }
-            _ => {
-                log_error!("simge önbelleği: kullanıcı önbellek klasörü bulunamadı");
-                return;
-            }
-        };
-        let index = std::path::Path::new(&cache_dir).join("com.apple.iconservices");
-        if let Err(e) = std::fs::remove_dir_all(&index)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            // Açılışta iki sıfırlama aynı anda çalışabilir; servisler yine de yeniden başlasın.
-            log_error!("simge önbelleği silinemedi: {e}");
+    std::thread::spawn(move || clear_icon_services_cache(also));
+}
+
+fn clear_icon_services_cache(also: &'static [&'static str]) {
+    let cache_dir = match std::process::Command::new("/usr/bin/getconf")
+        .arg("DARWIN_USER_CACHE_DIR")
+        .output()
+    {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_owned(),
+        _ => {
+            log_error!("simge önbelleği: kullanıcı önbellek klasörü bulunamadı");
+            return;
         }
-        if let Err(e) = std::process::Command::new("/usr/bin/killall")
-            .args(["iconservicesagent", "NotificationCenter", "usernoted"])
-            .args(also)
-            .output()
-        {
-            log_error!("simge önbelleği: killall çalışmadı: {e}");
-        }
-        log_info!("simge önbelleği sıfırlandı: {}", index.display());
-    });
+    };
+    let index = std::path::Path::new(&cache_dir).join("com.apple.iconservices");
+    if let Err(e) = std::fs::remove_dir_all(&index)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        // Açılışta iki sıfırlama aynı anda çalışabilir; servisler yine de yeniden başlasın.
+        log_error!("simge önbelleği silinemedi: {e}");
+    }
+    if let Err(e) = std::process::Command::new("/usr/bin/killall")
+        .args(["iconservicesagent", "NotificationCenter", "usernoted"])
+        .args(also)
+        .output()
+    {
+        log_error!("simge önbelleği: killall çalışmadı: {e}");
+    }
+    log_info!("simge önbelleği sıfırlandı: {}", index.display());
 }
 
 /// Uygulama menüsü: varsayılanın aynısı, yalnızca "Küçült" (⌘M) pencereyi gizler.
