@@ -34,6 +34,7 @@ import { Button } from "../components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { addDays, addMonths, daysInMonth, isoDate, parseIsoDate, today } from "../lib/dates";
 import { MonthBoard, WeekBoard } from "../components/TimesheetBoard";
+import MiniCalendar from "../components/MiniCalendar";
 import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { tagColor } from "../lib/tags";
 import { cn } from "../lib/utils";
@@ -621,9 +622,20 @@ export default function Timesheet({
 
   return (
     <Page title={rangeTitle(mode, rangeStart)} controls={controls}>
-      <div className="grid w-full items-start gap-4 px-5 pt-1 pb-10">
-        {/* Dönemin özeti, durumu ve kaynakları: her genişlikte üstte yan yana üç bölüm. */}
+      <div className="grid w-full items-start gap-4 px-5 pt-1 pb-10 @[1060px]:grid-cols-[minmax(0,1fr)_256px]">
+        {/* Tarihler arasında hızlı gezinti; geniş pencerede sağda sabit, dar pencerede gizli. */}
+        <div className="hidden min-w-0 @[1060px]:sticky @[1060px]:top-1 @[1060px]:order-last @[1060px]:block">
+          <MiniCalendar
+            start={isoDate(rangeStart)}
+            days={rangeDays}
+            max={isoDate(today())}
+            closedDays={closedDays}
+            onSelect={setAnchor}
+          />
+        </div>
+
         <div className="min-w-0 space-y-4">
+          {/* Dönemin özeti, durumu ve kaynakları: her genişlikte üstte yan yana üç bölüm. */}
           <aside
             aria-label="Dönem özeti"
             className="grid gap-px overflow-hidden rounded-xl border bg-border shadow-xs @[640px]:grid-cols-3"
@@ -904,9 +916,7 @@ export default function Timesheet({
               </ul>
             </section>
           </aside>
-        </div>
 
-        <div className="min-w-0 space-y-4">
           <ErrorText>{error}</ErrorText>
           {fileOf && fileProblem && (
             <FileError
