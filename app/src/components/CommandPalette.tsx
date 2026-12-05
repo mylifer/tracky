@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { api, type Tag } from "../api";
 import { friendlyError, toast } from "../lib/feedback";
-import { announceAssigned, draw, fromApi, toApi } from "../lib/plan";
+import { announceAssigned, announcePlanChanged, draw, fromApi, toApi } from "../lib/plan";
 import { fold } from "../lib/search";
 import { formatDurationLabel, formatMinutes, parseSmartAction, type SmartAction } from "../lib/smartActions";
 import { answerSmartQuery, looksLikeSmartQuery, type SmartAnswer } from "../lib/smartQuery";
@@ -280,6 +280,7 @@ function buildSmartCommand(
             })
             .then((res) => {
               announceAssigned({ start: startMs, end: endMs, projectId: action.project.id });
+              announcePlanChanged();
               const msg = `Plan eklendi: ${action.project.name} (${rangeText})`;
               if (res.undo) void api.labelUndo(res.undo, msg);
               toast(msg, {
@@ -289,7 +290,10 @@ function buildSmartCommand(
                       label: "Geri al",
                       run: () => {
                         void api.undo(res.undo).then(
-                          () => toast("Plan bloğu geri alındı"),
+                          () => {
+                            announcePlanChanged();
+                            toast("Plan bloğu geri alındı");
+                          },
                           (e) => toast(friendlyError(e), { tone: "error" }),
                         );
                       },

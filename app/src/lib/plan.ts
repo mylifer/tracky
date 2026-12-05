@@ -486,3 +486,11 @@ export type PlanAssigned = { start: number; end: number; projectId: string | nul
 export function announceAssigned(detail: PlanAssigned) {
   window.dispatchEvent(new CustomEvent<PlanAssigned>(PLAN_ASSIGNED, { detail }));
 }
+
+/** Plan sütunu dışında (örn. ⌘K komut paleti) onaylı plan değişti: açık Gün görünümü yeniden yükler. */
+export const PLAN_CHANGED = "kum:plan-changed";
+
+/** Onaylı plan değişikliğini açık Plan sütununa bildirir. */
+export function announcePlanChanged() {
+  window.dispatchEvent(new CustomEvent(PLAN_CHANGED));
+}
