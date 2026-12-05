@@ -394,6 +394,10 @@ fn summary_message(summary: &SyncSummary, outdated: Option<String>) -> String {
         m += ". Zaman çizelgesi satırları eşitlenmedi: Supabase'de \
               supabase/migrations/0010_timesheet_entries.sql dosyasını çalıştır";
     }
+    if summary.plan_unavailable {
+        m += ". Gün planı blokları eşitlenmedi: Supabase'de \
+              supabase/migrations/0018_plan_blocks.sql dosyasını çalıştır";
+    }
     if summary.timesheet_outdated {
         m += ". Zaman çizelgesi satırlarının durumu eşitlenmedi: Supabase'de \
               supabase/migrations/0011_timesheet_state.sql dosyasını çalıştır";

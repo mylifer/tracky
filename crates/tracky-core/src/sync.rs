@@ -371,6 +371,8 @@ pub struct SyncSummary {
     /// Sunucuda zaman çizelgesi tablosu yok (0010 çalıştırılmamış): satırlar eşitlenmedi;
     /// tablo eklenince bekleyenler gönderilir.
     pub timesheet_unavailable: bool,
+    /// Sunucuda `plan_blocks` tablosu yok (`0018_plan_blocks.sql` çalıştırılmamış).
+    pub plan_unavailable: bool,
     /// Başka cihazdan ayar geldi: uygulama çalışan durumunu (gizlilik, hedefler, görünüm)
     /// yeniden okumalı.
     pub settings_pulled: bool,
@@ -477,8 +479,8 @@ impl SyncSummary {
             "calls" => {}
             // Gönderilen bloklar eşitlenmezse her bilgisayar yalnızca kendi gönderdiklerini görür.
             "timesheet_marks" => {}
-            // Plan eşitlenmezse her bilgisayar kendi planını görür.
-            "plan_blocks" => {}
+            // Plan eşitlenmezse kullanıcıya açıkça bildirilir (sessizce yutulmaz).
+            "plan_blocks" => self.plan_unavailable = true,
             _ => self.timesheet_unavailable = true,
         }
     }
