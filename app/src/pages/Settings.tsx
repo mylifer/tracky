@@ -400,16 +400,16 @@ export default function Settings({
                       variant="outline"
                       size="sm"
                       className="h-7 px-2 text-xs"
-                      title="Açık Finder pencerelerini yeniden başlatarak /Applications simgesini yeniler."
+                      title="Finder ve Dock simge önbelleğini temizleyip yeniden başlatır."
                       onClick={() =>
                         api.refreshFinderIcons().then(
-                          () => toast("Finder simge önbelleği yenilendi."),
+                          () => toast("Finder ve Dock simge önbelleği yenilendi."),
                           (e) => setError(friendlyError(e)),
                         )
                       }
                     >
                       <RefreshCw className="size-3" />
-                      Finder’ı yenile
+                      Finder ve Dock’u yenile
                     </Button>
                   )}
                 </div>

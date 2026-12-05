@@ -233,11 +233,11 @@ async fn set_app_icon(app: AppHandle, icon: String) -> Result<(), String> {
     Ok(())
 }
 
-/// Kullanıcının isteğiyle macOS simge önbelleğini ve Finder'ı yeniler (otomatik çağrılmaz).
+/// Kullanıcının isteğiyle macOS simge önbelleğini, Finder'ı ve Dock'u yeniler (otomatik çağrılmaz).
 #[tauri::command]
 fn refresh_finder_icons() {
     #[cfg(target_os = "macos")]
-    dock::refresh_icon_cache(&["Finder"]);
+    dock::refresh_icon_cache(&["Finder", "Dock"]);
 }
 
 /// macOS'ta sistem izin penceresini gösterir.
