@@ -590,6 +590,8 @@ export type SyncStatus = {
   last: LastSync | null;
   /** Anında eşitleme (Realtime); giriş yoksa ya da henüz denenmediyse `null`. */
   realtime: { connected: boolean; since: string; error: string | null } | null;
+  /** Sunucuda eksik göç varsa ana ekranda gösterilecek kısa uyarı. */
+  schemaWarning?: string | null;
 };
 
 /** Rust tarafında veritabanına bu adlarla kaydedildiği için snake_case. */

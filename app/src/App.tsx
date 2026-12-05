@@ -163,12 +163,18 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
   /** "Son süreyi ata" açık mı; kısayoldan ya da menü çubuğundan açıldıysa `outside`. */
   const [assignRecent, setAssignRecent] = useState<{ outside: boolean } | null>(null);
   const [dailyHours, setDailyHours] = useState(8);
+  const [syncWarning, setSyncWarning] = useState<string | null>(null);
   useEffect(() => {
     api.goals().then(
       (g) => setDailyHours(g.dailyHours),
       () => {},
     );
+    api.syncStatus().then(
+      (s) => setSyncWarning(s.schemaWarning ?? null),
+      () => {},
+    );
   }, []);
+  useTauriEvent(api.onSync, (s) => setSyncWarning(s.schemaWarning ?? null));
   // Açılıştan kısa süre sonra Müşteriler, Projeler ve Eğilimler önbelleğini arka planda ısıt.
   useEffect(() => {
     const id = setTimeout(() => {
@@ -382,6 +388,18 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
       />
 
       <main className="flex min-w-0 flex-1 flex-col bg-background mica:bg-background/75">
+        {syncWarning && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/12 px-4 py-1.5 text-xs text-amber-900 dark:text-amber-200">
+            <span className="min-w-0 flex-1">{syncWarning}</span>
+            <button
+              type="button"
+              onClick={() => openSettings("sync")}
+              className="shrink-0 rounded bg-amber-500/20 px-2 py-0.5 font-medium hover:bg-amber-500/30"
+            >
+              Eşitleme ayarları
+            </button>
+          </div>
+        )}
         <ErrorBoundary resetKey={view}>
           <Suspense fallback={<div className="flex-1" />}>
             {view === "day" || view === "week" || view === "month" ? (

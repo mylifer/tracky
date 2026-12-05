@@ -1286,6 +1286,22 @@ fn server_without_settings_table_still_syncs_the_rest() {
     assert!(remote.rows["settings"].contains_key("theme"));
 }
 
+#[test]
+fn every_late_table_raises_schema_warning() {
+    for &name in LATE_TABLES {
+        let table = TABLES
+            .iter()
+            .find(|t| t.name == name)
+            .expect("LATE_TABLES içindeki tablo TABLES'ta olmalı");
+        let mut summary = SyncSummary::default();
+        summary.mark_unavailable(table);
+        assert!(
+            summary.has_schema_warning(),
+            "{name} tablosu eksik olduğunda sessizce yutulmamalı"
+        );
+    }
+}
+
 /// Eski sürüm satırı çekerken tanımadığı sütunu düşürmüş gibi: yerel değeri değiştirir, satırın
 /// zamanına dokunmaz.
 fn drop_locally(store: &Mutex<Store>, sql: &str, id: &str) {

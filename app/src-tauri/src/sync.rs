@@ -193,6 +193,8 @@ pub struct SyncStatus {
     email: Option<String>,
     last: Option<LastSync>,
     realtime: Option<RealtimeStatus>,
+    /// Sunucuda eksik göç varsa kullanıcıya ana ekranda gösterilecek kısa uyarı.
+    schema_warning: Option<String>,
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -254,6 +256,11 @@ fn config(app: &AppHandle) -> Option<Config> {
 fn status(app: &AppHandle) -> SyncStatus {
     let config = config(app);
     let auth = load_auth(app);
+    let last = lock(&app.state::<SyncWorker>().last).clone();
+    let schema_warning = last
+        .as_ref()
+        .and_then(|l| l.summary.as_ref())
+        .and_then(schema_warning_of);
     SyncStatus {
         configured: config.is_some(),
         schema: config.as_ref().and_then(|c| c.schema.clone()),
@@ -263,7 +270,8 @@ fn status(app: &AppHandle) -> SyncStatus {
             .then(|| lock(&app.state::<SyncWorker>().realtime).clone())
             .flatten(),
         email: auth.map(|a| a.email),
-        last: lock(&app.state::<SyncWorker>().last).clone(),
+        last,
+        schema_warning,
     }
 }
 
@@ -376,6 +384,39 @@ fn migration_hint(message: String) -> String {
     }
 }
 
+/// Sunucuda eksik tablo/sütun varsa kısa uyarı metni; her şey tamamsa `None`.
+fn schema_warning_of(summary: &SyncSummary) -> Option<String> {
+    if !summary.has_schema_warning() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    if summary.plan_unavailable {
+        parts.push("gün planı (0018)");
+    }
+    if summary.settings_unavailable {
+        parts.push("ayarlar (0008)");
+    }
+    if summary.timesheet_unavailable {
+        parts.push("zaman çizelgesi (0010)");
+    }
+    if summary.timesheet_outdated {
+        parts.push("çizelge durumu (0011)");
+    }
+    if summary.outdated_schema {
+        parts.push("arşiv/bütçe (0007)");
+    }
+    if summary.calls_unavailable {
+        parts.push("görüşmeler (0014)");
+    }
+    if summary.marks_unavailable {
+        parts.push("gönderilen bloklar (0016)");
+    }
+    Some(format!(
+        "Bazı veriler cihazlar arasında eşitlenemiyor: {}. Supabase şemasını güncelle.",
+        parts.join(", ")
+    ))
+}
+
 /// Başarılı eşitlemenin iletisi: sayılar, sunucuda eksik şema ve geride kalan bilgisayarlar.
 fn summary_message(summary: &SyncSummary, outdated: Option<String>) -> String {
     let mut m = if summary.skipped > 0 {
@@ -397,6 +438,14 @@ fn summary_message(summary: &SyncSummary, outdated: Option<String>) -> String {
     if summary.plan_unavailable {
         m += ". Gün planı blokları eşitlenmedi: Supabase'de \
               supabase/migrations/0018_plan_blocks.sql dosyasını çalıştır";
+    }
+    if summary.calls_unavailable {
+        m += ". Görüşmeler eşitlenmedi: Supabase'de \
+              supabase/migrations/0014_calls.sql dosyasını çalıştır";
+    }
+    if summary.marks_unavailable {
+        m += ". Gönderilen bloklar eşitlenmedi: Supabase'de \
+              supabase/migrations/0016_timesheet_marks.sql dosyasını çalıştır";
     }
     if summary.timesheet_outdated {
         m += ". Zaman çizelgesi satırlarının durumu eşitlenmedi: Supabase'de \

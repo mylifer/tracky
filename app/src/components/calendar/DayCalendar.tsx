@@ -363,16 +363,16 @@ export function DayCalendar({
         </span>
         {showSheet && (
           <span
-            className="flex min-w-0 items-center gap-1"
+            className="flex min-w-0 items-center gap-1 overflow-hidden"
             title="Her satır yazıldığı aralıkta: başlangıç saatinden yazılan saat kadar. Kesikli: gönderilmemiş blok"
           >
             <FileSpreadsheet className="size-3 shrink-0" />
             <span className="truncate">Zaman çizelgesi</span>
           </span>
         )}
-        {showMeetings && <span>Toplantılar</span>}
+        {showMeetings && <span className="min-w-0 truncate">Toplantılar</span>}
         <span
-          className="flex min-w-0 items-center gap-1"
+          className="flex min-w-0 items-center gap-1 overflow-hidden"
           title={
             hidden > 0
               ? `Sığmayan ${hidden} kısa pencere gizli: yakınlaştırınca ya da pencere genişleyince görünür`

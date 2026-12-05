@@ -373,9 +373,26 @@ pub struct SyncSummary {
     pub timesheet_unavailable: bool,
     /// Sunucuda `plan_blocks` tablosu yok (`0018_plan_blocks.sql` çalıştırılmamış).
     pub plan_unavailable: bool,
+    /// Sunucuda `calls` tablosu yok (`0014_calls.sql` çalıştırılmamış).
+    pub calls_unavailable: bool,
+    /// Sunucuda `timesheet_marks` tablosu yok (`0016_timesheet_marks.sql` çalıştırılmamış).
+    pub marks_unavailable: bool,
     /// Başka cihazdan ayar geldi: uygulama çalışan durumunu (gizlilik, hedefler, görünüm)
     /// yeniden okumalı.
     pub settings_pulled: bool,
+}
+
+impl SyncSummary {
+    /// Sunucuda eksik bir tablo ya da sütun yüzünden bir veri türü eşitlenemedi mi?
+    pub fn has_schema_warning(&self) -> bool {
+        self.outdated_schema
+            || self.timesheet_outdated
+            || self.settings_unavailable
+            || self.timesheet_unavailable
+            || self.plan_unavailable
+            || self.calls_unavailable
+            || self.marks_unavailable
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -475,11 +492,8 @@ impl SyncSummary {
     fn mark_unavailable(&mut self, table: &Table) {
         match table.name {
             "settings" => self.settings_unavailable = true,
-            // Görüşmeler eşitlenmezse katılım yalnızca bu bilgisayarın görüşmeleriyle yargılanır.
-            "calls" => {}
-            // Gönderilen bloklar eşitlenmezse her bilgisayar yalnızca kendi gönderdiklerini görür.
-            "timesheet_marks" => {}
-            // Plan eşitlenmezse kullanıcıya açıkça bildirilir (sessizce yutulmaz).
+            "calls" => self.calls_unavailable = true,
+            "timesheet_marks" => self.marks_unavailable = true,
             "plan_blocks" => self.plan_unavailable = true,
             _ => self.timesheet_unavailable = true,
         }
