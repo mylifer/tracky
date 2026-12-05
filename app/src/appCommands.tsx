@@ -15,6 +15,7 @@ import {
   Inbox,
   Monitor,
   Moon,
+  Palette,
   Pause,
   Play,
   ReceiptText,
@@ -26,7 +27,7 @@ import {
   TrendingUp,
   Wallet,
 } from "lucide-react";
-import { api, type Tag } from "./api";
+import { api, type AppIcon, type Tag } from "./api";
 import type { Command } from "./components/CommandPalette";
 import { friendlyError, toast } from "./lib/feedback";
 import type { ThemePref } from "./lib/theme";
@@ -46,6 +47,8 @@ export function appCommands({
   paused,
   togglePause,
   changeTheme,
+  changeIcon,
+  isMac,
   projects,
   searchProject,
 }: {
@@ -57,6 +60,8 @@ export function appCommands({
   paused: boolean;
   togglePause: () => void;
   changeTheme: (t: ThemePref) => void;
+  changeIcon: (icon: AppIcon) => void;
+  isMac: boolean;
   projects: Tag[];
   searchProject: (name: string) => void;
 }): Command[] {
@@ -116,6 +121,23 @@ export function appCommands({
     act("theme-system", "Görünüm: Sistem", <Monitor />, () => changeTheme("system"), "tema"),
     act("theme-light", "Görünüm: Açık", <Sun />, () => changeTheme("light"), "tema aydınlık"),
     act("theme-dark", "Görünüm: Koyu", <Moon />, () => changeTheme("dark"), "tema karanlık gece"),
+    act("icon-kobalt", "Simge: Kobalt", <Palette />, () => changeIcon("kobalt"), "ikon mavi varsayılan"),
+    act("icon-kobalt-solid", "Simge: Kobalt Düz", <Palette />, () => changeIcon("kobalt-solid"), "ikon mavi solid düz"),
+    act("icon-kum", "Simge: Kum", <Palette />, () => changeIcon("kum"), "ikon sarı turuncu amber"),
+    act("icon-kum-solid", "Simge: Kum Düz", <Palette />, () => changeIcon("kum-solid"), "ikon sarı solid düz"),
+    act("icon-siyah", "Simge: Siyah", <Palette />, () => changeIcon("siyah"), "ikon siyah dark karanlık"),
+    act("icon-beyaz", "Simge: Beyaz", <Palette />, () => changeIcon("beyaz"), "ikon beyaz açık light"),
+    ...(isMac
+      ? [
+          act(
+            "refresh-finder-dock",
+            "Finder ve Dock simgelerini yenile",
+            <RefreshCw />,
+            () => done(api.refreshFinderIcons(), "Finder ve Dock simge önbelleği yenilendi"),
+            "ikon finder dock önbellek",
+          ),
+        ]
+      : []),
     act("sync", "Şimdi eşitle", <RefreshCw />, () => done(api.syncNow(), "Eşitleme başladı"), "senkron supabase"),
     act("backup", "Şimdi yedekle", <HardDriveDownload />, () => done(api.backupNow(), "Yedek alındı"), "yedek"),
     act("update", "Güncellemeleri denetle", <Download />, () => done(api.checkUpdate(), "Denetlendi"), "sürüm"),
