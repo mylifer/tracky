@@ -41,16 +41,20 @@ const ONBOARDED_KEY: &str = "onboarded";
 const AUTOSTART_INIT_KEY: &str = "autostart_initialized";
 /// Görünüm tercihi: "system", "light" ya da "dark".
 const THEME_KEY: &str = "theme";
-/// Uygulama simgesi: "kum" (paketteki) ya da "kobalt". Cihaza özgüdür, eşitlenmez.
+/// Uygulama simgesi: "kobalt" (paketteki varsayılan), "kum", "kobalt-solid", "kum-solid" ya da "siyah".
+/// Cihaza özgüdür, eşitlenmez.
 const APP_ICON_KEY: &str = "app_icon";
 /// macOS'ta simge önbelleğinin en son hangi paket simgesi için sıfırlandığı (simgenin
 /// SHA-256 özetinin başı; `dock::refresh_icon_cache`).
 #[cfg(target_os = "macos")]
 const ICON_CACHE_KEY: &str = "icon_cache_digest";
-/// Simgeler çalışırken macOS'ta Dock'a, Windows'ta pencereye (görev çubuğu) uygulanır. Kum,
-/// paketteki simgenin 512 px'lik PNG'si.
-const KUM_ICON: &[u8] = include_bytes!("../icons/icon.png");
+/// Simgeler çalışırken macOS'ta Dock'a, Windows'ta pencereye (görev çubuğu) uygulanır.
+/// Kobalt paketteki varsayılan simgedir (`icon.icns` / `icon.png`).
 const KOBALT_ICON: &[u8] = include_bytes!("../icons/app-icon-kobalt.png");
+const KUM_ICON: &[u8] = include_bytes!("../icons/app-icon-kum.png");
+const KOBALT_SOLID_ICON: &[u8] = include_bytes!("../icons/app-icon-kobalt-solid.png");
+const KUM_SOLID_ICON: &[u8] = include_bytes!("../icons/app-icon-kum-solid.png");
+const SIYAH_ICON: &[u8] = include_bytes!("../icons/app-icon-siyah.png");
 
 /// Takip iş parçacığına erişim; kapanışta son oturumun yazılmasını bekleriz.
 pub(crate) struct Worker {
@@ -69,7 +73,7 @@ struct AppStatus {
     effect: &'static str,
     /// Görünüm tercihi: "system", "light" ya da "dark".
     theme: String,
-    /// Uygulama simgesi: "kum" ya da "kobalt".
+    /// Uygulama simgesi: "kobalt", "kum", "kobalt-solid", "kum-solid" ya da "siyah".
     app_icon: String,
     tracking: Status,
 }
@@ -161,35 +165,54 @@ async fn set_theme(app: AppHandle, theme: String) -> Result<(), String> {
     Ok(())
 }
 
+fn normalize_app_icon(icon: &str) -> &'static str {
+    match icon {
+        "kobalt" => "kobalt",
+        "kum" => "kum",
+        "kobalt-solid" => "kobalt-solid",
+        "kum-solid" => "kum-solid",
+        "siyah" => "siyah",
+        _ => "kobalt",
+    }
+}
+
+fn app_icon_bytes(icon: &str) -> &'static [u8] {
+    match icon {
+        "kum" => KUM_ICON,
+        "kobalt-solid" => KOBALT_SOLID_ICON,
+        "kum-solid" => KUM_SOLID_ICON,
+        "siyah" => SIYAH_ICON,
+        _ => KOBALT_ICON,
+    }
+}
+
 fn app_icon_setting(store: &Store) -> String {
     store
         .setting::<String>(APP_ICON_KEY)
         .ok()
         .flatten()
-        .filter(|i| i == "kobalt")
-        .unwrap_or_else(|| "kum".into())
+        .map(|i| normalize_app_icon(&i).into())
+        .unwrap_or_else(|| "kobalt".into())
 }
 
 /// Seçilen simgeyi uygular: macOS'ta Dock ve Finder (bkz. `dock::set_finder_icon`),
-/// Windows'ta pencere ve görev çubuğu (kısayollarda paketteki simge görünür). Kum için de
-/// Dock'a görsel açıkça verilir (bkz. `dock::set_app_icon`).
-fn apply_app_icon(app: &AppHandle, icon: &str) {
-    let png = if icon == "kobalt" {
-        KOBALT_ICON
-    } else {
-        KUM_ICON
-    };
+/// Windows'ta pencere ve görev çubuğu (kısayollarda paketteki simge görünür). Varsayılan Kobalt
+/// için de Dock'a görsel açıkça verilir (bkz. `dock::set_app_icon`).
+fn apply_app_icon(app: &AppHandle, icon: &str, force: bool) {
+    let icon = normalize_app_icon(icon);
+    let png = app_icon_bytes(icon);
     #[cfg(target_os = "macos")]
     {
-        let custom = (png != KUM_ICON).then_some(png);
+        let custom = (icon != "kobalt").then_some(png);
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
             dock::set_app_icon(png);
-            dock::set_finder_icon(&handle, custom);
+            dock::set_finder_icon(&handle, custom, force);
         });
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = force;
         let Some(window) = app.get_webview_window("main") else {
             return;
         };
@@ -202,15 +225,11 @@ fn apply_app_icon(app: &AppHandle, icon: &str) {
 /// Uygulama simgesini kaydeder ve hemen uygular.
 #[tauri::command]
 async fn set_app_icon(app: AppHandle, icon: String) -> Result<(), String> {
-    let icon = if icon == "kobalt" {
-        icon
-    } else {
-        "kum".to_string()
-    };
+    let icon = normalize_app_icon(&icon).to_string();
     lock(&app.state::<Shared>().store)
         .save_setting(APP_ICON_KEY, &icon)
         .map_err(|e| e.to_string())?;
-    apply_app_icon(&app, &icon);
+    apply_app_icon(&app, &icon, true);
     Ok(())
 }
 
@@ -439,12 +458,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .flatten()
         .filter(|_| privacy.paused);
     apply_theme(app.handle(), &theme_setting(&store));
-    apply_app_icon(app.handle(), &app_icon_setting(&store));
+    apply_app_icon(app.handle(), &app_icon_setting(&store), false);
     // Paket simgesi her değiştiğinde bir kez: yeni simge bildirimlerde de görünsün.
     #[cfg(target_os = "macos")]
     {
         use sha2::Digest;
-        let digest: String = sha2::Sha256::digest(KUM_ICON)[..8]
+        let digest: String = sha2::Sha256::digest(KOBALT_ICON)[..8]
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();

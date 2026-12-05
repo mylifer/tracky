@@ -86,16 +86,16 @@ pub fn set_app_icon(png: &[u8]) {
 }
 
 /// Finder'da, Uygulamalar klasöründe, Launchpad'de ve Dock'ta (Kum kapalıyken) görünen simge.
-/// `Some` pakete özel simge koyar, `None` kaldırır (paketteki simge görünür). macOS bunu
-/// paketin kökündeki `Icon\r` dosyasıyla yapar; dosya zaten istenen durumdaysa paket yazılmaz.
-/// Güncelleme paketi yenisiyle değiştirince özel simge gider; açılışta yeniden konur.
-/// Geliştirme sürümünde (paket dışında) bir şey yapmaz. Ana iş parçacığında çağrılmalı.
-pub fn set_finder_icon(app: &AppHandle, png: Option<&[u8]>) {
+/// `Some` pakete özel simge koyar, `None` kaldırır (paketteki varsayılan Kobalt simgesi görünür).
+/// macOS bunu paketin kökündeki `Icon\r` dosyasıyla yapar. `force` false iken (açılışta) dosya
+/// zaten istenen durumdaysa paket yazılmaz; kullanıcı Ayarlar'dan yeni simge seçince (`force = true`)
+/// özel simgeler arası geçişte de yeniden yazılır. Geliştirme sürümünde bir şey yapmaz.
+pub fn set_finder_icon(app: &AppHandle, png: Option<&[u8]>, force: bool) {
     let Some(bundle) = bundle_path() else {
         return;
     };
     let has_custom = bundle.join("Icon\r").exists();
-    if has_custom == png.is_some() {
+    if (!force && has_custom == png.is_some()) || (!has_custom && png.is_none()) {
         return;
     }
     let image =
@@ -111,11 +111,7 @@ pub fn set_finder_icon(app: &AppHandle, png: Option<&[u8]>) {
     );
     if ok {
         log_info!("Finder simgesi güncellendi: {}", bundle.display());
-        // Finder'ı kill etmeden simgeyi yenilemenin yolu:
-        // 1) IconServices önbelleğini sıfırla ve LaunchServices'e paketi yeniden kaydet (`lsregister -f`).
-        // 2) Paketin mtime'ını güncelle (`touch`) ve `NSWorkspace.noteFileSystemChanged_` çağır.
-        // 3) Finder'a yalnızca bu öğeyi yeniden çizmesini söyle (`tell application "Finder" to update ...`)
-        //    — açık Finder pencerelerini kapatmaz.
+        // Finder'ı kapatmadan simge önbelleğini ve LaunchServices kaydını yenile.
         let app = app.clone();
         std::thread::spawn(move || {
             clear_icon_services_cache(&[]);
@@ -125,17 +121,10 @@ pub fn set_finder_icon(app: &AppHandle, png: Option<&[u8]>) {
             .args(["-f"])
             .arg(&bundle)
             .output();
-            std::thread::sleep(std::time::Duration::from_millis(350));
             let _ = std::process::Command::new("/usr/bin/touch")
                 .arg(&bundle)
                 .output();
             let bundle_str = bundle.to_string_lossy().into_owned();
-            let escaped = bundle_str.replace('\\', "\\\\").replace('"', "\\\"");
-            let script =
-                format!("tell application \"Finder\" to update item (POSIX file \"{escaped}\")");
-            let _ = std::process::Command::new("/usr/bin/osascript")
-                .args(["-e", &script])
-                .output();
             let _ = app.run_on_main_thread(move || {
                 let ns = NSString::from_str(&bundle_str);
                 NSWorkspace::sharedWorkspace().noteFileSystemChanged_(&ns);
