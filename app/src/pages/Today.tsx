@@ -25,6 +25,7 @@ import {
   type Unassigned,
 } from "../api";
 import Toolbar from "../components/Toolbar";
+import { DeviceIcon } from "../components/DeviceIcon";
 import { GoalRing } from "../components/Summary";
 import { HATCH } from "../components/Calendar";
 import { Button } from "../components/ui/button";
@@ -283,6 +284,10 @@ function Hero({ data, tracking }: { data: Data; tracking: TrackingStatus }) {
   const diff = before !== undefined && before > 0 && total > 0 ? total - before : null;
   const left = target - total;
   const live = !tracking.paused && !tracking.needsPermission && !!tracking.current;
+  const todayDevices = data.report.devices.filter((d) => d.seconds >= 60);
+  const weekDevices = (data.week?.devices ?? []).filter((d) => d.seconds >= 60);
+  const shownDevices = todayDevices.length > 1 ? todayDevices : weekDevices.length > 1 ? weekDevices : [];
+  const devicesScope = todayDevices.length > 1 ? "Bugün" : "Bu hafta";
   return (
     <Card className="hero-surface gap-3">
       <CardContent className="flex items-center justify-between gap-3">
@@ -311,6 +316,22 @@ function Hero({ data, tracking }: { data: Data; tracking: TrackingStatus }) {
                 </span>
               ))}
           </div>
+          {shownDevices.length > 1 && (
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground tabular">
+              <span className="text-[10px] opacity-75">{devicesScope}:</span>
+              {shownDevices.map((d) => (
+                <span
+                  key={d.id}
+                  className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-background/60 px-1.5 py-0.5 text-foreground/85"
+                  title={d.model || d.name}
+                >
+                  <DeviceIcon id={d.id} os={d.os} model={d.model} className="size-3.5" />
+                  <span className="max-w-28 truncate font-medium">{d.name}</span>
+                  <span className="text-muted-foreground">{formatDuration(d.seconds)}</span>
+                </span>
+              ))}
+            </div>
+          )}
         </div>
         {target > 0 && <GoalRing ratio={ratio} target={target} />}
       </CardContent>

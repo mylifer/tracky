@@ -46,6 +46,7 @@ export function DayCard({
   sheet,
   projects,
   parties,
+  quickDetails = [],
   onOpenDay,
   onReviewDay,
   run,
@@ -65,6 +66,8 @@ export function DayCard({
   sheet: TimesheetInfo;
   projects: Tag[];
   parties: string[];
+  /** Son kullanılan hızlı açıklama çipleri. */
+  quickDetails?: string[];
   onOpenDay: (iso: string) => void;
   onReviewDay: (iso: string) => void;
   run: Run;
@@ -333,6 +336,7 @@ export function DayCard({
                   entry={e}
                   divisions={divisions}
                   parties={parties}
+                  quickDetails={quickDetails}
                   projects={projects}
                   run={run}
                   runFile={runFile}

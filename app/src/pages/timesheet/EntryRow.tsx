@@ -16,6 +16,7 @@ export function EntryRow({
   entry,
   divisions,
   parties,
+  quickDetails = [],
   projects,
   run,
   runFile,
@@ -32,6 +33,8 @@ export function EntryRow({
   divisions: string[];
   /** Dosyadan gelen taraf seçenekleri (açılır liste). */
   parties: string[];
+  /** Son kullanılan hızlı açıklama çipleri. */
+  quickDetails?: string[];
   projects: Tag[];
   run: Run;
   runFile: Run;
@@ -50,6 +53,7 @@ export function EntryRow({
   const editable = !entry.exported || fileRow !== undefined;
   const w = fileWords(sheets);
   const [draft, setDraft] = useState(entry);
+  const [detailsFocused, setDetailsFocused] = useState(false);
   // Her yeniden yüklemede satırlar yeni nesne olarak gelir; yalnızca içerik değişince taslak
   // yenilenir ve henüz kaydedilmemiş yazılanlar yeni içeriğin üzerinde kalır (başka satırın
   // kaydı ya da takvim yenilemesi yazılanı silmesin).
@@ -190,7 +194,11 @@ export function EntryRow({
           value={draft.details}
           placeholder={editable ? (draft.kind === "Working" ? "Ne yaptın?" : "Toplantı konusu?") : ""}
           onChange={(e) => setDraft({ ...draft, details: e.target.value })}
-          onBlur={commit}
+          onFocus={() => setDetailsFocused(true)}
+          onBlur={() => {
+            setDetailsFocused(false);
+            commit();
+          }}
           onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
           aria-label="Açıklama"
         />
@@ -271,6 +279,37 @@ export function EntryRow({
           <span />
         )}
       </div>
+      {editable &&
+        (detailsFocused || missing) &&
+        quickDetails.length > 0 &&
+        (() => {
+          const chips = quickDetails
+            .filter((d) => d.trim() && d.trim().toLowerCase() !== draft.details.trim().toLowerCase())
+            .slice(0, 5);
+          if (chips.length === 0) return null;
+          return (
+            <div className="flex flex-wrap items-center gap-1 px-4 pb-1.5 pl-[42px]">
+              <span className="text-[10px] text-muted-foreground/80">Hızlı:</span>
+              {chips.map((text) => (
+                <button
+                  key={text}
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    const next = { ...draft, details: text };
+                    setDraft(next);
+                    save(next);
+                    setDetailsFocused(false);
+                  }}
+                  className="max-w-52 truncate rounded-full border border-border/70 bg-muted/50 px-2 py-0.5 text-[10.5px] text-foreground/85 transition-colors hover:border-primary/50 hover:bg-primary/10 hover:text-foreground"
+                  title={`Açıklamayı doldur: ${text}`}
+                >
+                  {text}
+                </button>
+              ))}
+            </div>
+          );
+        })()}
       {stale && entry.id && (
         <div className="flex flex-wrap items-center gap-1.5 px-4 pb-1.5 pl-[42px] text-[11px] text-amber-700 dark:text-amber-400">
           <TriangleAlert className="size-3" />
