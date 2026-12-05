@@ -190,7 +190,7 @@ export function EntryRow({
           data-empty={missing || undefined}
           title={missing ? "Açıklama boş: bu satır gönderilemez" : undefined}
           disabled={!editable}
-          list="timesheet-details"
+          autoComplete="off"
           value={draft.details}
           placeholder={editable ? (draft.kind === "Working" ? "Ne yaptın?" : "Toplantı konusu?") : ""}
           onChange={(e) => setDraft({ ...draft, details: e.target.value })}
@@ -283,8 +283,12 @@ export function EntryRow({
         (detailsFocused || missing) &&
         quickDetails.length > 0 &&
         (() => {
+          const q = draft.details.trim().toLocaleLowerCase("tr");
           const chips = quickDetails
-            .filter((d) => d.trim() && d.trim().toLowerCase() !== draft.details.trim().toLowerCase())
+            .filter((d) => {
+              const low = d.trim().toLocaleLowerCase("tr");
+              return low && low !== q && (!q || low.includes(q));
+            })
             .slice(0, 5);
           if (chips.length === 0) return null;
           return (

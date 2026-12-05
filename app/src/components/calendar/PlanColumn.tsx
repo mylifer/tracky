@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Check, Combine, Scissors, Trash2 } from "lucide-react";
 import type { CalendarMeeting, Tag, WindowSpan } from "../../api";
 import { api, formatDuration, NO_PROJECT } from "../../api";
@@ -375,12 +375,12 @@ export function PlanColumn({
           sel={paintSel}
           projects={projects}
           onClose={() => setPaintSel(null)}
-          onPick={(projectId) => {
+          onPick={(projectId, note) => {
             const { a, b } = paintSel;
             setPaintSel(null);
             const end = Math.min(b, Date.now());
             if (projectId && projectId !== NO_PROJECT) rememberRecent(projectId);
-            const next = draw(confirmed ?? [], a, end, projectId);
+            const next = draw(confirmed ?? [], a, end, projectId, note ?? "");
             if (next === confirmed) return toast("Burada boş yer yok: yeni blok yalnızca boş alana çizilir");
             void save(next, `${projectName(projectId, tags)} bloğu eklendi`);
           }}
@@ -632,8 +632,16 @@ function PlanDetails({
   const apps = useMemo(() => blockWindows(windows, iso(b.start), iso(b.end)).slice(0, 4), [windows, b.start, b.end]);
   // Ad önerileri: yalnızca daha önce zaman çizelgesine girilmiş açıklamalardan gelir (pencere başlıkları yok).
   const past = usePastNames();
-  const listId = useId();
-  const suggestions = useMemo(() => [...new Set(past.map((d) => d.trim()).filter(Boolean))].slice(0, 200), [past]);
+  const suggestions = useMemo(() => {
+    const q = note.trim().toLocaleLowerCase("tr");
+    const unique = [...new Set(past.map((d) => d.trim()).filter(Boolean))];
+    return unique
+      .filter((d) => {
+        const low = d.toLocaleLowerCase("tr");
+        return low !== q && (!q || low.includes(q));
+      })
+      .slice(0, 5);
+  }, [past, note]);
   const run = (f: () => void) => {
     onDone();
     f();
@@ -650,13 +658,12 @@ function PlanDetails({
           {b.draft && (b.meeting ? " · öneri: takvim etkinliği" : " · öneri: bilgisayar kaydından")}
         </p>
       </div>
-      <label className="block space-y-1">
+      <label className="block space-y-1.5">
         <span className="block text-[11px] text-muted-foreground">Blok adı · zaman çizelgesinde açıklama olur</span>
         <input
           value={note}
           placeholder={b.projectId ? projectName(b.projectId, tags) : "Açıklama yaz"}
           aria-label="Blok adı"
-          list={listId}
           autoComplete="off"
           className="h-8 w-full rounded-md border bg-transparent px-2 text-sm"
           onChange={(e) => setNote(e.target.value)}
@@ -665,11 +672,25 @@ function PlanDetails({
           }}
           onBlur={() => note.trim() !== b.note && actions.setNote(b, note.trim())}
         />
-        <datalist id={listId}>
-          {suggestions.map((d) => (
-            <option key={d} value={d} />
-          ))}
-        </datalist>
+        {suggestions.length > 0 && (
+          <div className="flex flex-wrap gap-1 pt-0.5">
+            {suggestions.map((text) => (
+              <button
+                key={text}
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  setNote(text);
+                  if (text !== b.note) actions.setNote(b, text);
+                }}
+                className="max-w-full truncate rounded-full border border-border/70 bg-muted/50 px-2 py-0.5 text-[10.5px] text-foreground/85 transition-colors hover:border-primary/50 hover:bg-primary/10 hover:text-foreground"
+                title={`Açıklamayı doldur: ${text}`}
+              >
+                {text}
+              </button>
+            ))}
+          </div>
+        )}
       </label>
       <div className="grid gap-1" role="group" aria-label="Proje">
         {[
@@ -763,10 +784,23 @@ function PaintMenu({
 }: {
   sel: { a: number; b: number; x: number; y: number };
   projects: Tag[];
-  onPick: (projectId: string | null) => void;
+  onPick: (projectId: string | null, note?: string) => void;
   onClose: () => void;
 }) {
   const [quick] = useState(() => quickProjects(projects));
+  const [note, setNote] = useState("");
+  const past = usePastNames();
+  const chips = useMemo(() => {
+    const q = note.trim().toLocaleLowerCase("tr");
+    const unique = [...new Set(past.map((d) => d.trim()).filter(Boolean))];
+    return unique
+      .filter((d) => {
+        const low = d.toLocaleLowerCase("tr");
+        return low !== q && (!q || low.includes(q));
+      })
+      .slice(0, 4);
+  }, [past, note]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") return onClose();
@@ -775,35 +809,61 @@ function PaintMenu({
       if (!(n >= 1 && n <= quick.length)) return;
       e.preventDefault();
       e.stopPropagation();
-      onPick(quick[n - 1].id);
+      onPick(quick[n - 1].id, note.trim());
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [quick, onPick, onClose]);
-  const width = 248;
+  }, [quick, onPick, onClose, note]);
+  const width = 264;
   return (
     <>
       <div className="fixed inset-0 z-40" onPointerDown={onClose} />
       <div
         role="dialog"
         aria-label="Aralığı ata"
-        className="fixed z-50 space-y-2 rounded-lg border bg-popover p-2 text-popover-foreground shadow-lg"
+        className="fixed z-50 space-y-2 rounded-lg border bg-popover p-2.5 text-popover-foreground shadow-lg"
         style={{
           left: Math.min(sel.x + 12, window.innerWidth - width - 12),
-          top: Math.min(sel.y, window.innerHeight - 260),
+          top: Math.min(sel.y, window.innerHeight - 360),
           width,
         }}
       >
-        <p className="px-2 pt-1 text-xs text-muted-foreground tabular">
+        <p className="px-1 text-xs text-muted-foreground tabular">
           {time(sel.a)} – {time(Math.min(sel.b, Date.now()))} · boş alana yeni blok
         </p>
+        <div className="space-y-1.5">
+          <input
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="Açıklama (isteğe bağlı)"
+            aria-label="Yeni blok açıklaması"
+            autoComplete="off"
+            className="h-7 w-full rounded-md border bg-transparent px-2 text-xs"
+          />
+          {chips.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {chips.map((text) => (
+                <button
+                  key={text}
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setNote(text)}
+                  className="max-w-full truncate rounded-full border border-border/70 bg-muted/50 px-2 py-0.5 text-[10.5px] text-foreground/85 transition-colors hover:border-primary/50 hover:bg-primary/10 hover:text-foreground"
+                  title={`Açıklamayı doldur: ${text}`}
+                >
+                  {text}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
         <div className="grid gap-1" role="group" aria-label="Projeye ata">
           {quick.map((p, i) => (
             <button
               key={p.id}
               type="button"
               className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent"
-              onClick={() => onPick(p.id)}
+              onClick={() => onPick(p.id, note.trim())}
             >
               <i className="size-2.5 shrink-0 rounded-full" style={{ background: tagColor(p) }} />
               <span className="truncate">{p.name}</span>
@@ -819,7 +879,7 @@ function PaintMenu({
           placeholder={quick.length ? "Başka proje…" : "Projeye ata…"}
           extra={[{ value: NO_PROJECT, label: "Projesiz (iş değil)" }]}
           className="w-full"
-          onChange={(v) => onPick(v)}
+          onChange={(v) => onPick(v, note.trim())}
         />
       </div>
     </>
