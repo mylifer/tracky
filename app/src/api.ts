@@ -44,7 +44,7 @@ export type AppStatus = {
   appIcon: AppIcon;
   tracking: TrackingStatus;
 };
-export type AppIcon = "kobalt" | "kum" | "kobalt-solid" | "kum-solid" | "siyah";
+export type AppIcon = "kobalt" | "kum" | "kobalt-solid" | "kum-solid" | "siyah" | "beyaz";
 export type UsageTotal = { key: string; label: string; seconds: number };
 
 export type TagKind = "category" | "project";

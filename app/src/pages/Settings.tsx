@@ -63,6 +63,7 @@ const APP_ICONS: { id: AppIcon; label: string; src: string }[] = [
   { id: "kum", label: "Kum", src: "/icon.png" },
   { id: "kum-solid", label: "Kum Düz", src: "/icon-kum-solid.png" },
   { id: "siyah", label: "Siyah", src: "/icon-siyah.png" },
+  { id: "beyaz", label: "Beyaz", src: "/icon-beyaz.png" },
 ];
 
 function scrollTo(id: string) {

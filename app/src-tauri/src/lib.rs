@@ -55,6 +55,7 @@ const KUM_ICON: &[u8] = include_bytes!("../icons/app-icon-kum.png");
 const KOBALT_SOLID_ICON: &[u8] = include_bytes!("../icons/app-icon-kobalt-solid.png");
 const KUM_SOLID_ICON: &[u8] = include_bytes!("../icons/app-icon-kum-solid.png");
 const SIYAH_ICON: &[u8] = include_bytes!("../icons/app-icon-siyah.png");
+const BEYAZ_ICON: &[u8] = include_bytes!("../icons/app-icon-beyaz.png");
 
 /// Takip iş parçacığına erişim; kapanışta son oturumun yazılmasını bekleriz.
 pub(crate) struct Worker {
@@ -172,6 +173,7 @@ fn normalize_app_icon(icon: &str) -> &'static str {
         "kobalt-solid" => "kobalt-solid",
         "kum-solid" => "kum-solid",
         "siyah" => "siyah",
+        "beyaz" => "beyaz",
         _ => "kobalt",
     }
 }
@@ -182,6 +184,7 @@ fn app_icon_bytes(icon: &str) -> &'static [u8] {
         "kobalt-solid" => KOBALT_SOLID_ICON,
         "kum-solid" => KUM_SOLID_ICON,
         "siyah" => SIYAH_ICON,
+        "beyaz" => BEYAZ_ICON,
         _ => KOBALT_ICON,
     }
 }
