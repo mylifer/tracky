@@ -2385,7 +2385,7 @@ dependencies = [
 name = "kum"
 version = "0.9.156"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "keyring",
  "objc2",
