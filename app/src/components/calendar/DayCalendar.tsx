@@ -312,7 +312,7 @@ export function DayCalendar({
         style={grid}
       >
         <span />
-        <span className="flex min-w-0 items-center gap-1">
+        <span className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 overflow-hidden">
           <span className="truncate">{planHere ? "Plan" : "Oturumlar"}</span>
           {onDraft && !planHere && <DraftMenu value={draft} onChange={onDraft} />}
           {planHere && plan.confirmed && (
@@ -333,17 +333,21 @@ export function DayCalendar({
               title="Kesik çizgili önerilerin hepsi onaylı blok olur ve zaman çizelgesine gider"
               onClick={() => void plan.save(approveAll(plan), `${plan.drafts.length} öneri onaylandı`)}
             >
-              Hepsini onayla
+              Onayla
             </button>
           )}
           {planHere && (plan.canUndoSuggestions || plan.hasStoredSuggestions) && (
             <button
               type="button"
               className="shrink-0 rounded px-1 font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
-              title="Bilgisayar kaydından hazırlanan önerileri geri al"
+              title={
+                plan.canUndoSuggestions
+                  ? "Bilgisayar kaydından hazırlanan önerileri geri al"
+                  : "Bilgisayar kaydından hazırlanan önerileri temizle"
+              }
               onClick={plan.clearSuggestions}
             >
-              {plan.canUndoSuggestions ? "Önerileri geri al" : "Önerileri temizle"}
+              {plan.canUndoSuggestions ? "Geri al" : "Temizle"}
             </button>
           )}
           {!planHere && expanded.size > 0 && (
