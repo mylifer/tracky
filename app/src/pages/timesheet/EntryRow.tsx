@@ -174,7 +174,7 @@ export function EntryRow({
             save(next);
           }}
         >
-          <SelectTrigger size="sm" className="h-7 text-xs" aria-label="Tür">
+          <SelectTrigger size="sm" className="h-7 w-full text-xs" aria-label="Tür">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -212,7 +212,7 @@ export function EntryRow({
               save(next);
             }}
           >
-            <SelectTrigger size="sm" className="h-7 min-w-0 text-xs" aria-label="Taraf">
+            <SelectTrigger size="sm" className="h-7 w-full min-w-0 text-xs" aria-label="Taraf">
               <SelectValue placeholder="Taraf seç" />
             </SelectTrigger>
             <SelectContent>
@@ -245,7 +245,7 @@ export function EntryRow({
         >
           <SelectTrigger
             size="sm"
-            className="h-7 min-w-0 text-xs"
+            className="h-7 w-full min-w-0 text-xs"
             aria-label="Birim"
             title={project ? `Proje: ${project.name}` : undefined}
           >
