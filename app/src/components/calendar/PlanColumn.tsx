@@ -24,6 +24,7 @@ import {
   visibleSuggestions,
   withAssigned,
   PLAN_ASSIGNED,
+  PLAN_CHANGED,
   type PlanAssigned,
 } from "../../lib/plan";
 import { quickProjects, rememberRecent } from "../../lib/projectOptions";
@@ -153,17 +154,24 @@ export function usePlan(from: Date, windows: WindowSpan[], meetings: CalendarMee
   );
 
   // Kural 3c: atanan aralık o projeyle öneri olur; aynı projedeki yakın önerilerle tek öneri.
-  // Projesiz (iş değil) atanan aralıkta öneri kalmaz.
+  // Projesiz (iş değil) atanan aralıkta öneri kalmaz. Dışarıdan (⌘K) plan eklenince yeniden yükle.
   useEffect(() => {
     if (!enabled) return;
     const onAssigned = (e: Event) => {
       const { start, end, projectId } = (e as CustomEvent<PlanAssigned>).detail;
       setStored((prev) => withAssigned(prev, start, end, projectId, dayStart, dayEnd));
     };
+    const onChanged = () => {
+      load();
+    };
     window.addEventListener(PLAN_ASSIGNED, onAssigned);
-    return () => window.removeEventListener(PLAN_ASSIGNED, onAssigned);
+    window.addEventListener(PLAN_CHANGED, onChanged);
+    return () => {
+      window.removeEventListener(PLAN_ASSIGNED, onAssigned);
+      window.removeEventListener(PLAN_CHANGED, onChanged);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, dayStart, dayEnd]);
+  }, [enabled, dayStart, dayEnd, load]);
 
   /** Öneriyi siler (V3): bilgisayar önerisi "Öner"e yeniden basılana dek, etkinlik o gün gelmez. */
   const dismiss = (d: Slot) => {

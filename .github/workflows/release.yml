@@ -9,7 +9,7 @@ name: Sürüm
 on:
   push:
     tags: ["v*"]
-    branches: ["**"]
+    branches: ["**", "!dependabot/**"]
     paths:
       - app/src-tauri/tauri.conf.json
       - .github/workflows/release.yml
