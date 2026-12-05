@@ -28,6 +28,7 @@ export function WeekCalendar({
   lens = "category",
   sheet = [],
   entries = null,
+  dayStatus,
   meetings = null,
 }: {
   from: Date;
@@ -46,6 +47,8 @@ export function WeekCalendar({
   sheet?: SheetSpan[];
   /** Haftanın zaman çizelgesi satırları (bütün çizelgeler); `null`: çizelge yok (şerit gösterilmez). */
   entries?: EntryView[] | null;
+  /** Günlük eksik/uyumsuz satır sayıları (ISO tarih -> { stale, pending }). */
+  dayStatus?: Map<string, { stale: number; pending: number }>;
   /** Haftanın takvim toplantıları: gösterilmez, blok kenarı sürüklenirken sınırlarına yapışır. */
   meetings?: CalendarMeeting[] | null;
 }) {
@@ -77,10 +80,21 @@ export function WeekCalendar({
         <span />
         {days.map((d, i) => {
           const isToday = +d === +now;
+          const iso = isoDate(d);
+          const st = dayStatus?.get(iso);
+          const statusTip = st
+            ? [
+                st.stale > 0 ? `${st.stale} uyumsuz satır` : "",
+                st.pending > 0 ? `${st.pending} aktarılmamış satır` : "",
+              ]
+                .filter(Boolean)
+                .join(" · ")
+            : undefined;
           return (
             <button
               key={i}
-              onClick={() => onSelectDay(isoDate(d))}
+              onClick={() => onSelectDay(iso)}
+              title={statusTip}
               className="flex flex-col items-center gap-0.5 rounded-md py-1 transition-colors hover:bg-accent"
             >
               <span className="flex items-center gap-1 text-[11px] text-muted-foreground">
@@ -93,6 +107,12 @@ export function WeekCalendar({
                 >
                   {d.getDate()}
                 </span>
+                {st && (
+                  <i
+                    className={cn("size-1.5 rounded-full", st.stale > 0 ? "bg-amber-500" : "bg-sky-500")}
+                    aria-label={statusTip}
+                  />
+                )}
               </span>
               <span className="text-[11px] font-medium tabular">
                 {dayTotals[i] ? formatDuration(dayTotals[i]) : "—"}

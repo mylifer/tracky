@@ -9,15 +9,17 @@ import {
   Pause,
   Play,
   ReceiptText,
+  RefreshCw,
   Search as SearchIcon,
   Settings2,
   Tags,
   TrendingUp,
   Wallet,
 } from "lucide-react";
-import { api, formatDuration, type Suggestions, type TrackingStatus, type UpdateStatus } from "../api";
+import { api, formatDuration, type Suggestions, type SyncStatus, type TrackingStatus, type UpdateStatus } from "../api";
 import { isoDate, formatTime, startOfWeek, today } from "../lib/dates";
 import { useChanged } from "../lib/feedback";
+import { useTauriEvent } from "../lib/useTauriEvent";
 import { cn } from "../lib/utils";
 import type { Mode, View } from "../lib/views";
 import { Button } from "./ui/button";
@@ -84,6 +86,7 @@ export function Sidebar({
   onView,
   onMode,
   onSettings,
+  onOpenSync,
   onPalette,
   update,
   onUpdate,
@@ -97,6 +100,7 @@ export function Sidebar({
   onView: (v: View) => void;
   onMode: (m: Mode) => void;
   onSettings: () => void;
+  onOpenSync: () => void;
   onPalette: () => void;
   update: UpdateStatus | null;
   onUpdate: (s: UpdateStatus) => void;
@@ -215,6 +219,7 @@ export function Sidebar({
       <div className="space-y-2 p-2.5">
         <WhatsNewCard />
         <UpdateCard status={update} onStatus={onUpdate} />
+        <SyncPill onOpenSync={onOpenSync} />
         <LiveCard tracking={tracking} dailyHours={dailyHours} onToggle={onTogglePause} />
       </div>
     </aside>
@@ -427,3 +432,84 @@ const PAUSE_OPTIONS: [string, number | null | "forever"][] = [
   ["Yarına kadar", null],
   ["Ben devam ettirene kadar", "forever"],
 ];
+
+function relativeSyncTime(iso: string, nowMs: number): string {
+  const secs = Math.max(0, Math.floor((nowMs - new Date(iso).getTime()) / 1000));
+  if (secs < 45) return "şimdi";
+  if (secs < 3600) return `${Math.floor(secs / 60)} dk önce`;
+  if (secs < 86_400) return `${Math.floor(secs / 3600)} sa önce`;
+  return `${Math.floor(secs / 86_400)} gün önce`;
+}
+
+/** Yan menüde canlı eşitleme durumu: tıklayınca anında eşitler (şema uyarısı varsa Ayarlar'ı açar). */
+function SyncPill({ onOpenSync }: { onOpenSync: () => void }) {
+  const [sync, setSync] = useState<SyncStatus | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const [syncing, setSyncing] = useState(false);
+
+  useEffect(() => {
+    api.syncStatus().then(setSync, () => {});
+    const id = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(id);
+  }, []);
+
+  useTauriEvent(api.onSync, (s) => {
+    setSync(s);
+    setNow(Date.now());
+    setSyncing(false);
+  });
+
+  if (!sync || !sync.configured || !sync.email) return null;
+
+  const failed = sync.last && !sync.last.ok;
+  const schemaWarn = !!sync.schemaWarning;
+  const rtConnected = !!sync.realtime?.connected;
+  const dotClass = failed ? "bg-destructive" : schemaWarn || sync.realtime?.error ? "bg-amber-500" : "bg-emerald-500";
+  const label = failed
+    ? "Eşitleme hatası"
+    : schemaWarn
+      ? "Şema güncellemesi"
+      : sync.last
+        ? `Eşitli · ${relativeSyncTime(sync.last.at, now)}`
+        : "Eşitleniyor…";
+  const detail = [
+    sync.schemaWarning,
+    sync.last?.message,
+    rtConnected ? "Anında eşitleme bağlı" : sync.realtime?.error ? `Anında eşitleme: ${sync.realtime.error}` : null,
+  ]
+    .filter(Boolean)
+    .join(" — ");
+
+  const onClick = () => {
+    if (schemaWarn) {
+      onOpenSync();
+      return;
+    }
+    setSyncing(true);
+    api.syncNow().catch(() => setSyncing(false));
+    window.setTimeout(() => setSyncing(false), 6_000);
+  };
+
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          onClick={onClick}
+          className="flex w-full items-center gap-2 rounded-lg border border-sidebar-border/80 bg-background/50 px-2.5 py-1.5 text-left text-[11px] text-muted-foreground transition-colors hover:bg-background hover:text-foreground dark:bg-white/[0.04] dark:hover:bg-white/[0.08]"
+        >
+          <span className={cn("size-1.5 shrink-0 rounded-full", dotClass)} />
+          <span className="min-w-0 flex-1 truncate tabular">{label}</span>
+          <RefreshCw className={cn("size-3 shrink-0 opacity-60", syncing && "animate-spin opacity-100")} />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="right" className="max-w-64 text-xs">
+        <p className="font-medium">{sync.email}</p>
+        {detail && <p className="mt-0.5 text-muted-foreground">{detail}</p>}
+        <p className="mt-1 text-[10px] opacity-75">
+          {schemaWarn ? "Ayarları açmak için tıkla" : "Şimdi eşitlemek için tıkla"}
+        </p>
+      </TooltipContent>
+    </Tooltip>
+  );
+}

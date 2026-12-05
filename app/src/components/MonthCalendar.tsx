@@ -12,12 +12,14 @@ export default function MonthCalendar({
   days,
   tags,
   dailyHours,
+  dayStatus,
   onSelectDay,
 }: {
   from: Date;
   days: DayBucket[];
   tags: Map<string, Tag>;
   dailyHours: number;
+  dayStatus?: Map<string, { stale: number; pending: number }>;
   onSelectDay: (iso: string) => void;
 }) {
   const lead = (from.getDay() + 6) % 7;
@@ -36,29 +38,54 @@ export default function MonthCalendar({
       ))}
       {days.map((d, i) => {
         const date = addDays(from, i);
+        const iso = isoDate(date);
         const future = date > now;
         const isToday = +date === +now;
         const level = Math.min(1, d.seconds / target);
+        const st = dayStatus?.get(iso);
+        const statusLabel = st
+          ? [st.stale > 0 ? `${st.stale} uyumsuz satır` : "", st.pending > 0 ? `${st.pending} aktarılmamış satır` : ""]
+              .filter(Boolean)
+              .join(" · ")
+          : null;
+        const tip = [d.seconds ? `${formatDuration(d.seconds)} çalışma` : null, statusLabel]
+          .filter(Boolean)
+          .join(" · ");
         return (
           // Gelecek günler soluk ama açılabilir: o günün toplantıları görünür.
           <button
             key={i}
-            onClick={() => onSelectDay(isoDate(date))}
-            title={d.seconds ? `${formatDuration(d.seconds)} çalışma` : undefined}
+            onClick={() => onSelectDay(iso)}
+            title={tip || undefined}
             className={cn(
               "relative flex min-h-[84px] flex-col items-start overflow-hidden rounded-lg border p-2 text-left transition-colors hover:border-primary/60",
               future && "opacity-50",
             )}
             style={{ background: `color-mix(in srgb, var(--primary) ${Math.round(level * 16)}%, var(--card))` }}
           >
-            <span
-              className={cn(
-                "grid size-5 place-items-center rounded-full text-[11px] font-semibold tabular",
-                isToday ? "bg-primary text-primary-foreground" : "text-muted-foreground",
+            <div className="flex w-full items-center justify-between gap-1">
+              <span
+                className={cn(
+                  "grid size-5 place-items-center rounded-full text-[11px] font-semibold tabular",
+                  isToday ? "bg-primary text-primary-foreground" : "text-muted-foreground",
+                )}
+              >
+                {date.getDate()}
+              </span>
+              {st && (
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[9.5px] font-medium tabular",
+                    st.stale > 0
+                      ? "bg-amber-500/20 text-amber-700 dark:text-amber-300"
+                      : "bg-sky-500/15 text-sky-700 dark:text-sky-300",
+                  )}
+                >
+                  <i className={cn("size-1.5 rounded-full", st.stale > 0 ? "bg-amber-500" : "bg-sky-500")} />
+                  {st.stale > 0 ? st.stale : st.pending}
+                </span>
               )}
-            >
-              {date.getDate()}
-            </span>
+            </div>
             {d.seconds > 0 && (
               <>
                 <span className="mt-auto max-w-full truncate text-[14px] font-semibold tabular">
