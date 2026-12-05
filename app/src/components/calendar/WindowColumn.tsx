@@ -8,10 +8,10 @@ import { itemLabel, type PlacedItem } from "./windowLanes";
 
 /** Öğe etiketinin yüksekliği (tek satır: simge, başlık, süre). */
 export const ITEM_LABEL_PX = 18;
-/** Bir şeridin en dar hâli: başlık okunabilsin. */
-export const LANE_MIN_PX = 160;
+/** Bir şeridin en dar hâli: başlık ve süre okunabilsin, çoklu pencereler gizlenmesin. */
+export const LANE_MIN_PX = 115;
 /** En çok bu kadar şerit: daha genişte şeritler genişler. */
-export const MAX_LANES = 5;
+export const MAX_LANES = 8;
 const ICON_PX = 14;
 
 /** Sütun genişliğine sığan şerit sayısı. */

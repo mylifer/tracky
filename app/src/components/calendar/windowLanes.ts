@@ -117,25 +117,25 @@ export function placeItems(
   top: (t: number) => number,
   lanes: number,
   labelPx: number,
-): { placed: PlacedItem[]; hidden: number } {
+): { placed: PlacedItem[]; hidden: number; hiddenItems: WindowItem[] } {
   const order = [...items].sort((x, y) => y.ms - x.ms || x.start - y.start);
   const taken: [number, number][][] = Array.from({ length: Math.max(1, lanes) }, () => []);
   const placed: PlacedItem[] = [];
-  let hidden = 0;
+  const hiddenItems: WindowItem[] = [];
   for (const item of order) {
     const y0 = top(item.start);
     const bar = top(item.end) - y0;
     const y1 = y0 + Math.max(labelPx, bar);
     const lane = taken.findIndex((spans) => spans.every(([a, b]) => y1 + GAP_PX <= a || b + GAP_PX <= y0));
     if (lane < 0) {
-      hidden++;
+      hiddenItems.push(item);
       continue;
     }
     taken[lane].push([y0, y1]);
     placed.push({ ...item, lane, top: y0, height: y1 - y0 });
   }
   placed.sort((x, y) => x.start - y.start || x.lane - y.lane);
-  return { placed, hidden };
+  return { placed, hidden: hiddenItems.length, hiddenItems };
 }
 
 /** Başlangıca göre sıralı pencere aralıkları (unix ms) ve en uzununun süresi. */

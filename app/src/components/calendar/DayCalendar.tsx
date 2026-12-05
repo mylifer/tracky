@@ -29,7 +29,8 @@ import { type SheetSpan, sheetItems, SheetColumn } from "./TimesheetLines";
 import { attendanceLine, isSkipped } from "../../lib/attendance";
 import { useWidth } from "../charts";
 import { ITEM_LABEL_PX, laneCount, WindowItems } from "./WindowColumn";
-import { placeItems, windowItems } from "./windowLanes";
+import { itemLabel, placeItems, windowItems } from "./windowLanes";
+import { AppIcon } from "../AppIcon";
 import { snapTargets } from "./snap";
 
 /** Tıklanan anı çevreleyen boşluk: 2 saate kadarsa tamamı, değilse tıklanan çeyrekten 1 saat. */
@@ -266,7 +267,7 @@ export function DayCalendar({
   const items = useMemo(() => windowItems(windows ?? [], +from, +addDays(from, 1)), [windows, from]);
   const [detailRef, detailWidth] = useWidth<HTMLDivElement>();
   const lanes = laneCount(detailWidth);
-  const { placed, hidden } = useMemo(
+  const { placed, hidden, hiddenItems } = useMemo(
     () => placeItems(items, topFn(+from, range), lanes, ITEM_LABEL_PX),
     [items, from, range, lanes],
   );
@@ -380,10 +381,57 @@ export function DayCalendar({
           }
         >
           <AppWindow className="size-3 shrink-0" />
-          <span className="truncate">
-            Pencereler
-            {hidden > 0 && <span className="font-normal text-muted-foreground/70"> · {hidden} gizli</span>}
-          </span>
+          <span className="truncate">Pencereler</span>
+          {hidden > 0 && (
+            <Popover>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  className="shrink-0 rounded px-1 font-normal text-muted-foreground/80 underline-offset-2 hover:bg-accent hover:text-foreground hover:underline"
+                >
+                  · {hidden} gizli
+                </button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="max-h-72 w-72 overflow-y-auto p-1.5">
+                <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
+                  Şeritlere sığmayan pencereler ({hidden})
+                </div>
+                <ul className="space-y-0.5">
+                  {hiddenItems.map((p) => {
+                    const label = itemLabel(p);
+                    const time = `${formatTime(new Date(p.start))}–${formatTime(new Date(p.end))}`;
+                    return (
+                      <li key={p.key}>
+                        <button
+                          type="button"
+                          disabled={!onRange}
+                          onClick={(e) => {
+                            if (!onRange) return;
+                            onRange(p.start, p.end, e.clientX, e.clientY, {
+                              appIds: [p.appId],
+                              titles: [p.title],
+                              label: `${p.appName} · ${label}`,
+                            });
+                          }}
+                          className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-accent disabled:cursor-default"
+                          title={`${p.appName} · ${time}`}
+                        >
+                          <AppIcon appId={p.appId} name={p.appName} size={14} />
+                          <span className="min-w-0 flex-1 truncate">{label}</span>
+                          <span className="shrink-0 text-[10px] text-muted-foreground tabular">
+                            {formatTime(new Date(p.start))}
+                          </span>
+                          <span className="shrink-0 text-[11px] font-medium text-muted-foreground tabular">
+                            {formatDuration(p.ms / 1000)}
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </PopoverContent>
+            </Popover>
+          )}
         </span>
         <span title="Kategori: her aralıkta en çok süren">
           <Shapes className="size-3" />
