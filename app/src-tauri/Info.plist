@@ -4,5 +4,7 @@
 <dict>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Kum, özel uygulama simgesi değiştiğinde Finder'ı kapatmadan yalnızca uygulama simgesini yenilemek için Finder'a bildirim gönderir.</string>
 </dict>
 </plist>
