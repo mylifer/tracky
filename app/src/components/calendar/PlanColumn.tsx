@@ -31,6 +31,7 @@ import { quickProjects, rememberRecent } from "../../lib/projectOptions";
 import { UNASSIGNED, tagColor } from "../../lib/tags";
 import { cn } from "../../lib/utils";
 import { blockWindows } from "../../lib/blockWindows";
+import { AppIcon } from "../AppIcon";
 import { ProjectSelect } from "../ProjectSelect";
 import { useEdit } from "../SessionEdit";
 import { Button } from "../ui/button";
@@ -382,6 +383,7 @@ export function PlanColumn({
         <PaintMenu
           sel={paintSel}
           projects={projects}
+          windows={windows}
           onClose={() => setPaintSel(null)}
           onPick={(projectId, note) => {
             const { a, b } = paintSel;
@@ -729,10 +731,15 @@ function PlanDetails({
         />
       </div>
       {apps.length > 0 && (
-        <ul className="space-y-0.5 text-xs text-muted-foreground">
+        <ul className="space-y-1 rounded-md border border-border/60 bg-muted/35 p-2 text-xs text-muted-foreground">
           {apps.map((a) => (
-            <li key={a.appId} className="flex justify-between gap-2">
-              <span className="truncate">{a.windows[0]?.title || a.appName}</span>
+            <li
+              key={a.appId}
+              className="flex items-center gap-1.5"
+              title={a.windows[0]?.title ? `${a.appName} · ${a.windows[0].title}` : a.appName}
+            >
+              <AppIcon appId={a.appId} name={a.appName} size={14} />
+              <span className="min-w-0 flex-1 truncate text-foreground/85">{a.appName}</span>
               <span className="shrink-0 tabular">{formatDuration(a.seconds)}</span>
             </li>
           ))}
@@ -787,17 +794,24 @@ function PlanDetails({
 function PaintMenu({
   sel,
   projects,
+  windows,
   onPick,
   onClose,
 }: {
   sel: { a: number; b: number; x: number; y: number };
   projects: Tag[];
+  windows: WindowSpan[];
   onPick: (projectId: string | null, note?: string) => void;
   onClose: () => void;
 }) {
   const [quick] = useState(() => quickProjects(projects));
   const [note, setNote] = useState("");
   const past = usePastNames();
+  const rangeEnd = Math.min(sel.b, Date.now());
+  const apps = useMemo(
+    () => blockWindows(windows, iso(sel.a), iso(rangeEnd)).filter((a) => a.appId !== "kum.idle" && a.seconds >= 10),
+    [windows, sel.a, rangeEnd],
+  );
   const chips = useMemo(() => {
     const q = note.trim().toLocaleLowerCase("tr");
     const unique = [...new Set(past.map((d) => d.trim()).filter(Boolean))];
@@ -832,13 +846,37 @@ function PaintMenu({
         className="fixed z-50 space-y-2 rounded-lg border bg-popover p-2.5 text-popover-foreground shadow-lg"
         style={{
           left: Math.min(sel.x + 12, window.innerWidth - width - 12),
-          top: Math.min(sel.y, window.innerHeight - 360),
+          top: Math.max(12, Math.min(sel.y, window.innerHeight - 440)),
           width,
         }}
       >
         <p className="px-1 text-xs text-muted-foreground tabular">
-          {time(sel.a)} – {time(Math.min(sel.b, Date.now()))} · boş alana yeni blok
+          {time(sel.a)} – {time(rangeEnd)} · boş alana yeni blok
         </p>
+        {apps.length > 0 && (
+          <div className="space-y-1 rounded-md border border-border/60 bg-muted/35 p-2">
+            <div className="text-[10.5px] font-medium text-muted-foreground">Bu aralıkta kullanılanlar</div>
+            <ul className="max-h-28 space-y-1 overflow-y-auto text-xs">
+              {apps.slice(0, 6).map((a) => {
+                const topTitle = a.windows[0]?.title?.trim();
+                return (
+                  <li
+                    key={a.appId}
+                    className="flex items-center gap-1.5"
+                    title={topTitle && topTitle !== a.appName ? `${a.appName} · ${topTitle}` : a.appName}
+                  >
+                    <AppIcon appId={a.appId} name={a.appName} size={14} />
+                    <span className="min-w-0 flex-1 truncate font-medium text-foreground/90">{a.appName}</span>
+                    <span className="shrink-0 text-muted-foreground tabular">{formatDuration(a.seconds)}</span>
+                  </li>
+                );
+              })}
+              {apps.length > 6 && (
+                <li className="text-[10.5px] text-muted-foreground">+{apps.length - 6} diğer uygulama</li>
+              )}
+            </ul>
+          </div>
+        )}
         <div className="space-y-1.5">
           <input
             value={note}
