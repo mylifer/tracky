@@ -111,10 +111,11 @@ pub fn set_finder_icon(app: &AppHandle, png: Option<&[u8]>, force: bool) {
     );
     if ok {
         log_info!("Finder simgesi güncellendi: {}", bundle.display());
-        // Finder'ı kapatmadan simge önbelleğini ve LaunchServices kaydını yenile.
+        // Kullanıcı Ayarlar'dan simge değiştirdiğinde (`force = true`) Dock önbelleğini de
+        // yenile (Dock pencereleri kapatmaz, simge tıklamaya gerek kalmadan hemen güncellenir).
+        // Açılışta (`force = false`) hiçbir sistem sürecine dokunulmaz.
         let app = app.clone();
         std::thread::spawn(move || {
-            clear_icon_services_cache(&[]);
             let _ = std::process::Command::new(
                 "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister",
             )
@@ -124,6 +125,8 @@ pub fn set_finder_icon(app: &AppHandle, png: Option<&[u8]>, force: bool) {
             let _ = std::process::Command::new("/usr/bin/touch")
                 .arg(&bundle)
                 .output();
+            let also: &'static [&'static str] = if force { &["Dock"] } else { &[] };
+            clear_icon_services_cache(also);
             let bundle_str = bundle.to_string_lossy().into_owned();
             let _ = app.run_on_main_thread(move || {
                 let ns = NSString::from_str(&bundle_str);
@@ -160,12 +163,21 @@ fn clear_icon_services_cache(also: &'static [&'static str]) {
             return;
         }
     };
-    let index = std::path::Path::new(&cache_dir).join("com.apple.iconservices");
+    let cache_root = std::path::Path::new(&cache_dir);
+    let index = cache_root.join("com.apple.iconservices");
     if let Err(e) = std::fs::remove_dir_all(&index)
         && e.kind() != std::io::ErrorKind::NotFound
     {
         // Açılışta iki sıfırlama aynı anda çalışabilir; servisler yine de yeniden başlasın.
         log_error!("simge önbelleği silinemedi: {e}");
+    }
+    if also.contains(&"Dock") {
+        let dock_cache = cache_root.join("com.apple.dock.iconcache");
+        if let Err(e) = std::fs::remove_file(&dock_cache)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            log_error!("Dock simge önbelleği silinemedi: {e}");
+        }
     }
     if let Err(e) = std::process::Command::new("/usr/bin/killall")
         .args(["iconservicesagent", "NotificationCenter", "usernoted"])
