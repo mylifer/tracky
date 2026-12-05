@@ -1,5 +1,5 @@
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Plus, Search, X } from "lucide-react";
+import { Plus, RefreshCw, Search, X } from "lucide-react";
 import { api, type AppIcon, type AppStatus, type PrivacySettings, type ShortcutStatus, type UsageTotal } from "../api";
 import { ErrorText, SettingBlock, SettingRow, SettingsGroup, ToggleRow } from "../components/settings";
 import { Badge } from "../components/ui/badge";
@@ -374,25 +374,44 @@ export default function Settings({
                     : "Görev çubuğunda görünür; kısayollarda Kobalt simgesi kalır."
                 }
               >
-                <div role="group" aria-label="Uygulama simgesi" className="flex flex-wrap justify-end gap-1">
-                  {APP_ICONS.map((icon) => {
-                    const selected = status.appIcon === icon.id;
-                    return (
-                      <button
-                        key={icon.id}
-                        type="button"
-                        aria-pressed={selected}
-                        onClick={() => api.setAppIcon(icon.id).then(onChange, (e) => setError(friendlyError(e)))}
-                        className={cn(
-                          "flex w-16 flex-col items-center gap-0.5 rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight text-muted-foreground hover:bg-accent hover:text-foreground",
-                          selected && "bg-accent font-medium text-foreground ring-1 ring-primary/40",
-                        )}
-                      >
-                        <img src={icon.src} alt="" className="size-10" />
-                        <span>{icon.label}</span>
-                      </button>
-                    );
-                  })}
+                <div className="flex flex-col items-end gap-2">
+                  <div role="group" aria-label="Uygulama simgesi" className="flex flex-wrap justify-end gap-1">
+                    {APP_ICONS.map((icon) => {
+                      const selected = status.appIcon === icon.id;
+                      return (
+                        <button
+                          key={icon.id}
+                          type="button"
+                          aria-pressed={selected}
+                          onClick={() => api.setAppIcon(icon.id).then(onChange, (e) => setError(friendlyError(e)))}
+                          className={cn(
+                            "flex w-16 flex-col items-center gap-0.5 rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight text-muted-foreground hover:bg-accent hover:text-foreground",
+                            selected && "bg-accent font-medium text-foreground ring-1 ring-primary/40",
+                          )}
+                        >
+                          <img src={icon.src} alt="" className="size-10" />
+                          <span>{icon.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {mac && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-7 px-2 text-xs"
+                      title="Açık Finder pencerelerini yeniden başlatarak /Applications simgesini yeniler."
+                      onClick={() =>
+                        api.refreshFinderIcons().then(
+                          () => toast("Finder simge önbelleği yenilendi."),
+                          (e) => setError(friendlyError(e)),
+                        )
+                      }
+                    >
+                      <RefreshCw className="size-3" />
+                      Finder’ı yenile
+                    </Button>
+                  )}
                 </div>
               </SettingRow>
             </SettingsGroup>
