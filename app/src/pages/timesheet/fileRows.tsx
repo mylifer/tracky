@@ -361,7 +361,7 @@ export function FileRowItem({
             save(next);
           }}
         >
-          <SelectTrigger size="sm" className="h-7 text-xs" aria-label="Tür">
+          <SelectTrigger size="sm" className="h-7 w-full text-xs" aria-label="Tür">
             <SelectValue placeholder="Tür" />
           </SelectTrigger>
           <SelectContent>
@@ -390,7 +390,7 @@ export function FileRowItem({
               save(next);
             }}
           >
-            <SelectTrigger size="sm" className="h-7 min-w-0 text-xs" aria-label="Taraf">
+            <SelectTrigger size="sm" className="h-7 w-full min-w-0 text-xs" aria-label="Taraf">
               <SelectValue placeholder="Taraf seç" />
             </SelectTrigger>
             <SelectContent>
@@ -421,7 +421,7 @@ export function FileRowItem({
             save(next);
           }}
         >
-          <SelectTrigger size="sm" className="h-7 min-w-0 text-xs" aria-label="Birim">
+          <SelectTrigger size="sm" className="h-7 w-full min-w-0 text-xs" aria-label="Birim">
             <SelectValue placeholder="Birim seç" />
           </SelectTrigger>
           <SelectContent>
