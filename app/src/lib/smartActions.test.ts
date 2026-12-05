@@ -1,0 +1,117 @@
+import { describe, expect, it } from "vitest";
+import type { Tag } from "../api";
+import { formatDurationLabel, formatMinutes, parseSmartAction } from "./smartActions";
+
+const PROJECTS: Tag[] = [
+  { id: "p1", name: "Trumore", kind: "project", color: 1, archived: false },
+  { id: "p2", name: "Togg Mobil", kind: "project", color: 2, archived: false },
+  { id: "p3", name: "Kum", kind: "project", color: 3, archived: false },
+];
+
+// 5 Aralık 2026 Cumartesi
+const NOW = new Date(2026, 11, 5);
+
+describe("parseSmartAction", () => {
+  it("parses plan block with time range, project, and description", () => {
+    const a = parseSmartAction("bugün 14-15 Trumore tasarım toplantısı", PROJECTS, NOW);
+    expect(a).toEqual({
+      kind: "add-plan",
+      dateIso: "2026-12-05",
+      dayLabel: "Bugün",
+      startMin: 14 * 60,
+      endMin: 15 * 60,
+      project: PROJECTS[0],
+      note: "tasarım toplantısı",
+    });
+  });
+
+  it("parses plan block with minutes, yesterday, and multi-word project", () => {
+    const a = parseSmartAction("dün 09:30-11:15 Togg Mobil sprint planlama ekle", PROJECTS, NOW);
+    expect(a).toEqual({
+      kind: "add-plan",
+      dateIso: "2026-12-04",
+      dayLabel: expect.stringContaining("Dün"),
+      startMin: 9 * 60 + 30,
+      endMin: 11 * 60 + 15,
+      project: PROJECTS[1],
+      note: "sprint planlama",
+    });
+  });
+
+  it("ignores invalid time range where end <= start", () => {
+    expect(parseSmartAction("15-14 Trumore toplantı", PROJECTS, NOW)).toBeNull();
+  });
+
+  it("parses assign-recent with minutes and hours", () => {
+    expect(parseSmartAction("son 30 dk Trumore", PROJECTS, NOW)).toEqual({
+      kind: "assign-recent",
+      minutes: 30,
+      project: PROJECTS[0],
+    });
+    expect(parseSmartAction("son 1,5 saat Kum", PROJECTS, NOW)).toEqual({
+      kind: "assign-recent",
+      minutes: 90,
+      project: PROJECTS[2],
+    });
+  });
+
+  it("parses custom pause durations in both word orders", () => {
+    expect(parseSmartAction("20 dk duraklat", PROJECTS, NOW)).toEqual({
+      kind: "pause",
+      minutes: 20,
+    });
+    expect(parseSmartAction("duraklat 2 saat", PROJECTS, NOW)).toEqual({
+      kind: "pause",
+      minutes: 120,
+    });
+    expect(parseSmartAction("45 dakika mola", PROJECTS, NOW)).toEqual({
+      kind: "pause",
+      minutes: 45,
+    });
+  });
+
+  it("parses timesheet send / open shortcuts", () => {
+    expect(parseSmartAction("dünü sheets'e gönder", PROJECTS, NOW)).toEqual({
+      kind: "go-timesheet",
+      dateIso: "2026-12-04",
+      dayLabel: expect.stringContaining("Dün"),
+    });
+    expect(parseSmartAction("bugünü gönder", PROJECTS, NOW)).toEqual({
+      kind: "go-timesheet",
+      dateIso: "2026-12-05",
+      dayLabel: "Bugün",
+    });
+  });
+
+  it("parses direct day navigation (yesterday, weekday, Turkish month date)", () => {
+    expect(parseSmartAction("düne git", PROJECTS, NOW)).toEqual({
+      kind: "go-day",
+      dateIso: "2026-12-04",
+      dayLabel: expect.stringContaining("Dün"),
+    });
+    // 5 Aralık 2026 Cumartesi -> son Pazartesi 30 Kasım 2026
+    expect(parseSmartAction("pazartesi", PROJECTS, NOW)).toEqual({
+      kind: "go-day",
+      dateIso: "2026-11-30",
+      dayLabel: expect.stringContaining("Pazartesi"),
+    });
+    expect(parseSmartAction("1 aralık", PROJECTS, NOW)).toEqual({
+      kind: "go-day",
+      dateIso: "2026-12-01",
+      dayLabel: expect.any(String),
+    });
+  });
+
+  it("does not hijack natural-language questions as day navigation", () => {
+    expect(parseSmartAction("dün kaç saat", PROJECTS, NOW)).toBeNull();
+    expect(parseSmartAction("bugün toplantı", PROJECTS, NOW)).toBeNull();
+    expect(parseSmartAction("bu ay kalan bütçe", PROJECTS, NOW)).toBeNull();
+  });
+
+  it("formats minutes and durations cleanly", () => {
+    expect(formatMinutes(9 * 60 + 5)).toBe("09:05");
+    expect(formatDurationLabel(30)).toBe("30 dakika");
+    expect(formatDurationLabel(60)).toBe("1 saat");
+    expect(formatDurationLabel(90)).toBe("1 sa 30 dk");
+  });
+});

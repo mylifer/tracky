@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react
 import { RotateCw } from "lucide-react";
 import { api, type AppStatus, type Tag, type TrackingStatus } from "./api";
 import { appCommands } from "./appCommands";
+import { ANCHOR_KEY as TS_ANCHOR_KEY, MODE_KEY as TS_MODE_KEY } from "./pages/timesheet/shared";
 import ReportView from "./components/ReportView";
 import { Sidebar, useSidebarBadges } from "./components/Sidebar";
 import Toolbar from "./components/Toolbar";
@@ -159,6 +160,7 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
   const [tracking, setTracking] = useState<TrackingStatus>(status.tracking);
   const [update, setUpdate] = useUpdate();
   const [palette, setPalette] = useState(false);
+  const [tsKey, setTsKey] = useState(0);
   const [history, setHistory] = useState(false);
   /** "Son süreyi ata" açık mı; kısayoldan ya da menü çubuğundan açıldıysa `outside`. */
   const [assignRecent, setAssignRecent] = useState<{ outside: boolean } | null>(null);
@@ -341,6 +343,11 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
     refresh();
   }
 
+  async function changeIcon(icon: AppStatus["appIcon"]) {
+    await api.setAppIcon(icon).catch(() => {});
+    refresh();
+  }
+
   const commands = useMemo<Command[]>(
     () =>
       appCommands({
@@ -352,6 +359,8 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
         paused: tracking.paused,
         togglePause,
         changeTheme,
+        changeIcon,
+        isMac,
         projects,
         searchProject: (name) => {
           setSearch({ query: name, days: 30 });
@@ -360,7 +369,7 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
       }),
     // Palet açıkken güncel durum yeterli; her çizimde yeniden kurmak ucuz.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [tracking.paused, projects, day, week, month, view],
+    [tracking.paused, projects, day, week, month, view, isMac],
   );
 
   const title =
@@ -445,6 +454,7 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
             ) : view === "timesheet" ? (
               // Zaman çizelgesi üst çubuğu kendisi çizer (dönem ve görünüm denetimleriyle).
               <Timesheet
+                key={tsKey}
                 onOpenDay={(iso) => {
                   setDay(iso);
                   setView("day");
@@ -517,6 +527,21 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
         open={palette}
         onClose={() => setPalette(false)}
         commands={commands}
+        projects={projects}
+        onOpenDay={(iso) => {
+          setDay(iso);
+          setView("day");
+        }}
+        onOpenTimesheetDay={(iso) => {
+          try {
+            localStorage.setItem(TS_ANCHOR_KEY, iso);
+            localStorage.setItem(TS_MODE_KEY, "day");
+          } catch {
+            /* depolama kapalı */
+          }
+          setTsKey((k) => k + 1);
+          setView("timesheet");
+        }}
         onSearch={(query) => {
           setSearch({ query, days: 30 });
           setView("search");

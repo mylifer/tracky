@@ -1,0 +1,307 @@
+import type { Tag } from "../api";
+import { addDays, isoDate, today } from "./dates";
+import { fold } from "./search";
+
+export type SmartAction =
+  | {
+      kind: "add-plan";
+      dateIso: string;
+      dayLabel: string;
+      startMin: number;
+      endMin: number;
+      project: Tag;
+      note: string;
+    }
+  | {
+      kind: "assign-recent";
+      minutes: number;
+      project: Tag;
+    }
+  | {
+      kind: "pause";
+      minutes: number;
+    }
+  | {
+      kind: "go-timesheet";
+      dateIso: string;
+      dayLabel: string;
+    }
+  | {
+      kind: "go-day";
+      dateIso: string;
+      dayLabel: string;
+    };
+
+const MONTHS_TR: Record<string, number> = {
+  ocak: 0,
+  subat: 1,
+  mart: 2,
+  nisan: 3,
+  mayis: 4,
+  haziran: 5,
+  temmuz: 6,
+  agustos: 7,
+  eylul: 8,
+  ekim: 9,
+  kasim: 10,
+  aralik: 11,
+};
+
+const WEEKDAYS_TR: Record<string, { jsDay: number; label: string }> = {
+  pazar: { jsDay: 0, label: "Pazar" },
+  pazartesi: { jsDay: 1, label: "Pazartesi" },
+  sali: { jsDay: 2, label: "Salı" },
+  carsamba: { jsDay: 3, label: "Çarşamba" },
+  persembe: { jsDay: 4, label: "Perşembe" },
+  cuma: { jsDay: 5, label: "Cuma" },
+  cumartesi: { jsDay: 6, label: "Cumartesi" },
+};
+
+const QUESTION_WORDS = ["kac", "sure", "butce", "fatura", "gelir", "kdv", "en cok", "kalan"];
+
+export function formatMinutes(min: number): string {
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+}
+
+export function formatDurationLabel(minutes: number): string {
+  if (minutes % 60 === 0) return `${minutes / 60} saat`;
+  if (minutes > 60) return `${Math.floor(minutes / 60)} sa ${minutes % 60} dk`;
+  return `${minutes} dakika`;
+}
+
+function fmtShortDay(d: Date): string {
+  return d.toLocaleDateString("tr-TR", { day: "numeric", month: "short" });
+}
+
+function parseClock(hStr: string, mStr?: string): number | null {
+  const h = Number(hStr);
+  const m = mStr ? Number(mStr) : 0;
+  if (!Number.isInteger(h) || !Number.isInteger(m)) return null;
+  if (h < 0 || h > 24 || m < 0 || m > 59) return null;
+  if (h === 24 && m > 0) return null;
+  return h * 60 + m;
+}
+
+/** Verilen metinde en uzun eşleşen projeyi bulur (Türkçe karakter duyarsız, sözcük sınırı öncelikli). */
+function findProject(folded: string, projects: Tag[]): { project: Tag; index: number; length: number } | null {
+  const sorted = [...projects]
+    .filter((p) => p.kind === "project" && p.name.trim().length > 0)
+    .sort((a, b) => b.name.length - a.name.length);
+  for (const p of sorted) {
+    const needle = fold(p.name.trim());
+    const idx = folded.indexOf(needle);
+    if (idx < 0) continue;
+    const before = idx === 0 ? " " : folded[idx - 1];
+    const after = idx + needle.length >= folded.length ? " " : folded[idx + needle.length];
+    const boundary = !/[a-z0-9]/.test(before) && !/[a-z0-9]/.test(after);
+    if (boundary || needle.length >= 3) {
+      return { project: p, index: idx, length: needle.length };
+    }
+  }
+  return null;
+}
+
+type DayMatch = { dateIso: string; label: string; tokenRe?: RegExp };
+
+function detectDay(folded: string, now: Date): DayMatch | null {
+  if (/\bbugun(?:u|e|un|ki)?\b/.test(folded)) {
+    return { dateIso: isoDate(now), label: "Bugün", tokenRe: /\bbugun(?:u|e|un|ki)?\b/g };
+  }
+  if (/\bdun(?:u|e|un|ki)?\b/.test(folded)) {
+    const d = addDays(now, -1);
+    return { dateIso: isoDate(d), label: `Dün (${fmtShortDay(d)})`, tokenRe: /\bdun(?:u|e|un|ki)?\b/g };
+  }
+  if (/\byarin(?:i|a|in|ki)?\b/.test(folded)) {
+    const d = addDays(now, 1);
+    return { dateIso: isoDate(d), label: `Yarın (${fmtShortDay(d)})`, tokenRe: /\byarin(?:i|a|in|ki)?\b/g };
+  }
+  const isoMatch = folded.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
+  if (isoMatch) {
+    const d = new Date(`${isoMatch[1]}T00:00:00`);
+    if (!Number.isNaN(+d)) {
+      return {
+        dateIso: isoMatch[1],
+        label: fmtShortDay(d),
+        tokenRe: new RegExp(`\\b${isoMatch[1]}\\b`, "g"),
+      };
+    }
+  }
+  const dmMatch = folded.match(
+    /\b(\d{1,2})\s+(ocak|subat|mart|nisan|mayis|haziran|temmuz|agustos|eylul|ekim|kasim|aralik)\b/,
+  );
+  if (dmMatch) {
+    const day = Number(dmMatch[1]);
+    const month = MONTHS_TR[dmMatch[2]];
+    if (day >= 1 && day <= 31 && month !== undefined) {
+      const d = new Date(now.getFullYear(), month, day);
+      if (d.getMonth() === month && d.getDate() === day) {
+        return {
+          dateIso: isoDate(d),
+          label: fmtShortDay(d),
+          tokenRe: new RegExp(`\\b${dmMatch[1]}\\s+${dmMatch[2]}\\b`, "g"),
+        };
+      }
+    }
+  }
+  for (const [key, info] of Object.entries(WEEKDAYS_TR)) {
+    const re = new RegExp(`\\b${key}(?:ye|ya|yi|yu|e|a|i|u|gunu|gunune)?\\b`, "g");
+    if (re.test(folded)) {
+      const diff = (now.getDay() - info.jsDay + 7) % 7;
+      const d = addDays(now, -diff);
+      return {
+        dateIso: isoDate(d),
+        label: `${info.label} (${fmtShortDay(d)})`,
+        tokenRe: new RegExp(`\\b${key}(?:ye|ya|yi|yu|e|a|i|u|gunu|gunune)?\\b`, "g"),
+      };
+    }
+  }
+  return null;
+}
+
+function parseDurationMinutes(amountStr: string, unit: string): number | null {
+  const num = Number(amountStr.replace(",", "."));
+  if (!Number.isFinite(num) || num <= 0) return null;
+  const u = fold(unit);
+  const mins = u.startsWith("s") ? Math.round(num * 60) : Math.round(num);
+  return Math.max(1, Math.min(480, mins));
+}
+
+/**
+ * ⌘K komut paletinde yazılan Türkçe doğal dil komutlarını ayrıştırır.
+ * Örnekler:
+ * - "14-15 Trumore toplantı" / "dün 09:30-11 Togg sprint"
+ * - "son 30 dk Trumore" / "son 1 saat Kum"
+ * - "20 dk duraklat" / "duraklat 45 dk"
+ * - "dünü sheets'e gönder"
+ * - "düne git" / "pazartesi" / "5 aralık"
+ */
+export function parseSmartAction(raw: string, projects: Tag[], now: Date = today()): SmartAction | null {
+  const trimmed = raw.trim();
+  if (trimmed.length < 3) return null;
+  const folded = fold(trimmed);
+
+  // 1. Plan bloğu ekleme: saat aralığı + proje (+ isteğe bağlı gün ve açıklama)
+  const rangeRe = /\b(\d{1,2})(?::(\d{2}))?\s*(?:-|–|—|\bile\b)\s*(\d{1,2})(?::(\d{2}))?\b/;
+  const rangeMatch = folded.match(rangeRe);
+  if (rangeMatch) {
+    const startMin = parseClock(rangeMatch[1], rangeMatch[2]);
+    const endMin = parseClock(rangeMatch[3], rangeMatch[4]);
+    if (startMin !== null && endMin !== null && endMin > startMin) {
+      const proj = findProject(folded, projects);
+      if (proj) {
+        const day = detectDay(folded, now) ?? { dateIso: isoDate(now), label: "Bugün" };
+        // Orijinal metinden tarih, saat aralığı, proje adı ve yardımcı fiilleri temizleyerek açıklamayı çıkar.
+        const rawTokens = trimmed.split(/\s+/);
+        const projWords = new Set(fold(proj.project.name).split(/\s+/));
+        const kept: string[] = [];
+        const rangeCompact = rangeMatch[0];
+        let skipNext = false;
+        for (let i = 0; i < rawTokens.length; i++) {
+          if (skipNext) {
+            skipNext = false;
+            continue;
+          }
+          const tok = rawTokens[i];
+          const ft = fold(tok);
+          // Saat aralığı tek token ("14-15") ya da üç token ("14 ile 15" / "14 - 15") olabilir.
+          if (rangeRe.test(ft)) continue;
+          if (
+            i + 2 < rawTokens.length &&
+            rangeRe.test(fold(`${rawTokens[i]} ${rawTokens[i + 1]} ${rawTokens[i + 2]}`))
+          ) {
+            i += 2;
+            continue;
+          }
+          if (day.tokenRe && day.tokenRe.test(ft)) {
+            day.tokenRe.lastIndex = 0;
+            continue;
+          }
+          if (
+            i + 1 < rawTokens.length &&
+            day.tokenRe &&
+            day.tokenRe.test(fold(`${rawTokens[i]} ${rawTokens[i + 1]}`))
+          ) {
+            day.tokenRe.lastIndex = 0;
+            skipNext = true;
+            continue;
+          }
+          if (projWords.has(ft.replace(/[.,;:!?'"()]+$/g, ""))) continue;
+          if (/^(ekle|planla|plan|blogu|blok|olustur|yaz|kaydet)$/.test(ft)) continue;
+          if (ft === rangeCompact) continue;
+          kept.push(tok);
+        }
+        return {
+          kind: "add-plan",
+          dateIso: day.dateIso,
+          dayLabel: day.label,
+          startMin,
+          endMin,
+          project: proj.project,
+          note: kept.join(" ").trim(),
+        };
+      }
+    }
+  }
+
+  // 2. Son süreyi projeye ata: "son 30 dk Trumore", "son 1 saat Togg"
+  const recentMatch = folded.match(/\bson\s+(\d+(?:[.,]\d+)?)\s*(dk|dakika|saat|sa|s)\b/);
+  if (recentMatch) {
+    const minutes = parseDurationMinutes(recentMatch[1], recentMatch[2]);
+    const proj = findProject(folded, projects);
+    if (minutes && proj) {
+      return {
+        kind: "assign-recent",
+        minutes: Math.max(5, minutes),
+        project: proj.project,
+      };
+    }
+  }
+
+  // 3. Özel süreyle duraklat: "20 dk duraklat", "duraklat 45 dk", "2 saat mola"
+  if (/\b(duraklat|mola|dur)\b/.test(folded)) {
+    const durMatch = folded.match(/\b(\d+(?:[.,]\d+)?)\s*(dk|dakika|saat|sa|s)\b/);
+    if (durMatch) {
+      const minutes = parseDurationMinutes(durMatch[1], durMatch[2]);
+      if (minutes) {
+        return { kind: "pause", minutes };
+      }
+    }
+  }
+
+  // 4. Zaman çizelgesini aç / Sheets'e gönder: "dünü sheets'e gönder", "bugünü gönder"
+  if (
+    /\b(gonder|aktar)\b/.test(folded) ||
+    (/\b(sheets?e?|cizelge\w*)\b/.test(folded) && /\b(dun\w*|bugun\w*)\b/.test(folded))
+  ) {
+    const day = detectDay(folded, now) ?? { dateIso: isoDate(now), label: "Bugün" };
+    return {
+      kind: "go-timesheet",
+      dateIso: day.dateIso,
+      dayLabel: day.label,
+    };
+  }
+
+  // 5. Belirli bir güne git: "düne git", "pazartesi", "5 aralık", "2026-12-01"
+  const isQuestion = QUESTION_WORDS.some((w) => folded.includes(w)) || /\b(saat|toplanti)\b/.test(folded);
+  if (!isQuestion) {
+    const day = detectDay(folded, now);
+    if (day) {
+      // Sadece tarih/gün + isteğe bağlı "git" / "ac" / "goster" içeriyorsa (proje/arama sorgusuyla çakışmasın)
+      const leftover = folded
+        .replace(day.tokenRe ?? /$^/, "")
+        .replace(/\b(git|ac|goster|gunu|gunune|gun)\b/g, "")
+        .trim();
+      if (leftover.length === 0) {
+        return {
+          kind: "go-day",
+          dateIso: day.dateIso,
+          dayLabel: day.label,
+        };
+      }
+    }
+  }
+
+  return null;
+}

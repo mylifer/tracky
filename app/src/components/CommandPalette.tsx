@@ -1,6 +1,19 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { CornerDownLeft, Search, Sparkles } from "lucide-react";
+import {
+  CalendarDays,
+  CalendarPlus,
+  ClockArrowDown,
+  CornerDownLeft,
+  FileSpreadsheet,
+  Pause,
+  Search,
+  Sparkles,
+} from "lucide-react";
+import { api, type Tag } from "../api";
+import { friendlyError, toast } from "../lib/feedback";
+import { announceAssigned, draw, fromApi, toApi } from "../lib/plan";
 import { fold } from "../lib/search";
+import { formatDurationLabel, formatMinutes, parseSmartAction, type SmartAction } from "../lib/smartActions";
 import { answerSmartQuery, looksLikeSmartQuery, type SmartAnswer } from "../lib/smartQuery";
 import { cn } from "../lib/utils";
 
@@ -41,11 +54,17 @@ export function CommandPalette({
   open,
   onClose,
   commands,
+  projects = [],
+  onOpenDay,
+  onOpenTimesheetDay,
   onSearch,
 }: {
   open: boolean;
   onClose: () => void;
   commands: Command[];
+  projects?: Tag[];
+  onOpenDay?: (dateIso: string) => void;
+  onOpenTimesheetDay?: (dateIso: string) => void;
   /** Yazılanı pencere başlıklarında ara. */
   onSearch: (query: string) => void;
 }) {
@@ -54,6 +73,8 @@ export function CommandPalette({
   const [answer, setAnswer] = useState<SmartAnswer | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
+
+  const smartAction = useMemo(() => parseSmartAction(query, projects), [query, projects]);
 
   useEffect(() => {
     if (open) {
@@ -67,7 +88,9 @@ export function CommandPalette({
 
   // Doğal dille soru sorulduğunda (ör. "bu ay kaç saat", "kalan bütçe", "geçen ay ADBA") anlık yanıt.
   useEffect(() => {
-    if (!open || !looksLikeSmartQuery(query)) {
+    const isActionOnly =
+      smartAction?.kind === "add-plan" || smartAction?.kind === "assign-recent" || smartAction?.kind === "pause";
+    if (!open || isActionOnly || !looksLikeSmartQuery(query)) {
       setAnswer(null);
       return;
     }
@@ -82,7 +105,7 @@ export function CommandPalette({
       live = false;
       clearTimeout(id);
     };
-  }, [open, query]);
+  }, [open, query, smartAction]);
 
   const results = useMemo(() => {
     const q = fold(query.trim());
@@ -91,6 +114,9 @@ export function CommandPalette({
       .filter((r) => r.s > 0)
       .sort((a, b) => (q ? b.s - a.s : 0))
       .map((r) => r.c);
+    if (smartAction) {
+      found.unshift(buildSmartCommand(smartAction, onOpenDay, onOpenTimesheetDay));
+    }
     if (query.trim()) {
       found.push({
         id: "search",
@@ -101,7 +127,7 @@ export function CommandPalette({
       });
     }
     return found;
-  }, [commands, query, onSearch]);
+  }, [commands, query, onSearch, smartAction, onOpenDay, onOpenTimesheetDay]);
 
   useEffect(() => setActive(0), [query]);
   useEffect(() => {
@@ -132,7 +158,7 @@ export function CommandPalette({
             ref={input}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Sayfa, proje ara ya da soru sor (ör. bu ay kaç saat, kalan bütçe)…"
+            placeholder="Sayfa, komut ya da soru (ör. 14-15 Trumore toplantı, son 30 dk, bu ay kaç saat)…"
             className="h-12 min-w-0 flex-1 bg-transparent text-[14px] outline-none placeholder:text-muted-foreground"
             aria-label="Komut ara"
             onKeyDown={(e) => {
@@ -222,4 +248,124 @@ export function CommandPalette({
       </div>
     </div>
   );
+}
+
+/** Doğal dille ayrıştırılmış eylemi doğrudan çalıştırılabilir komut satırına çevirir. */
+function buildSmartCommand(
+  action: SmartAction,
+  onOpenDay?: (dateIso: string) => void,
+  onOpenTimesheetDay?: (dateIso: string) => void,
+): Command {
+  switch (action.kind) {
+    case "add-plan": {
+      const rangeText = `${formatMinutes(action.startMin)}–${formatMinutes(action.endMin)}`;
+      const noteSuffix = action.note ? ` · ${action.note}` : "";
+      return {
+        id: "smart:add-plan",
+        label: `Plan ekle: ${action.project.name} (${action.dayLabel} ${rangeText})${noteSuffix}`,
+        group: "Hızlı eylem",
+        icon: <CalendarPlus />,
+        run: () => {
+          const dayStart = new Date(`${action.dateIso}T00:00:00`);
+          const dayEnd = new Date(dayStart.getTime() + 86_400_000);
+          const startMs = dayStart.getTime() + action.startMin * 60_000;
+          const endMs = dayStart.getTime() + action.endMin * 60_000;
+          const rangeStartIso = dayStart.toISOString();
+          const rangeEndIso = dayEnd.toISOString();
+          api
+            .getPlan(rangeStartIso, rangeEndIso)
+            .then((existing) => {
+              const next = draw(existing.map(fromApi), startMs, endMs, action.project.id, action.note);
+              return api.savePlan(rangeStartIso, rangeEndIso, next.map(toApi), []);
+            })
+            .then((res) => {
+              announceAssigned({ start: startMs, end: endMs, projectId: action.project.id });
+              const msg = `Plan eklendi: ${action.project.name} (${rangeText})`;
+              if (res.undo) void api.labelUndo(res.undo, msg);
+              toast(msg, {
+                tone: "success",
+                action: res.undo
+                  ? {
+                      label: "Geri al",
+                      run: () => {
+                        void api.undo(res.undo).then(
+                          () => toast("Plan bloğu geri alındı"),
+                          (e) => toast(friendlyError(e), { tone: "error" }),
+                        );
+                      },
+                    }
+                  : undefined,
+              });
+              onOpenDay?.(action.dateIso);
+            })
+            .catch((e) => toast(friendlyError(e), { tone: "error" }));
+        },
+      };
+    }
+    case "assign-recent": {
+      const dur = formatDurationLabel(action.minutes);
+      return {
+        id: "smart:assign-recent",
+        label: `Son ${dur} → ${action.project.name} projesine ata`,
+        group: "Hızlı eylem",
+        icon: <ClockArrowDown />,
+        run: () => {
+          const now = Date.now();
+          const start = now - action.minutes * 60_000;
+          api
+            .setRangeProject(new Date(start).toISOString(), new Date(now).toISOString(), action.project.id)
+            .then((res) => {
+              const msg = `Son ${dur} → ${action.project.name}`;
+              if (res.undo) void api.labelUndo(res.undo, msg);
+              toast(msg, {
+                tone: "success",
+                action: res.undo
+                  ? {
+                      label: "Geri al",
+                      run: () => {
+                        void api.undo(res.undo).then(
+                          () => toast("Atama geri alındı"),
+                          (e) => toast(friendlyError(e), { tone: "error" }),
+                        );
+                      },
+                    }
+                  : undefined,
+              });
+            })
+            .catch((e) => toast(friendlyError(e), { tone: "error" }));
+        },
+      };
+    }
+    case "pause": {
+      const dur = formatDurationLabel(action.minutes);
+      return {
+        id: "smart:pause",
+        label: `Takibi ${dur} duraklat`,
+        group: "Hızlı eylem",
+        icon: <Pause />,
+        run: () => {
+          api.pauseFor(action.minutes).then(
+            () => toast(`Takip ${dur} duraklatıldı`, { tone: "success" }),
+            (e) => toast(friendlyError(e), { tone: "error" }),
+          );
+        },
+      };
+    }
+    case "go-timesheet":
+      return {
+        id: "smart:go-timesheet",
+        label: `Zaman çizelgesinde aç: ${action.dayLabel}`,
+        group: "Hızlı eylem",
+        icon: <FileSpreadsheet />,
+        run: () => onOpenTimesheetDay?.(action.dateIso),
+      };
+    case "go-day":
+      return {
+        id: "smart:go-day",
+        label: `Güne git: ${action.dayLabel}`,
+        group: "Hızlı eylem",
+        icon: <CalendarDays />,
+        run: () => onOpenDay?.(action.dateIso),
+      };
+  }
 }
