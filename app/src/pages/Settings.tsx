@@ -58,8 +58,11 @@ const IDLE_MAX_OPTIONS = [60, 120, 180, 240, 360, 480];
 
 /** Uygulama simgesi seçenekleri; görseller `public/` altında. */
 const APP_ICONS: { id: AppIcon; label: string; src: string }[] = [
-  { id: "kum", label: "Kum", src: "/icon.png" },
   { id: "kobalt", label: "Kobalt", src: "/icon-kobalt.png" },
+  { id: "kobalt-solid", label: "Kobalt Düz", src: "/icon-kobalt-solid.png" },
+  { id: "kum", label: "Kum", src: "/icon.png" },
+  { id: "kum-solid", label: "Kum Düz", src: "/icon-kum-solid.png" },
+  { id: "siyah", label: "Siyah", src: "/icon-siyah.png" },
 ];
 
 function scrollTo(id: string) {
@@ -367,11 +370,11 @@ export default function Settings({
                 label="Uygulama simgesi"
                 hint={
                   mac
-                    ? "Dock’ta, Finder’da ve uygulama değiştiricide görünür."
-                    : "Görev çubuğunda görünür; kısayollarda Kum simgesi kalır."
+                    ? "Dock’ta ve uygulama değiştiricide anında güncellenir. Paket varsayılanı Kobalt’tır."
+                    : "Görev çubuğunda görünür; kısayollarda Kobalt simgesi kalır."
                 }
               >
-                <div role="group" aria-label="Uygulama simgesi" className="flex gap-1">
+                <div role="group" aria-label="Uygulama simgesi" className="flex flex-wrap justify-end gap-1">
                   {APP_ICONS.map((icon) => {
                     const selected = status.appIcon === icon.id;
                     return (
@@ -381,12 +384,12 @@ export default function Settings({
                         aria-pressed={selected}
                         onClick={() => api.setAppIcon(icon.id).then(onChange, (e) => setError(friendlyError(e)))}
                         className={cn(
-                          "flex w-14 flex-col items-center gap-0.5 rounded-lg py-1 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground",
+                          "flex w-16 flex-col items-center gap-0.5 rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight text-muted-foreground hover:bg-accent hover:text-foreground",
                           selected && "bg-accent font-medium text-foreground ring-1 ring-primary/40",
                         )}
                       >
                         <img src={icon.src} alt="" className="size-10" />
-                        {icon.label}
+                        <span>{icon.label}</span>
                       </button>
                     );
                   })}

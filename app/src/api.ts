@@ -40,11 +40,11 @@ export type AppStatus = {
   onboarded: boolean;
   autostart: boolean;
   theme: "system" | "light" | "dark";
-  /** Uygulama simgesi: "kum" (varsayılan) ya da "kobalt"; cihaza özgü. */
+  /** Uygulama simgesi: "kobalt" (varsayılan), "kum", "kobalt-solid", "kum-solid" ya da "siyah"; cihaza özgü. */
   appIcon: AppIcon;
   tracking: TrackingStatus;
 };
-export type AppIcon = "kum" | "kobalt";
+export type AppIcon = "kobalt" | "kum" | "kobalt-solid" | "kum-solid" | "siyah";
 export type UsageTotal = { key: string; label: string; seconds: number };
 
 export type TagKind = "category" | "project";
