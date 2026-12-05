@@ -523,6 +523,7 @@ export default function Timesheet({
       sheet={sheet}
       projects={projects}
       parties={partyList}
+      quickDetails={details.slice(0, 6)}
       onOpenDay={onOpenDay}
       onReviewDay={onReviewDay}
       run={run}
