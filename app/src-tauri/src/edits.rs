@@ -8,7 +8,7 @@ use std::sync::Mutex;
 
 use chrono::{DateTime, Days, NaiveDate, Utc};
 use serde::Serialize;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tracky_core::inbox::{RulePreview, Unassigned};
 use tracky_core::learn::RuleCandidate;
 use tracky_core::store::EditSnapshot;
@@ -190,8 +190,63 @@ impl Edited {
     }
 }
 
+pub const AUTO_LEARN_KEY: &str = "auto_learn_rules";
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoLearnedRule {
+    pub rule_id: String,
+    pub undo: u64,
+    pub key: String,
+    pub pattern: String,
+    pub project_name: String,
+}
+
+fn auto_learn_enabled(store: &Store) -> bool {
+    store
+        .setting::<bool>(AUTO_LEARN_KEY)
+        .ok()
+        .flatten()
+        .unwrap_or(true)
+}
+
+/// Yüksek güvenli bir adayı otomatik kural olarak kaydeder ve arayüze bildirir.
+fn commit_auto_learned(
+    app: &AppHandle,
+    store: &Store,
+    candidate: &RuleCandidate,
+) -> Option<AutoLearnedRule> {
+    let mut rule = candidate.rule();
+    rule.id = uuid::Uuid::new_v4().to_string();
+    if let Err(e) = store.upsert_rule(&rule) {
+        log_error!("otomatik kural kaydedilemedi: {e}");
+        return None;
+    }
+    let undo = record(app, vec![UndoOp::AddedRule(rule.id.clone())]);
+    let label = format!(
+        "Otomatik kural: \"{}\" → {}",
+        candidate.pattern, candidate.project_name
+    );
+    app.state::<UndoLog>().label(undo, label);
+    let payload = AutoLearnedRule {
+        rule_id: rule.id,
+        undo,
+        key: candidate.key.clone(),
+        pattern: candidate.pattern.clone(),
+        project_name: candidate.project_name.clone(),
+    };
+    log_info!(
+        "otomatik kural öğrenildi: \"{}\" → {}",
+        payload.pattern,
+        payload.project_name
+    );
+    let _ = app.emit("auto-learned-rule", &payload);
+    Some(payload)
+}
+
 /// Elle `project_id` projesine atamadan sonra önerilecek kural (`[from, to)` içinde, `ids`
-/// verilirse yalnızca o oturumlar). Öneri isteğe bağlıdır: hesaplanamazsa atama yine başarılı.
+/// verilirse yalnızca o oturumlar). Otomatik öğrenme açıksa ve aday yüksek güvenliyse kuralı
+/// doğrudan ekler ve bildirim gönderir; değilse elle onay için öneri döndürür.
 pub fn rule_suggestion_after(
     app: &AppHandle,
     project_id: Option<&str>,
@@ -200,10 +255,48 @@ pub fn rule_suggestion_after(
     ids: Option<&[uuid::Uuid]>,
 ) -> Option<RuleCandidate> {
     let project = project_id.filter(|p| *p != NO_PROJECT)?;
-    lock(&app.state::<Shared>().store)
+    let shared = app.state::<Shared>();
+    let store = lock(&shared.store);
+    let candidate = store
         .rule_suggestion_after(Utc::now(), project, from, to, ids)
         .ok()
-        .flatten()
+        .flatten()?;
+    if auto_learn_enabled(&store)
+        && candidate.is_high_confidence()
+        && commit_auto_learned(app, &store, &candidate).is_some()
+    {
+        return None;
+    }
+    Some(candidate)
+}
+
+#[tauri::command]
+pub async fn get_auto_learn(app: AppHandle) -> CmdResult<bool> {
+    Ok(auto_learn_enabled(&lock(&app.state::<Shared>().store)))
+}
+
+#[tauri::command]
+pub async fn set_auto_learn(app: AppHandle, enabled: bool) -> CmdResult<()> {
+    lock(&app.state::<Shared>().store)
+        .save_setting(AUTO_LEARN_KEY, &enabled)
+        .map_err(err)
+}
+
+/// Son 30 günün elle atamalarından tüm yüksek güvenli kuralları bir kerede öğrenir.
+#[tauri::command]
+pub async fn auto_learn_now(app: AppHandle) -> CmdResult<Vec<AutoLearnedRule>> {
+    let shared = app.state::<Shared>();
+    let store = lock(&shared.store);
+    let candidates = store.rule_suggestions(Utc::now()).map_err(err)?;
+    let mut learned = Vec::new();
+    for c in candidates {
+        if c.is_high_confidence()
+            && let Some(item) = commit_auto_learned(&app, &store, &c)
+        {
+            learned.push(item);
+        }
+    }
+    Ok(learned)
 }
 
 pub fn record(app: &AppHandle, ops: Vec<UndoOp>) -> u64 {

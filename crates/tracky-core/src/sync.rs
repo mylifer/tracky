@@ -93,6 +93,7 @@ pub const SYNCED_SETTINGS: &[&str] = &[
     "calendar_urls",
     "calendar_sources",
     "client_contracts",
+    "auto_learn_rules",
 ];
 
 /// Parça parça şekle ([`table_fingerprints`]) geçilmeden önce eklenmiş tablo ve ayarlar:
@@ -104,6 +105,7 @@ const AFTER_LEGACY_SETTINGS: &[&str] = &[
     "calendar_urls",
     "calendar_sources",
     "client_contracts",
+    "auto_learn_rules",
 ];
 /// Parça parça şekle geçildikten sonra eklenen sütunlar: [`legacy_fingerprint`] bunlarsız.
 const AFTER_LEGACY_COLUMNS: &[&str] = &["passive"];
