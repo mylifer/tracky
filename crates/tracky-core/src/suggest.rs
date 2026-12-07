@@ -503,20 +503,20 @@ fn suggest_categories(
         }
         let id = lower_app(&s.app_id);
         let hit = if is_browser(&id) {
-            let title = s.title.to_lowercase();
+            let title = crate::search::fold(&s.title);
             KNOWN_SITES.iter().find_map(|(cat, sites)| {
                 sites.iter().find_map(|(domain, name)| {
                     let by_domain = s.domain.as_deref().is_some_and(|d| {
                         let site = domain.split('/').next().unwrap_or(domain);
                         d == site || d.ends_with(&format!(".{site}"))
                     });
-                    (by_domain || title.contains(&name.to_lowercase())).then(|| {
+                    (by_domain || title.contains(&crate::search::fold(name))).then(|| {
                         (
                             *cat,
                             RuleField::Title,
                             name.to_string(),
                             name.to_string(),
-                            format!("site:{}", name.to_lowercase()),
+                            format!("site:{}", crate::search::fold(name)),
                         )
                     })
                 })

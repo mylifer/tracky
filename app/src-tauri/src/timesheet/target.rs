@@ -263,8 +263,8 @@ impl FileTarget {
 /// tabloda başka danışmanların satırları ayrılır).
 pub(super) fn mine(consultant: &str, r: &FileRow) -> bool {
     let (me, who) = (
-        consultant.trim().to_lowercase(),
-        r.consultant.trim().to_lowercase(),
+        tracky_core::search::fold(consultant.trim()),
+        tracky_core::search::fold(r.consultant.trim()),
     );
     me.is_empty() || who.is_empty() || who == me
 }

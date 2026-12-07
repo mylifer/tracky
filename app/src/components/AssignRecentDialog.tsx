@@ -4,6 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, formatDuration, type UsageTotal } from "../api";
 import { formatTime } from "../lib/dates";
 import { friendlyError, notifyChanged, toast, undoable } from "../lib/feedback";
+import { announceAssigned } from "../lib/plan";
 import { useTaxonomy } from "../lib/taxonomy";
 import { cn } from "../lib/utils";
 import { ProjectSelect } from "./ProjectSelect";
@@ -84,10 +85,12 @@ export function AssignRecentDialog({
     if (!project) return;
     setBusy(true);
     try {
+      const now = new Date();
       await undoable(
-        api.setRangeProject(start.toISOString(), new Date().toISOString(), project.id),
+        api.setRangeProject(start.toISOString(), now.toISOString(), project.id),
         `Son ${label(minutes)} → ${project.name}`,
       );
+      announceAssigned({ start: +start, end: +now, projectId: project.id });
       notifyChanged();
       onClose();
       if (fromOutside) await getCurrentWindow().hide();

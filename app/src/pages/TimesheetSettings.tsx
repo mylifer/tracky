@@ -6,7 +6,7 @@ import { ErrorText, SettingRow, SettingsGroup } from "../components/settings";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { tagColor } from "../lib/tags";
-import { friendlyError } from "../lib/feedback";
+import { friendlyError, notifyChanged, useChanged } from "../lib/feedback";
 import { TIMESHEET_SECTION } from "./settingsSections";
 import { SheetConnect } from "./ConnectionSettings";
 
@@ -39,10 +39,11 @@ export function TimesheetSections() {
   useEffect(() => {
     load();
   }, [load]);
+  useChanged(load);
 
   return (
     <>
-      {config && <Timesheets config={config} projects={projects} onChange={load} onError={setError} />}
+      {config && <Timesheets config={config} projects={projects} onChange={notifyChanged} onError={setError} />}
       <ErrorText>{error}</ErrorText>
     </>
   );
@@ -119,8 +120,12 @@ function Timesheets({
           defaultValue={String(config.dayHours)}
           key={config.dayHours}
           onBlur={(e) => {
-            const n = Number(e.target.value.replace(",", "."));
-            if (n > 0 && n <= 24 && n !== config.dayHours) save({ ...latest.current, dayHours: n });
+            const n = Number(e.target.value.trim().replace(",", "."));
+            if (Number.isFinite(n) && n > 0 && n <= 24) {
+              if (n !== config.dayHours) save({ ...latest.current, dayHours: n });
+            } else {
+              e.currentTarget.value = String(config.dayHours);
+            }
           }}
           onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
           aria-label="Adam-gün saati"

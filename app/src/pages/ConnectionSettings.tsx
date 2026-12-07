@@ -9,7 +9,7 @@ import { Switch } from "../components/ui/switch";
 import { activeProjects } from "../lib/tags";
 import { useTauriEvent } from "../lib/useTauriEvent";
 import { cn } from "../lib/utils";
-import { friendlyError } from "../lib/feedback";
+import { friendlyError, notifyChanged } from "../lib/feedback";
 import { CONNECTIONS_SECTION } from "./settingsSections";
 
 const timeFmt = new Intl.DateTimeFormat("tr-TR", { hour: "2-digit", minute: "2-digit" });
@@ -79,6 +79,7 @@ export function CalendarConnect() {
       const s = await api.addCalendarUrl(url);
       setStatus(s);
       setUrl("");
+      notifyChanged();
     } catch (e) {
       setError(friendlyError(e));
     } finally {
@@ -90,6 +91,7 @@ export function CalendarConnect() {
     setError(null);
     try {
       setStatus(await api.removeCalendarUrl(target));
+      notifyChanged();
     } catch (e) {
       setError(friendlyError(e));
     } finally {
@@ -100,6 +102,7 @@ export function CalendarConnect() {
     setError(null);
     try {
       setStatus(await api.updateCalendarSource(next));
+      notifyChanged();
     } catch (e) {
       setError(friendlyError(e));
     }
@@ -178,6 +181,7 @@ export function CalendarConnect() {
                   setError(null);
                   try {
                     setStatus(await api.restoreIgnoredMeetings());
+                    notifyChanged();
                   } catch (e) {
                     setError(friendlyError(e));
                   }
