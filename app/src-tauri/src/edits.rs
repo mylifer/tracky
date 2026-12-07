@@ -191,6 +191,7 @@ impl Edited {
 }
 
 pub const AUTO_LEARN_KEY: &str = "auto_learn_rules";
+pub const AUTO_LEARNED_IDS_KEY: &str = "auto_learned_rule_ids";
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -210,6 +211,26 @@ fn auto_learn_enabled(store: &Store) -> bool {
         .unwrap_or(true)
 }
 
+fn auto_learned_ids(store: &Store) -> Vec<String> {
+    store
+        .setting::<Vec<String>>(AUTO_LEARNED_IDS_KEY)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+fn record_auto_learned_id(store: &Store, id: &str) {
+    let mut ids = auto_learned_ids(store);
+    if !ids.iter().any(|x| x == id) {
+        ids.push(id.to_string());
+    }
+    if let Ok(rules) = store.rules() {
+        let live: std::collections::HashSet<&str> = rules.iter().map(|r| r.id.as_str()).collect();
+        ids.retain(|x| live.contains(x.as_str()));
+    }
+    let _ = store.save_setting(AUTO_LEARNED_IDS_KEY, &ids);
+}
+
 /// Yüksek güvenli bir adayı otomatik kural olarak kaydeder ve arayüze bildirir.
 fn commit_auto_learned(
     app: &AppHandle,
@@ -222,6 +243,7 @@ fn commit_auto_learned(
         log_error!("otomatik kural kaydedilemedi: {e}");
         return None;
     }
+    record_auto_learned_id(store, &rule.id);
     let undo = record(app, vec![UndoOp::AddedRule(rule.id.clone())]);
     let label = format!(
         "Otomatik kural: \"{}\" → {}",
@@ -280,6 +302,20 @@ pub async fn set_auto_learn(app: AppHandle, enabled: bool) -> CmdResult<()> {
     lock(&app.state::<Shared>().store)
         .save_setting(AUTO_LEARN_KEY, &enabled)
         .map_err(err)
+}
+
+/// Otomatik öğrenilip hâlâ etkin olan kuralların kimlikleri.
+#[tauri::command]
+pub async fn get_auto_learned_rule_ids(app: AppHandle) -> CmdResult<Vec<String>> {
+    let shared = app.state::<Shared>();
+    let store = lock(&shared.store);
+    let ids = auto_learned_ids(&store);
+    let rules = store.rules().map_err(err)?;
+    let live: std::collections::HashSet<&str> = rules.iter().map(|r| r.id.as_str()).collect();
+    Ok(ids
+        .into_iter()
+        .filter(|id| live.contains(id.as_str()))
+        .collect())
 }
 
 /// Son 30 günün elle atamalarından tüm yüksek güvenli kuralları bir kerede öğrenir.

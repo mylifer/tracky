@@ -640,6 +640,7 @@ pub fn run() {
             edits::get_auto_learn,
             edits::set_auto_learn,
             edits::auto_learn_now,
+            edits::get_auto_learned_rule_ids,
             client_report::client_report,
             client_report::timesheet_rows,
             client_report::export_client_report,

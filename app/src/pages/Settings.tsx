@@ -129,6 +129,7 @@ export default function Settings({
   const [shortcut, setShortcut] = useState<ShortcutStatus | null>(null);
   const [autoLearn, setAutoLearn] = useState(true);
   const [learningNow, setLearningNow] = useState(false);
+  const [autoLearnedCount, setAutoLearnedCount] = useState(0);
   const [query, setQuery] = useState("");
   const [found, setFound] = useState({ count: 0, hidden: "" });
   const [active, setActive] = useState<string>("genel");
@@ -144,6 +145,10 @@ export default function Settings({
     api.knownApps().then(setApps, () => {});
     api.shortcutStatus().then(setShortcut, () => {});
     api.autoLearn().then(setAutoLearn, () => {});
+    api.autoLearnedRuleIds().then(
+      (ids) => setAutoLearnedCount(ids.length),
+      () => {},
+    );
   }, []);
   useEffect(() => {
     if (!section) return;
@@ -482,7 +487,7 @@ export default function Settings({
                 )}
                 <ToggleRow
                   label="Elle atamalardan otomatik kural öğren"
-                  hint="Aynı tür pencere ya da sohbet başlıklarını (örn. “smart device”) düzenli olarak aynı projeye atadığında kuralı kendiliğinden ekler; sonraki oturumlar otomatik atanır."
+                  hint="Aynı proje için tekrarlanan marka/ürün adlarını (örn. “Trumore”) veya 2 sözcüklü başlıkları (örn. “smart device”) kendiliğinden kural olarak ekler."
                   checked={autoLearn}
                   onChange={(on) => {
                     setAutoLearn(on);
@@ -496,7 +501,11 @@ export default function Settings({
                   <SettingRow
                     sub
                     label="Son 30 günü şimdi tara"
-                    hint="Geçmişteki elle atamalarından yüksek güvenli kuralları hemen öğrenir."
+                    hint={
+                      autoLearnedCount > 0
+                        ? `Geçmişteki elle atamalarından yüksek güvenli kuralları hemen öğrenir. Şu an ${autoLearnedCount} otomatik kural etkin (Projeler altında “oto” rozetiyle görünür).`
+                        : "Geçmişteki elle atamalarından yüksek güvenli kuralları hemen öğrenir."
+                    }
                   >
                     <Button
                       variant="outline"
@@ -507,6 +516,10 @@ export default function Settings({
                         api
                           .autoLearnNow()
                           .then((added) => {
+                            api.autoLearnedRuleIds().then(
+                              (ids) => setAutoLearnedCount(ids.length),
+                              () => {},
+                            );
                             if (added.length === 0) {
                               toast("Şu an eklenecek yeni yüksek güvenli kural bulunamadı.");
                             } else {
