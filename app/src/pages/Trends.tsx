@@ -20,7 +20,8 @@ import { addDays, formatDate, isoDate, today } from "../lib/dates";
 import { UNCATEGORIZED, clientColor, tagColor } from "../lib/tags";
 import { budgetRatio, budgetState, burnDown, formatDays, weeksLeft } from "../lib/budget";
 import { cn } from "../lib/utils";
-import { friendlyError, useChanged } from "../lib/feedback";
+import { CHANGED, friendlyError, useChanged } from "../lib/feedback";
+import { useLatest } from "../lib/latest";
 import { formatHours, timesheetWeekly, weekPeriodStarts } from "../lib/insights";
 import { answerSmartQuery, type SmartAnswer } from "../lib/smartQuery";
 
@@ -58,6 +59,11 @@ const rhythmCache = new Map<
 >();
 let trendsVersion = 0;
 const TRENDS_FRESH_MS = 30_000;
+if (typeof window !== "undefined") {
+  window.addEventListener(CHANGED, () => {
+    trendsVersion += 1;
+  });
+}
 
 async function fetchTrendsSnapshot(weeks: number, fetchVersion: number): Promise<TrendsSnapshot> {
   const expectedPeriods = weekPeriodStarts(weeks);
@@ -660,24 +666,31 @@ function LocalAnalystBar() {
   const [answer, setAnswer] = useState<SmartAnswer | null>(null);
   const [loading, setLoading] = useState(false);
   const [miss, setMiss] = useState(false);
+  const latest = useLatest();
 
-  const ask = useCallback(async (q: string) => {
-    const trimmed = q.trim();
-    if (!trimmed) return;
-    setQuestion(trimmed);
-    setLoading(true);
-    setMiss(false);
-    try {
-      const res = await answerSmartQuery(trimmed);
-      setAnswer(res);
-      setMiss(!res);
-    } catch {
-      setAnswer(null);
-      setMiss(true);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const ask = useCallback(
+    async (q: string) => {
+      const trimmed = q.trim();
+      if (!trimmed) return;
+      const current = latest();
+      setQuestion(trimmed);
+      setLoading(true);
+      setMiss(false);
+      try {
+        const res = await answerSmartQuery(trimmed);
+        if (!current()) return;
+        setAnswer(res);
+        setMiss(!res);
+      } catch {
+        if (!current()) return;
+        setAnswer(null);
+        setMiss(true);
+      } finally {
+        if (current()) setLoading(false);
+      }
+    },
+    [latest],
+  );
 
   return (
     <div className="space-y-2.5 rounded-xl border bg-card/80 px-4 py-3 shadow-xs">

@@ -343,10 +343,10 @@ pub async fn save_client_contract(
         }
     }
     store
-        .save_setting(CLIENT_CONTRACTS_KEY, &all)
-        .map_err(err)?;
-    store
-        .set_client_budget(&client_id, total_days)
+        .atomic(|s| {
+            s.set_client_budget(&client_id, total_days)?;
+            s.save_setting(CLIENT_CONTRACTS_KEY, &all)
+        })
         .map_err(err)?;
     Ok(all)
 }
@@ -671,7 +671,22 @@ pub async fn save_plan(
         .collect::<CmdResult<Vec<_>>>()?;
     let shared = app.state::<Shared>();
     let store = lock(&shared.store);
-    let snap = store.snapshot_range(from, to).map_err(err)?;
+    // Yalnızca `assign` doluysa ham oturum anlık görüntüsü alınır: saf plan düzenlemesi ham
+    // kayda dokunmaz; tüm günü anlık görüntülemek başka Mac'ten gelen oturum düzenlemelerini
+    // ve gün içindeki diğer geri almaları bozardı.
+    let assign_span = ranges.iter().filter(|(a, b, _)| b > a).fold(
+        None::<(DateTime<Utc>, DateTime<Utc>)>,
+        |acc, (a, b, _)| {
+            Some(match acc {
+                Some((x, y)) => (x.min(*a), y.max(*b)),
+                None => (*a, *b),
+            })
+        },
+    );
+    let snap = match assign_span {
+        Some((a, b)) => Some(store.snapshot_range(a, b).map_err(err)?),
+        None => None,
+    };
     let (previous, changed) = store
         .atomic(|s| {
             let previous = s.replace_plan(from, to, &blocks)?;
@@ -685,20 +700,16 @@ pub async fn save_plan(
         })
         .map_err(err)?;
     drop(store);
-    Ok(Edited::new(
-        changed.max(1),
-        record(
-            &app,
-            vec![
-                UndoOp::Sessions(snap),
-                UndoOp::Plan {
-                    from,
-                    to,
-                    blocks: previous,
-                },
-            ],
-        ),
-    ))
+    let mut ops = Vec::with_capacity(2);
+    if let Some(snap) = snap {
+        ops.push(UndoOp::Sessions(snap));
+    }
+    ops.push(UndoOp::Plan {
+        from,
+        to,
+        blocks: previous,
+    });
+    Ok(Edited::new(changed.max(1), record(&app, ops)))
 }
 
 /// Takvim bloğunu projeye atar; `None` kurallara döndürür. Bloklar birleşmez: aynı projeye
@@ -766,10 +777,17 @@ pub async fn resize_block(
     let (from, to) = (parse_time(&start)?, parse_time(&end)?);
     let (new_from, new_to) = (parse_time(&new_start)?, parse_time(&new_end)?);
     let union = |t: DateTime<Utc>| t.to_rfc3339();
+    // Uzatıldığında `resize_block` sonraki MERGE_GAP içindeki bloğu bölebilir: geri alma
+    // o bölünmeyi de kapsasın.
+    let snap_end = if new_to > to {
+        to.max(new_to + tracky_core::timesheet::MERGE_GAP)
+    } else {
+        to.max(new_to)
+    };
     range_edit(
         &app,
         &union(from.min(new_from)),
-        &union(to.max(new_to)),
+        &union(snap_end),
         |s, _, _| {
             s.resize_block(
                 from,
@@ -1066,6 +1084,7 @@ pub async fn repair_data(app: AppHandle) -> CmdResult<tracky_core::store::Repair
         let done = lock(&app.state::<Shared>().store)
             .repair_health()
             .map_err(err)?;
+        crate::sync::soon(&app);
         log_info!(
             "veri onarıldı: {} oturum, {} görüşme (önce yedek: {})",
             done.sessions,

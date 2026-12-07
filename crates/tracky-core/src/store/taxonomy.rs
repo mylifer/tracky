@@ -231,6 +231,11 @@ impl Store {
         self.rules_where(false)
     }
 
+    /// Arşivdeki projelerin kuralları dahil silinmemiş tüm kurallar.
+    pub fn all_rules(&self) -> Result<Vec<Rule>> {
+        self.rules_where(true)
+    }
+
     /// Arşivdekiler dahil tüm kurallar (örn. öneriler arşivdeki projenin sözcüklerini
     /// yeni proje diye önermesin).
     fn rules_where(&self, with_archived: bool) -> Result<Vec<Rule>> {
@@ -288,7 +293,7 @@ impl Store {
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT (id) DO UPDATE SET
                 tag_id = excluded.tag_id, field = excluded.field,
-                pattern = excluded.pattern,
+                pattern = excluded.pattern, deleted_at = NULL,
                 updated_at = MAX(excluded.updated_at, rules.updated_at + 1)",
             params![
                 rule.id,
@@ -382,6 +387,11 @@ impl Store {
         let mut out = self.rule_candidates(now, None)?;
         out.truncate(MAX_RULE_SUGGESTIONS);
         Ok(out)
+    }
+
+    /// Son 30 günün tüm kural adayları (üst sınırsız; otomatik öğrenme taraması için).
+    pub fn all_rule_suggestions(&self, now: DateTime<Utc>) -> Result<Vec<RuleCandidate>> {
+        self.rule_candidates(now, None)
     }
 
     /// Elle atamadan hemen sonra: `[from, to)` içinde az önce `project_id` projesine atanan

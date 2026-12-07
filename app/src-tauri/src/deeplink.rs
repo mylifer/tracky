@@ -9,9 +9,9 @@
 //! - `kum://open` / `kum://open?view=timesheet` / `kum://timesheet` / `kum://day` / `kum://trends` …
 
 use chrono::{Duration, Utc};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
-use tracky_core::TagKind;
+use tracky_core::{TagKind, search::fold};
 use url::Url;
 
 use crate::edits::{self, UndoLog, UndoOp};
@@ -85,10 +85,7 @@ pub fn parse(raw: &str) -> Option<Action> {
     match cmd.as_str() {
         "pause" => {
             if let Some(until) = query("until")
-                && matches!(
-                    until.to_lowercase().as_str(),
-                    "tomorrow" | "yarin" | "yarın"
-                )
+                && matches!(fold(&until).as_str(), "tomorrow" | "yarin")
             {
                 return Some(Action::Pause(PauseMode::Tomorrow));
             }
@@ -195,18 +192,20 @@ fn assign_recent_by_name(app: &AppHandle, query: &str, minutes: u32) {
                 return;
             }
         };
-        let q = query.to_lowercase();
+        let archived = store.archived_projects().unwrap_or_default();
+        let q = fold(query);
         let tag = tags
             .iter()
-            .filter(|t| t.kind == TagKind::Project)
-            .find(|t| t.id.eq_ignore_ascii_case(query) || t.name.to_lowercase() == q)
+            .filter(|t| t.kind == TagKind::Project && !archived.contains(&t.id))
+            .find(|t| t.id.eq_ignore_ascii_case(query) || fold(&t.name) == q)
             .or_else(|| {
                 tags.iter()
-                    .filter(|t| t.kind == TagKind::Project)
-                    .find(|t| t.name.to_lowercase().contains(&q))
+                    .filter(|t| t.kind == TagKind::Project && !archived.contains(&t.id))
+                    .find(|t| fold(&t.name).contains(&q))
             })
             .cloned();
         let Some(tag) = tag else {
+            drop(store);
             notify(app, "Proje bulunamadı", &format!("“{query}” eşleşmedi."));
             return;
         };
@@ -233,12 +232,19 @@ fn assign_recent_by_name(app: &AppHandle, query: &str, minutes: u32) {
                 .label(undo, format!("Son {minutes} dk → {tag_name} (kum://)"));
             edits::rule_suggestion_after(app, Some(&tag_id), from, to, None);
             sync::after_command(app, "set_range_project");
+            let _ = app.emit("changed", ());
+            notify(
+                app,
+                "Süre atandı",
+                &format!("Son {minutes} dk → {tag_name}"),
+            );
+        } else {
+            notify(
+                app,
+                "Atanacak süre yok",
+                &format!("Son {minutes} dk içinde {tag_name} için atanacak oturum bulunamadı."),
+            );
         }
-        notify(
-            app,
-            "Süre atandı",
-            &format!("Son {minutes} dk → {tag_name}"),
-        );
     }
 }
 

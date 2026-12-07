@@ -37,34 +37,45 @@ export default function ClientReport() {
   // `null`: kendisi seçer (zaman çizelgesi varsa o).
   const [source, setSource] = useState<ReportSource | null>(null);
   const [clients, setClients] = useState<Client[]>([]);
-  const [report, setReport] = useState<Report | null>(null);
+  const [loaded, setLoaded] = useState<{ key: string; data: Report } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [version, setVersion] = useState(0);
   const reload = useCallback(() => setVersion((v) => v + 1), []);
   useChanged(reload);
 
+  const reqKey = `${month}/${client}/${source ?? "auto"}`;
+  const report = loaded?.key === reqKey ? loaded.data : null;
+
   useEffect(() => {
+    let live = true;
     api.taxonomy().then(
-      (t) => setClients(t.clients),
+      (t) => live && setClients(t.clients),
       () => {},
     );
-  }, []);
+    return () => {
+      live = false;
+    };
+  }, [version]);
 
   useEffect(() => {
     let live = true;
     api.clientReport(month, client === ALL ? null : client, source).then(
       (r) => {
         if (!live) return;
-        setReport(r);
+        setLoaded({ key: reqKey, data: r });
         setError(null);
       },
-      (e) => live && setError(friendlyError(e)),
+      (e) => {
+        if (!live) return;
+        setLoaded(null);
+        setError(friendlyError(e));
+      },
     );
     return () => {
       live = false;
     };
-  }, [month, client, source, version]);
+  }, [month, client, source, version, reqKey]);
 
   function changeMonth(n: number) {
     setMonth(isoDate(addMonths(parseIsoDate(month), n)));

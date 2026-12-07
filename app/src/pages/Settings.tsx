@@ -15,7 +15,7 @@ import DataHealthSettings from "./DataHealthSettings";
 import { AI_SECTION, CONNECTIONS_SECTION, TIMESHEET_SECTION, TimesheetSections } from "./TimesheetSettings";
 import UpdateSettings from "./UpdateSettings";
 import BackupSettings from "./BackupSettings";
-import { friendlyError, toast } from "../lib/feedback";
+import { friendlyError, notifyChanged, toast, useChanged } from "../lib/feedback";
 import { saveStartView, savedStartView, type StartView } from "../lib/startView";
 
 /** Soldaki içindekiler: üst başlıklar ve altlarındaki bölümler, sayfadaki sırasıyla. */
@@ -139,17 +139,25 @@ export default function Settings({
   // Ekranı uyanık tutan video ve görüşmenin mikrofonu macOS ve Windows'ta okunur.
   const signals = mac || status.platform === "windows";
 
-  useEffect(() => {
-    // Gizlilik okunamazsa bölüm sessizce kaybolmasın.
-    api.privacy().then(setPrivacy, (e) => setError(friendlyError(e)));
-    api.knownApps().then(setApps, () => {});
-    api.shortcutStatus().then(setShortcut, () => {});
+  const loadAutoLearn = useCallback(() => {
     api.autoLearn().then(setAutoLearn, () => {});
     api.autoLearnedRuleIds().then(
       (ids) => setAutoLearnedCount(ids.length),
       () => {},
     );
   }, []);
+
+  useEffect(() => {
+    // Gizlilik okunamazsa bölüm sessizce kaybolmasın.
+    api.privacy().then(setPrivacy, (e) => setError(friendlyError(e)));
+    api.knownApps().then(setApps, () => {});
+    api.shortcutStatus().then(setShortcut, () => {});
+    loadAutoLearn();
+  }, [loadAutoLearn]);
+  useChanged(() => {
+    api.privacy().then(setPrivacy, () => {});
+    loadAutoLearn();
+  });
   useEffect(() => {
     if (!section) return;
     // Bazı bölümler (çizelgeler) ayarlar okununca çizilir: bölüm görünene kadar bekle, üstündeki
@@ -552,6 +560,7 @@ export default function Settings({
                             if (added.length === 0) {
                               toast("Şu an eklenecek yeni yüksek güvenli kural bulunamadı.");
                             } else {
+                              notifyChanged();
                               const sample = added
                                 .slice(0, 3)
                                 .map((r) => `“${r.pattern}” → ${r.projectName}`)

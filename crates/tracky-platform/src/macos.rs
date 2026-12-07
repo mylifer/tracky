@@ -85,6 +85,7 @@ unsafe extern "C" {
 unsafe extern "C" {
     fn CGEventSourceSecondsSinceLastEventType(state: i32, event_type: u32) -> f64;
     fn CGWindowListCopyWindowInfo(option: u32, relative_to_window: u32) -> CFArrayRef;
+    fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
     static kCGWindowLayer: CFStringRef;
     static kCGWindowOwnerPID: CFStringRef;
     static kCGWindowAlpha: CFStringRef;
@@ -174,8 +175,9 @@ impl HeadingCache {
 pub struct SystemProvider {
     addresses: AddressCache,
     headings: HeadingCache,
-    /// Son okunan gerçek pencere; sistem paneli öndeyken bu sürer.
-    last: Option<ActiveWindow>,
+    /// Son okunan gerçek pencere ve zamanı; sistem paneli öndeyken bu sürer (uzun duraklatma
+    /// sonrasında bayat pencere geri dönmesin diye en fazla 15 sn geçerli).
+    last: Option<(ActiveWindow, Instant)>,
 }
 
 impl ActivityProvider for SystemProvider {
@@ -191,13 +193,21 @@ impl ActivityProvider for SystemProvider {
         &mut self,
         read_title: &dyn Fn(&str) -> bool,
     ) -> Result<Option<ActiveWindow>, PlatformError> {
+        if screen_is_locked() {
+            self.last = None;
+            return Ok(None);
+        }
         let observed = objc2::rc::autoreleasepool(|_| {
             active_window(read_title, &mut self.addresses, &mut self.headings)
         });
         match observed {
-            Ok(Focus::Overlay) => Ok(self.last.clone()),
+            Ok(Focus::Overlay) => Ok(self
+                .last
+                .as_ref()
+                .filter(|(_, at)| at.elapsed() < Duration::from_secs(15))
+                .map(|(w, _)| w.clone())),
             Ok(Focus::Window(window)) => {
-                self.last.clone_from(&window);
+                self.last = window.clone().map(|w| (w, Instant::now()));
                 Ok(window)
             }
             Err(e) => {
@@ -539,7 +549,6 @@ fn browser_address(app: &CFType) -> Option<String> {
     let started = Instant::now();
     let mut queue = VecDeque::from([(window, 0u32)]);
     let mut visited = 0;
-    let mut address_bar: Option<String> = None;
     while let Some((element, depth)) = queue.pop_front() {
         visited += 1;
         if visited > ADDRESS_MAX_NODES || started.elapsed() > ADDRESS_BUDGET {
@@ -559,9 +568,13 @@ fn browser_address(app: &CFType) -> Option<String> {
                 continue;
             }
             Some("AXTextField" | "AXComboBox") => {
-                if address_bar.is_none() {
-                    address_bar =
-                        string_attribute(&element, "AXValue").filter(|v| looks_like_address(v));
+                let is_search =
+                    string_attribute(&element, "AXSubrole").as_deref() == Some("AXSearchField");
+                if !is_search
+                    && let Some(val) =
+                        string_attribute(&element, "AXValue").filter(|v| looks_like_address(v))
+                {
+                    return Some(val);
                 }
                 continue;
             }
@@ -571,7 +584,7 @@ fn browser_address(app: &CFType) -> Option<String> {
             queue.extend(children(&element).into_iter().map(|c| (c, depth + 1)));
         }
     }
-    address_bar
+    None
 }
 
 fn string_attribute(element: &CFType, name: &'static str) -> Option<String> {
@@ -633,7 +646,7 @@ fn title_of(window: &CFType) -> Result<Option<String>, PlatformError> {
 /// içerideki aktif sohbet/belge başlığını aramaya değer.
 fn is_generic_title(title: &str, app_name: &str) -> bool {
     let t = title.trim();
-    t.is_empty() || t.eq_ignore_ascii_case(app_name.trim())
+    t.is_empty() || tracky_core::search::fold(t) == tracky_core::search::fold(app_name.trim())
 }
 
 /// UI düğme/menü metinlerini gerçek sohbet/belge başlığından ayırır.
@@ -643,10 +656,10 @@ fn clean_heading_candidate(raw: &str, app_name: &str) -> Option<String> {
     if !(2..=120).contains(&len) {
         return None;
     }
-    if s.eq_ignore_ascii_case(app_name.trim()) {
+    let folded = tracky_core::search::fold(&s);
+    if folded == tracky_core::search::fold(app_name.trim()) {
         return None;
     }
-    let lower = s.to_lowercase();
     const NOISE: &[&str] = &[
         "yeni sohbet",
         "new chat",
@@ -671,7 +684,7 @@ fn clean_heading_candidate(raw: &str, app_name: &str) -> Option<String> {
         "ileri",
         "forward",
     ];
-    if NOISE.contains(&lower.as_str()) {
+    if NOISE.contains(&folded.as_str()) {
         return None;
     }
     // Yalnızca rakam, saat (14:30) ya da noktalama ise başlık değildir.
@@ -795,6 +808,26 @@ fn focused_pid() -> Result<Option<i32>, PlatformError> {
         }
     }
     Ok(frontmost_window_pid())
+}
+
+/// macOS ekran kilidi açık mı? (`CGSessionCopyCurrentDictionary` → `CGSSessionScreenIsLocked`).
+/// Kilit ekranında `AXFocusedApplication` hata verip arkadaki katman-0 uygulamasına düşülmesini önler.
+fn screen_is_locked() -> bool {
+    // SAFETY: Copy kuralıyla dönen sözlük CFType'a sarılıp bırakılır.
+    unsafe {
+        let dict = CGSessionCopyCurrentDictionary();
+        if dict.is_null() {
+            return false;
+        }
+        let _owner = CFType::wrap_under_create_rule(dict.cast());
+        let key = CFString::from_static_string("CGSSessionScreenIsLocked");
+        let raw = CFDictionaryGetValue(dict, key.as_concrete_TypeRef().cast());
+        if raw.is_null() {
+            return false;
+        }
+        let val = CFType::wrap_under_get_rule(raw);
+        val.downcast::<CFBoolean>().is_some_and(bool::from)
+    }
 }
 
 /// Ekranda öndeden arkaya sıralı pencerelerden ilk görünür normal (katman 0) pencerenin sahibi.

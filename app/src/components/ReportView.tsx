@@ -13,7 +13,7 @@ import {
 import { addDays, addMonths, daysInMonth, isoDate, parseIsoDate, today } from "../lib/dates";
 import { tagMap } from "../lib/tags";
 import { useTauriEvent } from "../lib/useTauriEvent";
-import { friendlyError, toast, undoable, useChanged } from "../lib/feedback";
+import { friendlyError, notifyChanged, toast, undoable, useChanged } from "../lib/feedback";
 import { cn } from "../lib/utils";
 import { useLatest } from "../lib/latest";
 import { CAL_ZOOM_MIN, clampZoom, stepZoom, useZoomGestures } from "../lib/zoom";
@@ -108,7 +108,7 @@ export default function ReportView(p: Props) {
   const [dailyHours, setDailyHours] = useState(8);
   const [limits, setLimits] = useState<CategoryLimit[]>([]);
   const [projectGoals, setProjectGoals] = useState<ProjectGoal[]>([]);
-  useEffect(() => {
+  const loadGoals = useCallback(() => {
     api.goals().then(
       (g) => {
         setDailyHours(g.dailyHours);
@@ -118,6 +118,8 @@ export default function ReportView(p: Props) {
       () => {},
     );
   }, []);
+  useEffect(loadGoals, [loadGoals]);
+  useChanged(loadGoals);
 
   // Gün ve hafta takviminde zaman çizelgesi satırları (gün sütunu ve çizelge merceği); `null`:
   // çizelge yok (sütun gizlenir). Hangi dönemin satırları olduğu da tutulur (toplantılardaki gibi).
@@ -206,6 +208,9 @@ export default function ReportView(p: Props) {
   useTauriEvent(api.onCalendar, (s) => {
     setCalendarOn(!!s.url);
     setCalendarRev((r) => r + 1);
+  });
+  useChanged(() => {
+    if (calendarOn) setCalendarRev((r) => r + 1);
   });
   useEffect(() => {
     if (!calendarOn || (p.mode !== "day" && p.mode !== "week")) return setMeetingsOf(null);
@@ -309,8 +314,8 @@ export default function ReportView(p: Props) {
     [],
   );
   const editCtx = useMemo(
-    () => ({ categories, projects, onChanged: load, picked, onPick }),
-    [categories, projects, load, picked, onPick],
+    () => ({ categories, projects, onChanged: notifyChanged, picked, onPick }),
+    [categories, projects, picked, onPick],
   );
   const pickedBlocks = (report?.work.blocks ?? []).filter((b) => picked.has(b.start));
   /**
@@ -347,7 +352,7 @@ export default function ReportView(p: Props) {
         `${pickedBlocks.length} blok birleşti`,
       );
       setPicked(new Set());
-      load();
+      notifyChanged();
     } catch (e) {
       toast(friendlyError(e), { tone: "error" });
     } finally {
@@ -668,7 +673,7 @@ export default function ReportView(p: Props) {
                 day={p.mode === "day" ? p.start : manualDay}
                 categories={categories}
                 projects={projects}
-                onChanged={load}
+                onChanged={notifyChanged}
                 draft={draft}
                 onClose={() => setPreview(null)}
                 disabled={p.mode === "month"}
@@ -685,7 +690,7 @@ export default function ReportView(p: Props) {
         )}
         {report && sheetView && (
           <Suspense fallback={<div className="skeleton h-[420px] rounded-xl" />}>
-            <DaySheet day={p.start} report={report} tags={tags} projects={projects} onChanged={load} />
+            <DaySheet day={p.start} report={report} tags={tags} projects={projects} onChanged={notifyChanged} />
           </Suspense>
         )}
         {report && !sheetView && (
@@ -808,7 +813,7 @@ export default function ReportView(p: Props) {
                         categories={categories}
                         projects={projects}
                         onAddEntry={openDraft}
-                        onChanged={load}
+                        onChanged={notifyChanged}
                         onClose={closeSelection}
                       />
                     )}
@@ -817,11 +822,7 @@ export default function ReportView(p: Props) {
                         selection={meetingSel}
                         projects={projects}
                         onAddEntry={openDraft}
-                        onChanged={() => {
-                          setCalendarRev((r) => r + 1);
-                          // Projeye atanan toplantı zaman çizelgesi satırı olur: sütun yenilensin.
-                          load();
-                        }}
+                        onChanged={notifyChanged}
                         onClose={closeSelection}
                       />
                     )}
@@ -840,7 +841,7 @@ export default function ReportView(p: Props) {
                       categories={categories as Tag[]}
                       start={p.start}
                       days={days}
-                      onChanged={load}
+                      onChanged={notifyChanged}
                     />
                   </CardContent>
                 </Card>

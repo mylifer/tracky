@@ -38,6 +38,9 @@ pub struct Observation {
     error: Option<String>,
     /// Görüşme sinyalleri; bu gözlemde yoklanmadıysa `None`.
     calls: Option<CallApps>,
+    /// Görüşme kaydı için boşta süresi (`count_watching` kapalı olsa bile toplantı uygulaması
+    /// ekranı uyanık tutuyorsa 0 kabul edilir).
+    call_idle: u64,
 }
 
 impl Observation {
@@ -60,6 +63,7 @@ pub struct Tracker<P: ActivityProvider> {
     flushed: Option<Uuid>,
     /// Monotonik saatin başlangıcı (bkz. [`Tracker::uptime`]).
     started: std::time::Instant,
+    idle_threshold_secs: u64,
     watching: Watching,
     calls: CallRecorder,
 }
@@ -96,6 +100,7 @@ impl Watching {
 impl<P: ActivityProvider> Tracker<P> {
     /// Boşta kaydı ayarı `config` yerine gizlilik ayarlarından gelir.
     pub fn new(provider: P, config: EngineConfig, privacy: PrivacySettings) -> Self {
+        let idle_threshold_secs = config.idle_threshold.num_seconds().max(1) as u64;
         let config = EngineConfig {
             max_away: privacy.max_away(),
             ..config
@@ -107,6 +112,7 @@ impl<P: ActivityProvider> Tracker<P> {
             ticks: 0,
             flushed: None,
             started: std::time::Instant::now(),
+            idle_threshold_secs,
             watching: Watching::default(),
             calls: CallRecorder::default(),
         }
@@ -136,6 +142,9 @@ impl<P: ActivityProvider> Tracker<P> {
 
     /// Yeni ayarlar bir sonraki gözlemden itibaren geçerli olur.
     pub fn set_privacy(&mut self, privacy: PrivacySettings) {
+        if privacy.paused {
+            self.watching = Watching::default();
+        }
         self.engine.set_max_away(privacy.max_away());
         self.privacy = privacy;
     }
@@ -153,12 +162,14 @@ impl<P: ActivityProvider> Tracker<P> {
         // Duraklatılmışken pencere ve başlık hiç okunmaz (sonuç zaten atılırdı): hem
         // gizlilik beklentisi hem de saniyelik Erişilebilirlik çağrılarının maliyeti.
         if self.privacy.paused {
+            self.watching = Watching::default();
             return Observation {
                 window: None,
                 idle: 0,
                 passive: None,
                 error: None,
                 calls: None,
+                call_idle: 0,
             };
         }
         let privacy = &self.privacy;
@@ -168,19 +179,29 @@ impl<P: ActivityProvider> Tracker<P> {
             Err(e) => (None, Some(format!("pencere okunamadı: {e}"))),
         };
         let raw = self.provider.idle_seconds().unwrap_or(0);
+        let display_awake = raw >= WATCH_CHECK_AFTER_SECS && self.provider.display_kept_awake();
+        // Kullanıcı zaten boşta eşiğini geçtiyse (AFK iken gelen bildirim/uyandırma),
+        // önceden süren bir izleme yoksa sahte pasif çalışma başlatma.
         let kept_awake = self.privacy.count_watching
-            && raw >= WATCH_CHECK_AFTER_SECS
-            && self.provider.display_kept_awake();
+            && display_awake
+            && (self.watching.active() || raw < self.idle_threshold_secs);
         // Gözlemler saniyede bir: görüşme birkaç gözlemde bir yoklanır.
         let calls = (self.privacy.detect_calls && self.ticks.is_multiple_of(CALL_CHECK_EVERY))
             .then(|| self.provider.call_apps());
         let idle = self.watching.idle(raw, kept_awake);
+        // `count_watching` kapalı olsa bile aktif toplantıda ekran uyanıkken görüşme 30 dk'da kesilmesin.
+        let call_idle = if display_awake && raw <= WATCH_MAX_SECS {
+            0
+        } else {
+            idle
+        };
         Observation {
             window,
             idle,
             passive: self.watching.active().then_some(raw),
             error,
             calls,
+            call_idle,
         }
     }
 
@@ -220,7 +241,7 @@ impl<P: ActivityProvider> Tracker<P> {
         if self.privacy.paused {
             self.engine.forget_away(now);
         }
-        self.record_calls(store, now, obs.calls, obs.idle, &mut outcome);
+        self.record_calls(store, now, obs.calls, obs.call_idle, &mut outcome);
 
         self.ticks = self.ticks.wrapping_add(1);
         if self.ticks.is_multiple_of(FLUSH_EVERY)

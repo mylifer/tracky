@@ -33,47 +33,31 @@ pub struct Items {
 
 /// Menü çubuğunda her tick'te SQLite kilitlememek için bütçe & hedef 60 sn önbelleklenir.
 type BudgetSnap = (
-    std::time::Instant,
     tracky_core::budget::Budgets,
     std::collections::HashMap<String, String>,
-    f64,
+    Option<f64>,
 );
+/// Takip iş parçacığının güncellediği bütçe ve günlük hedef anlık görüntüsü: ana iş parçacığı
+/// hiçbir zaman `shared.store` kilidini almaz (arayüz donmaz).
 static TRAY_CACHE: Mutex<Option<BudgetSnap>> = Mutex::new(None);
+/// Popover odağı yitirip gizlendiği an: hemen ardından gelen tray sol tıkında anında tekrar
+/// açılmasını (blur → hide → mouse-up → show) engeller.
+static LAST_POPOVER_BLUR: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
-fn cached_budget_and_goal(
-    app: &AppHandle,
-) -> Option<(
-    tracky_core::budget::Budgets,
-    std::collections::HashMap<String, String>,
-    f64,
-)> {
-    {
-        let guard = TRAY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((at, b, links, goal)) = guard.as_ref()
-            && at.elapsed() < std::time::Duration::from_secs(60)
-        {
-            return Some((b.clone(), links.clone(), *goal));
-        }
-    }
-    let shared = app.try_state::<crate::tracking::Shared>()?;
-    let store = crate::lock(&shared.store);
-    let budgets = store.budgets(chrono::Utc::now()).ok()?;
-    let links = store.project_clients().unwrap_or_default();
-    let goal_hours = store
-        .setting::<serde_json::Value>("goals")
-        .ok()
-        .flatten()
-        .and_then(|v| v.get("dailyHours").and_then(|h| h.as_f64()))
-        .filter(|h| *h > 0.0 && *h <= 24.0)
-        .unwrap_or(8.0);
-    drop(store);
-    *TRAY_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((
-        std::time::Instant::now(),
-        budgets.clone(),
-        links.clone(),
-        goal_hours,
-    ));
-    Some((budgets, links, goal_hours))
+pub fn set_cache(
+    budgets: tracky_core::budget::Budgets,
+    links: std::collections::HashMap<String, String>,
+    goal_hours: Option<f64>,
+) {
+    *TRAY_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((budgets, links, goal_hours));
+}
+
+pub fn note_popover_blur() {
+    *LAST_POPOVER_BLUR.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+}
+
+fn cached_budget_and_goal() -> Option<BudgetSnap> {
+    TRAY_CACHE.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 pub struct TrayItems(pub Mutex<Option<Items>>);
@@ -210,30 +194,64 @@ fn toggle_popover(app: &AppHandle, rect: tauri::Rect) {
         let _ = win.hide();
         return;
     }
-    let scale = win.scale_factor().unwrap_or(1.0);
-    let win_size = win.outer_size().unwrap_or(tauri::PhysicalSize::new(
-        (320.0 * scale) as u32,
-        (410.0 * scale) as u32,
-    ));
-    let (rx, ry) = match rect.position {
+    // İkona tıklandığında mouse-down popover odağını alıp gizler; hemen ardından gelen mouse-up
+    // olayı paneli yeniden açmasın.
+    if LAST_POPOVER_BLUR
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(250))
+    {
+        return;
+    }
+    // Tıklanan menü çubuğu ikonunun bulunduğu monitörü bul (çoklu monitörde yanlış ekrana atmasın).
+    let fallback_scale = win.scale_factor().unwrap_or(1.0);
+    let raw_pos = |scale: f64| match rect.position {
         Position::Physical(p) => (p.x as f64, p.y as f64),
         Position::Logical(p) => (p.x * scale, p.y * scale),
     };
-    let (rw, rh) = match rect.size {
+    let raw_size = |scale: f64| match rect.size {
         Size::Physical(s) => (s.width as f64, s.height as f64),
         Size::Logical(s) => (s.width * scale, s.height * scale),
     };
-    let mut x = (rx + rw / 2.0 - win_size.width as f64 / 2.0).round() as i32;
+    let (probe_x, probe_y) = {
+        let (rx, ry) = raw_pos(fallback_scale);
+        let (rw, rh) = raw_size(fallback_scale);
+        (rx + rw / 2.0, ry + rh / 2.0)
+    };
+    let target_mon = win
+        .available_monitors()
+        .ok()
+        .and_then(|mons| {
+            mons.into_iter().find(|m| {
+                let p = m.position();
+                let s = m.size();
+                probe_x >= p.x as f64
+                    && probe_x <= (p.x + s.width as i32) as f64
+                    && probe_y >= p.y as f64
+                    && probe_y <= (p.y + s.height as i32) as f64
+            })
+        })
+        .or_else(|| win.current_monitor().ok().flatten())
+        .or_else(|| win.primary_monitor().ok().flatten());
+    let scale = target_mon
+        .as_ref()
+        .map(|m| m.scale_factor())
+        .unwrap_or(fallback_scale);
+    let win_w = (320.0 * scale).round() as i32;
+    let win_h = (410.0 * scale).round() as i32;
+    let (rx, ry) = raw_pos(scale);
+    let (rw, rh) = raw_size(scale);
+    let mut x = (rx + rw / 2.0 - win_w as f64 / 2.0).round() as i32;
     let mut y = (ry + rh + 6.0 * scale).round() as i32;
-    if let Ok(Some(mon)) = win.current_monitor() {
-        let mpos = mon.position();
-        let msize = mon.size();
+    if let Some(mon) = target_mon {
+        let area = mon.work_area();
         let margin = (8.0 * scale) as i32;
-        let max_x = mpos.x + msize.width as i32 - win_size.width as i32 - margin;
-        x = x.clamp(mpos.x + margin, max_x.max(mpos.x + margin));
-        // Windows görev çubuğu alttaysa paneli ikonun üstüne yerleştir.
-        if y + win_size.height as i32 > mpos.y + msize.height as i32 {
-            y = (ry as i32 - win_size.height as i32 - (6.0 * scale) as i32).max(mpos.y + margin);
+        let min_x = area.position.x + margin;
+        let max_x = (area.position.x + area.size.width as i32 - win_w - margin).max(min_x);
+        x = x.clamp(min_x, max_x);
+        let max_y = area.position.y + area.size.height as i32 - margin;
+        if y + win_h > max_y {
+            y = (ry as i32 - win_h - (6.0 * scale) as i32).max(area.position.y + margin);
         }
     }
     let _ = win.set_position(Position::Physical(PhysicalPosition::new(x, y)));
@@ -292,30 +310,35 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
 /// Menü çubuğu metnini ve menüyü duruma göre günceller.
 pub fn update(app: &AppHandle, status: &Status) {
     let base_label = label(status);
-    let snap = cached_budget_and_goal(app);
-    let goal_hours = snap.as_ref().map_or(8.0, |(_, _, g)| *g);
-    let focus_pct = ((status.today_seconds as f64 / (goal_hours * 3600.0)) * 100.0).round() as i64;
-    let today_line = format!(
-        "Bugün: {} / {}sa (%{})",
-        format_duration(status.today_seconds),
-        tracky_core::budget::format_days(goal_hours),
-        focus_pct.clamp(0, 999)
-    );
+    let snap = cached_budget_and_goal();
+    let goal_hours = snap.as_ref().and_then(|(_, _, g)| *g);
+    let today_line = match goal_hours {
+        Some(gh) => {
+            let focus_pct = ((status.today_seconds as f64 / (gh * 3600.0)) * 100.0).round() as i64;
+            format!(
+                "Bugün: {} / {}sa (%{})",
+                format_duration(status.today_seconds),
+                tracky_core::budget::format_days(gh),
+                focus_pct.clamp(0, 999)
+            )
+        }
+        None => format!("Bugün: {}", format_duration(status.today_seconds)),
+    };
 
-    // Aktif projenin (veya bağlı müşterisinin) aylık kalan bütçesi.
+    // Aktif projenin (veya bağlı müşterisinin) aylık kalan bütçesi — ilgisiz başka bir
+    // müşterinin bütçesini rastgele göstermemek için yalnızca aktif projeye bakılır.
     let active_budget = snap.as_ref().and_then(|(b, links, _)| {
         let pid = status
             .current
             .as_ref()
+            .filter(|_| !status.paused)
             .and_then(|c| c.project.as_ref())
-            .map(|p| p.id.as_str());
-        let usage = pid
-            .and_then(|id| b.projects.iter().find(|u| u.id == id))
-            .or_else(|| {
-                pid.and_then(|id| links.get(id))
-                    .and_then(|cid| b.clients.iter().find(|u| u.id == *cid))
-            })
-            .or_else(|| b.clients.first());
+            .map(|p| p.id.as_str())?;
+        let usage = b.projects.iter().find(|u| u.id == pid).or_else(|| {
+            links
+                .get(pid)
+                .and_then(|cid| b.clients.iter().find(|u| u.id == *cid))
+        });
         usage.map(|u| (u.clone(), b.day_hours))
     });
 
@@ -362,8 +385,8 @@ pub fn update(app: &AppHandle, status: &Status) {
     let _ = items.today.set_text(today_line);
     let _ = items.budget.set_text(budget_line);
     let _ = items.current.set_text(match &status.current {
-        Some(c) => current_text(c),
-        None => base_label,
+        Some(c) if !status.paused => current_text(c),
+        _ => base_label,
     });
     let _ = items.pause_for.set_enabled(!status.paused);
     let _ = items.pause.set_text(if status.paused {
@@ -414,10 +437,20 @@ fn current_text(c: &Current) -> String {
     }
 }
 
-/// Menü çubuğu metni: projeye düşen işte proje ve bugünkü süresi, değilse uygulama.
+/// Menü çubuğu metni: duraklatılmışsa önce o gösterilir; yoksa projeye düşen işte proje ve
+/// bugünkü süresi, değilse uygulama.
 fn label(status: &Status) -> String {
-    match (&status.current, status.paused) {
-        (Some(c), _) => match &c.project {
+    if status.paused {
+        return match status.paused_until {
+            Some(until) => format!(
+                "Duraklatıldı · devam {}",
+                until.with_timezone(&chrono::Local).format("%H:%M")
+            ),
+            None => "Duraklatıldı".into(),
+        };
+    }
+    match &status.current {
+        Some(c) => match &c.project {
             Some(p) => format!(
                 "{} · {}",
                 truncate(&p.name, MAX_NAME),
@@ -429,15 +462,8 @@ fn label(status: &Status) -> String {
                 format_duration(c.app_seconds_today)
             ),
         },
-        (None, true) => match status.paused_until {
-            Some(until) => format!(
-                "Duraklatıldı · devam {}",
-                until.with_timezone(&chrono::Local).format("%H:%M")
-            ),
-            None => "Duraklatıldı".into(),
-        },
-        (None, false) if status.needs_permission => "İzin gerekli".into(),
-        (None, false) => "Boşta".into(),
+        None if status.needs_permission => "İzin gerekli".into(),
+        None => "Boşta".into(),
     }
 }
 
@@ -468,6 +494,8 @@ mod tests {
             app_seconds_today: 23 * 60,
             project: None,
         });
+        assert_eq!(label(&s), "Duraklatıldı");
+        s.paused = false;
         assert_eq!(label(&s), "Visual Studio Cod… · 23dk");
     }
 

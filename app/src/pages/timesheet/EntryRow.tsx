@@ -52,7 +52,10 @@ export function EntryRow({
   const lost = entry.exported && !!entry.id && file.kind === "ready" && file.missing.has(entry.id);
   const editable = !entry.exported || fileRow !== undefined;
   const w = fileWords(sheets);
+  const fmtHours = (h: number) => String(Number(h.toFixed(2)));
   const [draft, setDraft] = useState(entry);
+  const [hoursText, setHoursText] = useState(() => fmtHours(entry.hours));
+  const hoursFocused = useRef(false);
   const [detailsFocused, setDetailsFocused] = useState(false);
   // Her yeniden yüklemede satırlar yeni nesne olarak gelir; yalnızca içerik değişince taslak
   // yenilenir ve henüz kaydedilmemiş yazılanlar yeni içeriğin üzerinde kalır (başka satırın
@@ -68,6 +71,7 @@ export function EntryRow({
       for (const k of EDITABLE) if (d[k] !== prev[k]) Object.assign(out, { [k]: d[k] });
       return out;
     });
+    if (!hoursFocused.current && next.hours !== prev.hours) setHoursText(fmtHours(next.hours));
   }, [entryJson]);
   // Canlı satır ilk düzenlemede kaydedilir (aralıklarıyla); sonra kimliğiyle güncellenir.
   // Aktarılmış satır önce dosyadaki satırına, sonra Kum'a yazılır.
@@ -76,11 +80,22 @@ export function EntryRow({
       ? runFile(() => api.saveTimesheetEntry(entry.id, next, fileRow))()
       : run(() => api.saveTimesheetEntry(entry.id, next))();
   const commit = () => {
-    const next = { ...draft, details: draft.details.trim(), party: draft.party.trim() };
+    const parsedHours = Number(hoursText.trim().replace(",", "."));
+    const validHours = Number.isFinite(parsedHours) && parsedHours > 0;
+    const hours = validHours ? Math.round(parsedHours * 100) / 100 : entry.hours;
+    const next = { ...draft, hours, details: draft.details.trim(), party: draft.party.trim() };
     // Dosyadaki satırın açıklaması boşaltılmaz.
-    if (entry.exported && !next.details) return setDraft({ ...draft, details: entry.details });
+    if (entry.exported && !next.details) {
+      setHoursText(fmtHours(entry.hours));
+      return setDraft({ ...draft, details: entry.details, hours: entry.hours });
+    }
     // Boş ya da sıfır/eksi süre kaydedilmez (dosyaya da 0 yazılırdı): eski süre geri gelir.
-    if (!(next.hours > 0)) return setDraft({ ...next, hours: entry.hours });
+    if (!validHours) {
+      setHoursText(fmtHours(entry.hours));
+      return setDraft({ ...next, hours: entry.hours });
+    }
+    setHoursText(fmtHours(hours));
+    if (hours !== draft.hours) setDraft(next);
     if (EDITABLE.some((k) => next[k] !== entry[k])) save(next);
   };
   // Aktarılmış satır dosyadan da silinir; geri alınınca satır geri gelir ve yeniden gönderilir.
@@ -90,14 +105,14 @@ export function EntryRow({
     return runFile(async () => {
       await api.dismissTimesheetEntry(id, entry, fileRow);
       patchFile((rows) => rows.filter((r) => r.entryId !== id));
-      toast(`Satır ${w.from} da silindi`, {
+      toast(lost ? "Satır Kum'dan silindi" : `Satır ${w.from} da silindi`, {
         action: {
           label: "Geri al",
           run: () =>
             runFile(async () => {
               await api.undismissTimesheetEntries([id]);
-              await api.exportTimesheet(sheetId, [{ id, entry }]);
-              toast(`Satır ${w.to} geri eklendi`, { tone: "success" });
+              if (!lost) await api.exportTimesheet(sheetId, [{ id, entry }]);
+              toast(lost ? "Satır geri alındı" : `Satır ${w.to} geri eklendi`, { tone: "success" });
               reloadFile();
             })(),
         },
@@ -151,9 +166,21 @@ export function EntryRow({
             min="0.25"
             className={cn(cell, "w-16 tabular")}
             disabled={!editable}
-            value={Number(draft.hours.toFixed(2))}
-            onChange={(e) => setDraft({ ...draft, hours: Number(e.target.value) })}
-            onBlur={commit}
+            value={hoursText}
+            onFocus={() => {
+              hoursFocused.current = true;
+            }}
+            onChange={(e) => {
+              const raw = e.target.value;
+              setHoursText(raw);
+              const v = Number(raw.trim().replace(",", "."));
+              if (Number.isFinite(v) && v > 0) setDraft((d) => ({ ...d, hours: v }));
+            }}
+            onBlur={() => {
+              hoursFocused.current = false;
+              commit();
+            }}
+            onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
             aria-label="Saat"
           />
           {draft.actualHours != null && (
@@ -260,16 +287,18 @@ export function EntryRow({
             ))}
           </SelectContent>
         </Select>
-        {editable ? (
+        {editable || lost ? (
           <Button
             size="icon-sm"
             variant="ghost"
             className="size-7 text-muted-foreground hover:text-destructive"
-            aria-label={entry.exported ? `Satırı ${w.from} da sil` : "Satırı sil"}
+            aria-label={lost ? "Satırı Kum'dan sil" : entry.exported ? `Satırı ${w.from} da sil` : "Satırı sil"}
             title={
-              entry.exported
-                ? `Sil: satır ${w.from} da silinir; bildirimden geri alınır`
-                : "Sil; bildirimden geri alınır"
+              lost
+                ? "Satırı Kum'dan sil (dosyada zaten bulunamadı)"
+                : entry.exported
+                  ? `Sil: satır ${w.from} da silinir; bildirimden geri alınır`
+                  : "Sil; bildirimden geri alınır"
             }
             onClick={remove}
           >
@@ -323,7 +352,7 @@ export function EntryRow({
           {entry.exported && ` Güncellenince ${w.inAdj} satırı da değişir.`}
           <button
             className="rounded font-medium underline underline-offset-2 hover:text-foreground disabled:opacity-50"
-            disabled={entry.exported && fileRow === undefined}
+            disabled={entry.exported && fileRow === undefined && !(lost && entry.stale === 0)}
             onClick={
               entry.exported
                 ? runFile(async () => {

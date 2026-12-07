@@ -34,6 +34,7 @@ import { Card, CardContent } from "../components/ui/card";
 import { budgetRatio, budgetState, formatDays, monthlyPace } from "../lib/budget";
 import { addDays, formatTime, isoDate, parseIsoDate, startOfWeek, today } from "../lib/dates";
 import { friendlyError, useChanged } from "../lib/feedback";
+import { useLatest } from "../lib/latest";
 import { tagColor, tagMap, UNASSIGNED } from "../lib/tags";
 import { UNASSIGNED_MIN } from "../lib/timesheet";
 import { useTauriEvent } from "../lib/useTauriEvent";
@@ -79,8 +80,10 @@ export default function Today({ tracking, onTogglePause, onOpenDay, onReview, on
   const [data, setData] = useState<Data | null>(null);
   const [error, setError] = useState<string | null>(null);
   const todayIso = isoDate(today());
+  const begin = useLatest();
 
   const load = useCallback(async () => {
+    const current = begin();
     const day = isoDate(today());
     const now = new Date();
     const yesterday = addDays(parseIsoDate(day), -1);
@@ -102,6 +105,7 @@ export default function Today({ tracking, onTogglePause, onOpenDay, onReview, on
           soft(api.goals()),
           soft(api.taxonomy()),
         ]);
+      if (!current()) return;
       setData({
         report,
         yesterday: prev,
@@ -118,7 +122,7 @@ export default function Today({ tracking, onTogglePause, onOpenDay, onReview, on
       });
       setError(null);
     } catch (e) {
-      setError(friendlyError(e));
+      if (current()) setError(friendlyError(e));
     }
   }, []);
 
@@ -155,7 +159,7 @@ export default function Today({ tracking, onTogglePause, onOpenDay, onReview, on
         )}
         {data && (
           <div className="grid w-full gap-4">
-            <ResumeCard data={data} todayIso={todayIso} onOpenDay={onOpenDay} />
+            <ResumeCard key={todayIso} data={data} todayIso={todayIso} onOpenDay={onOpenDay} />
             <div className="grid gap-4 @[760px]:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
               <Hero data={data} tracking={tracking} />
               <Now tracking={tracking} onToggle={onTogglePause} />

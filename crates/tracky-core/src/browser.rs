@@ -89,8 +89,10 @@ pub fn clean_title(title: &str) -> String {
 }
 
 pub fn is_private_window(title: &str) -> bool {
-    let t = title.to_lowercase();
-    PRIVATE_MARKERS.iter().any(|m| t.contains(m))
+    let t = crate::search::fold(title);
+    PRIVATE_MARKERS
+        .iter()
+        .any(|m| t.contains(&crate::search::fold(m)))
 }
 
 #[cfg(test)]

@@ -21,7 +21,7 @@ import {
 import { Block, IdleBlock } from "./Block";
 import { DraftBlock } from "./DraftBlock";
 import { PlanColumn, approveAll, usePlan } from "./PlanColumn";
-import { planApplies } from "../../lib/plan";
+import { planApplies, placeOverlapLanes } from "../../lib/plan";
 import { DRAFT_STEPS, type DraftGroup, draftGroups } from "../../lib/draft";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { categoryBuckets } from "./buckets";
@@ -242,14 +242,22 @@ export function DayCalendar({
     : blocks;
   // Gece yarısını aşan toplantılar güne kırpılır: ızgaranın dışına taşmasınlar, saat
   // aralığı da günün içindeki kısmına göre genişlesin.
+  const [hiddenOpen, setHiddenOpen] = useState(false);
   const meetingSpans = useMemo(() => {
     const dayStart = +from;
     const dayEnd = +new Date(from.getFullYear(), from.getMonth(), from.getDate() + 1);
-    return (meetings ?? []).flatMap((m) => {
+    const spans = (meetings ?? []).flatMap((m) => {
       const start = Math.max(+new Date(m.start), dayStart);
       const end = Math.min(+new Date(m.end), dayEnd);
-      return end > start ? [{ m, start: new Date(start).toISOString(), end: new Date(end).toISOString() }] : [];
+      return end > start ? [{ m, start, end }] : [];
     });
+    return placeOverlapLanes(spans).map(({ item: { m, start, end }, lane, lanes }) => ({
+      m,
+      lane,
+      lanes,
+      start: new Date(start).toISOString(),
+      end: new Date(end).toISOString(),
+    }));
   }, [meetings, from]);
   const sheetPlaced = useMemo(() => (entries ? sheetItems(entries, blocks, from) : null), [entries, blocks, from]);
   const range = useMemo(() => {
@@ -257,8 +265,14 @@ export function DayCalendar({
       start: new Date(l.start).toISOString(),
       end: new Date(l.end).toISOString(),
     }));
-    return hourRange(from, [...blocks, ...idle, ...segments, ...meetingSpans, ...sheetSpans], hourPx);
-  }, [from, blocks, idle, segments, meetingSpans, sheetPlaced, hourPx]);
+    const planSpans = planHere
+      ? [...(plan.confirmed ?? []), ...plan.drafts].map((b) => ({
+          start: new Date(b.start).toISOString(),
+          end: new Date(b.end).toISOString(),
+        }))
+      : [];
+    return hourRange(from, [...blocks, ...idle, ...segments, ...meetingSpans, ...sheetSpans, ...planSpans], hourPx);
+  }, [from, blocks, idle, segments, meetingSpans, sheetPlaced, planHere, plan.confirmed, plan.drafts, hourPx]);
   const top = topFn(+from, range);
   const snaps = useMemo(
     () => snapTargets(meetings ?? [], windows ?? [], +from, +addDays(from, 1)),
@@ -332,13 +346,15 @@ export function DayCalendar({
               type="button"
               className="shrink-0 rounded px-1 font-medium text-primary hover:bg-accent"
               title="Kesik çizgili önerilerin hepsi onaylı blok olur ve zaman çizelgesine gider"
-              onClick={() =>
-                void plan.save(
-                  approveAll(plan),
-                  `${plan.drafts.length} öneri onaylandı`,
-                  plan.drafts.map((d) => d.meeting).filter((k): k is string => !!k),
-                )
-              }
+              onClick={() => {
+                const { next, meetings: approvedMeetings, approved, skipped } = approveAll(plan);
+                if (approved === 0) return;
+                const msg =
+                  skipped > 0
+                    ? `${approved} öneri onaylandı (${skipped} çakışan öneri açıkta bırakıldı)`
+                    : `${approved} öneri onaylandı`;
+                void plan.save(next, msg, approvedMeetings);
+              }}
             >
               Onayla
             </button>
@@ -389,7 +405,7 @@ export function DayCalendar({
           <AppWindow className="size-3 shrink-0" />
           <span className="truncate">Pencereler</span>
           {hidden > 0 && (
-            <Popover>
+            <Popover open={hiddenOpen} onOpenChange={setHiddenOpen}>
               <PopoverTrigger asChild>
                 <button
                   type="button"
@@ -413,7 +429,11 @@ export function DayCalendar({
                           disabled={!onRange}
                           onClick={(e) => {
                             if (!onRange) return;
-                            onRange(p.start, p.end, e.clientX, e.clientY, {
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const x = e.detail === 0 ? rect.left + rect.width / 2 : e.clientX;
+                            const y = e.detail === 0 ? rect.top + rect.height / 2 : e.clientY;
+                            setHiddenOpen(false);
+                            onRange(p.start, p.end, x, y, {
                               appIds: [p.appId],
                               titles: [p.title],
                               label: `${p.appName} · ${label}`,
@@ -530,10 +550,12 @@ export function DayCalendar({
         )}
         {showMeetings && (
           <Column range={range} className={cn("row-start-1", showSheet ? "col-start-4" : "col-start-3")}>
-            {meetingSpans.map(({ m, ...span }, i) => (
+            {meetingSpans.map(({ m, lane, lanes, ...span }, i) => (
               <MeetingBlock
                 key={`${m.uid}-${m.start}-${i}`}
                 m={m}
+                lane={lane}
+                lanes={lanes}
                 project={m.projectId ? tags.get(m.projectId) : undefined}
                 onClick={onMeeting}
                 {...blockGeometry(span, top)}
@@ -663,12 +685,16 @@ function DraftMenu({ value, onChange }: { value: number; onChange: (minutes: num
 /** Takvim toplantısı; projesi varsa proje renginde. Tıklayınca projeye atama menüsü. */
 function MeetingBlock({
   m,
+  lane = 0,
+  lanes = 1,
   project,
   top,
   height,
   onClick,
 }: {
   m: CalendarMeeting;
+  lane?: number;
+  lanes?: number;
   project?: Tag;
   top: number;
   height: number;
@@ -689,12 +715,20 @@ function MeetingBlock({
     .join("\n");
   const Icon = m.online ? Video : CalendarDays;
   const color = project ? tagColor(project) : undefined;
+  const lanePos =
+    lanes > 1
+      ? {
+          left: `calc(${(lane / lanes) * 100}% + 2px)`,
+          width: `calc(${100 / lanes}% - 4px)`,
+        }
+      : undefined;
   return (
     <button
       type="button"
       disabled={!onClick}
       className={cn(
-        "absolute inset-x-0.5 overflow-hidden rounded-[5px] border px-1.5 text-left enabled:cursor-pointer",
+        "absolute overflow-hidden rounded-[5px] border px-1.5 text-left enabled:cursor-pointer",
+        lanes <= 1 && "inset-x-0.5",
         project
           ? "border-l-[3px] text-foreground enabled:hover:brightness-95 dark:enabled:hover:brightness-125"
           : "border-dashed border-primary/50 bg-primary/8 text-primary enabled:hover:bg-primary/15",
@@ -705,11 +739,12 @@ function MeetingBlock({
           ? {
               top,
               height,
+              ...lanePos,
               borderColor: `color-mix(in srgb, ${color} 45%, transparent)`,
               borderLeftColor: color,
               background: `color-mix(in srgb, ${color} 14%, var(--card))`,
             }
-          : { top, height }
+          : { top, height, ...lanePos }
       }
       title={onClick ? `${tip}\nTıkla: projeye ata ya da kayıt ekle` : tip}
       aria-label={tip}

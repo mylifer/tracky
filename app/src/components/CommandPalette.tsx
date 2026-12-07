@@ -10,7 +10,8 @@ import {
   Sparkles,
 } from "lucide-react";
 import { api, type Tag } from "../api";
-import { friendlyError, toast } from "../lib/feedback";
+import { addDays, parseIsoDate, today } from "../lib/dates";
+import { friendlyError, notifyChanged, notifyUndone, toast } from "../lib/feedback";
 import { announceAssigned, announcePlanChanged, draw, fromApi, toApi } from "../lib/plan";
 import { fold } from "../lib/search";
 import { formatDurationLabel, formatMinutes, parseSmartAction, type SmartAction } from "../lib/smartActions";
@@ -55,6 +56,7 @@ export function CommandPalette({
   onClose,
   commands,
   projects = [],
+  defaultDay,
   onOpenDay,
   onOpenTimesheetDay,
   onSearch,
@@ -63,6 +65,8 @@ export function CommandPalette({
   onClose: () => void;
   commands: Command[];
   projects?: Tag[];
+  /** Gün takvimi açıksa saat aralığı bu güne varsayılır. */
+  defaultDay?: string;
   onOpenDay?: (dateIso: string) => void;
   onOpenTimesheetDay?: (dateIso: string) => void;
   /** Yazılanı pencere başlıklarında ara. */
@@ -74,7 +78,10 @@ export function CommandPalette({
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
 
-  const smartAction = useMemo(() => parseSmartAction(query, projects), [query, projects]);
+  const smartAction = useMemo(
+    () => (open ? parseSmartAction(query, projects, today(), defaultDay) : null),
+    [open, query, projects, defaultDay],
+  );
 
   useEffect(() => {
     if (open) {
@@ -266,21 +273,41 @@ function buildSmartCommand(
         group: "Hızlı eylem",
         icon: <CalendarPlus />,
         run: () => {
-          const dayStart = new Date(`${action.dateIso}T00:00:00`);
-          const dayEnd = new Date(dayStart.getTime() + 86_400_000);
-          const startMs = dayStart.getTime() + action.startMin * 60_000;
-          const endMs = dayStart.getTime() + action.endMin * 60_000;
+          const dayStart = parseIsoDate(action.dateIso);
+          const dayEnd = addDays(dayStart, 1);
+          const startDate = new Date(
+            dayStart.getFullYear(),
+            dayStart.getMonth(),
+            dayStart.getDate(),
+            Math.floor(action.startMin / 60),
+            action.startMin % 60,
+          );
+          const endDate = new Date(
+            dayStart.getFullYear(),
+            dayStart.getMonth(),
+            dayStart.getDate(),
+            Math.floor(action.endMin / 60),
+            action.endMin % 60,
+          );
+          const startMs = startDate.getTime();
+          const endMs = endDate.getTime();
           const rangeStartIso = dayStart.toISOString();
           const rangeEndIso = dayEnd.toISOString();
           api
             .getPlan(rangeStartIso, rangeEndIso)
             .then((existing) => {
-              const next = draw(existing.map(fromApi), startMs, endMs, action.project.id, action.note);
+              const existingSlots = existing.map(fromApi);
+              const next = draw(existingSlots, startMs, endMs, action.project.id, action.note);
+              if (next.length === existingSlots.length) {
+                toast("Bu aralıkta zaten onaylı plan bloğu var", { tone: "error" });
+                return null;
+              }
               return api.savePlan(rangeStartIso, rangeEndIso, next.map(toApi), []);
             })
             .then((res) => {
-              announceAssigned({ start: startMs, end: endMs, projectId: action.project.id });
+              if (!res) return;
               announcePlanChanged();
+              notifyChanged();
               const msg = `Plan eklendi: ${action.project.name} (${rangeText})`;
               if (res.undo) void api.labelUndo(res.undo, msg);
               toast(msg, {
@@ -291,7 +318,9 @@ function buildSmartCommand(
                       run: () => {
                         void api.undo(res.undo).then(
                           () => {
+                            notifyUndone(res.undo);
                             announcePlanChanged();
+                            notifyChanged();
                             toast("Plan bloğu geri alındı");
                           },
                           (e) => toast(friendlyError(e), { tone: "error" }),
@@ -319,6 +348,8 @@ function buildSmartCommand(
           api
             .setRangeProject(new Date(start).toISOString(), new Date(now).toISOString(), action.project.id)
             .then((res) => {
+              announceAssigned({ start, end: now, projectId: action.project.id });
+              notifyChanged();
               const msg = `Son ${dur} → ${action.project.name}`;
               if (res.undo) void api.labelUndo(res.undo, msg);
               toast(msg, {
@@ -328,7 +359,11 @@ function buildSmartCommand(
                       label: "Geri al",
                       run: () => {
                         void api.undo(res.undo).then(
-                          () => toast("Atama geri alındı"),
+                          () => {
+                            notifyUndone(res.undo);
+                            notifyChanged();
+                            toast("Atama geri alındı");
+                          },
                           (e) => toast(friendlyError(e), { tone: "error" }),
                         );
                       },

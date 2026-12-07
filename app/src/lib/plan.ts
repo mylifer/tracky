@@ -343,9 +343,49 @@ export function resize(list: Slot[], id: string, edge: "start" | "end", t: numbe
     const v = Math.max(lo, Math.min(t, b.end - SNAP));
     return s.map((x, k) => (k === i ? { ...x, start: v } : x));
   }
-  const hi = Math.min(s[i + 1]?.start ?? Infinity, now);
+  // Gelecekteki ya da yeni başlamış takvim toplantısını boyutlandırırken `now` yüzünden
+  // bitiş başlangıcın gerisine düşüp bloğu silmesin.
+  const limit = Math.max(now, b.end);
+  const hi = Math.min(s[i + 1]?.start ?? Infinity, limit);
+  if (hi < b.start + SNAP) return list;
   const v = Math.min(hi, Math.max(t, b.start + SNAP));
   return s.map((x, k) => (k === i ? { ...x, end: v } : x));
+}
+
+/** Çakışan aralıkları yan yana sütunlara (lane) yerleştirir. */
+export function placeOverlapLanes<T extends { start: number; end: number }>(
+  items: T[],
+): { item: T; lane: number; lanes: number }[] {
+  if (items.length === 0) return [];
+  const indexed = items
+    .map((item, idx) => ({ item, idx }))
+    .sort((a, b) => a.item.start - b.item.start || b.item.end - a.item.end);
+  const placed: { item: T; idx: number; lane: number; group: number }[] = [];
+  let group = 0;
+  let groupEnd = -Infinity;
+  let laneEnds: number[] = [];
+  for (const entry of indexed) {
+    if (entry.item.start >= groupEnd) {
+      group++;
+      laneEnds = [];
+      groupEnd = entry.item.end;
+    } else {
+      groupEnd = Math.max(groupEnd, entry.item.end);
+    }
+    let lane = laneEnds.findIndex((e) => e <= entry.item.start);
+    if (lane < 0) {
+      lane = laneEnds.length;
+      laneEnds.push(entry.item.end);
+    } else {
+      laneEnds[lane] = entry.item.end;
+    }
+    placed.push({ ...entry, lane, group });
+  }
+  const groupLanes = new Map<number, number>();
+  for (const p of placed) groupLanes.set(p.group, Math.max(groupLanes.get(p.group) ?? 1, p.lane + 1));
+  return placed
+    .sort((a, b) => a.idx - b.idx)
+    .map((p) => ({ item: p.item, lane: p.lane, lanes: groupLanes.get(p.group) ?? 1 }));
 }
 
 /** Bloğu `t`'de ikiye böler (iki parça da en az 5 dakika); alttaki parça yeni bloktur. */

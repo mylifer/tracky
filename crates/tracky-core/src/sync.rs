@@ -1215,6 +1215,23 @@ fn keep_local_fields(
     key: &str,
     obj: &mut Map<String, Value>,
 ) -> Result<(), SyncError> {
+    if key == "auto_learned_rule_ids" {
+        if let Some(Value::String(raw)) = obj.get("value")
+            && let Ok(mut remote) = serde_json::from_str::<Vec<String>>(raw)
+        {
+            if let Some(local) = store.setting::<Vec<String>>(key)? {
+                for id in local {
+                    if !remote.iter().any(|r| r == &id) {
+                        remote.push(id);
+                    }
+                }
+            }
+            if let Ok(merged) = serde_json::to_string(&remote) {
+                obj.insert("value".into(), Value::String(merged));
+            }
+        }
+        return Ok(());
+    }
     let fields = local_fields(key);
     if fields.is_empty() {
         return Ok(());

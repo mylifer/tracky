@@ -35,10 +35,10 @@ export default function Search({
   onSelectDay: (iso: string) => void;
 }) {
   // Sonuç hangi dönemin olduğuyla tutulur: dönem değişince eski sonuç yeni tarihlere çizilmesin.
-  const [found, setFound] = useState<{ days: number; result: SearchResult } | null>(null);
+  const [found, setFound] = useState<{ days: number; start: Date; result: SearchResult } | null>(null);
   const result = found?.days === state.days ? found.result : null;
+  const resultStart = found?.days === state.days ? found.start : addDays(today(), 1 - state.days);
   const [error, setError] = useState<string | null>(null);
-  const start = useMemo(() => addDays(today(), 1 - state.days), [state.days]);
 
   // Yazarken her tuşta değil, kısa bir duraklamadan sonra ara; geç gelen eski yanıt ezmesin.
   const begin = useLatest();
@@ -51,17 +51,18 @@ export default function Search({
     }
     const days = state.days;
     const id = window.setTimeout(() => {
-      api.search(query, isoDate(start), state.days).then(
+      const start = addDays(today(), 1 - days);
+      api.search(query, isoDate(start), days).then(
         (r) => {
           if (!current()) return;
-          setFound({ days, result: r });
+          setFound({ days, start, result: r });
           setError(null);
         },
         (e) => current() && setError(friendlyError(e)),
       );
     }, 250);
     return () => window.clearTimeout(id);
-  }, [state.query, state.days, start]);
+  }, [state.query, state.days]);
 
   return (
     <Page title="Ara">
@@ -104,9 +105,9 @@ export default function Search({
           result={result}
           query={state.query.trim()}
           days={state.days}
-          start={start}
+          start={resultStart}
           onSelectDay={onSelectDay}
-          onExport={() => api.exportSearch(state.query.trim(), isoDate(start), state.days)}
+          onExport={() => api.exportSearch(state.query.trim(), isoDate(resultStart), state.days)}
         />
       ) : null}
     </Page>

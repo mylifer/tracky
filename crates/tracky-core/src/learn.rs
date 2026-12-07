@@ -131,34 +131,28 @@ pub struct LearnInput<'a> {
 
 /// Oturumun aday desenleri: (alan, desen, kaynak).
 fn patterns_of(s: &Session) -> Vec<(RuleField, String, CandidateSource)> {
-    let mut out = Vec::new();
+    let mut out: Vec<(RuleField, String, CandidateSource)> = Vec::new();
+    let mut seen_title: HashSet<String> = HashSet::new();
+    let mut push_title = |p: String, src: CandidateSource| {
+        let key = crate::search::fold(&p);
+        if seen_title.insert(key) {
+            out.push((RuleField::Title, p, src));
+        }
+    };
     for key in crate::timesheet::issue_keys(&s.title) {
         if let Some((prefix, _)) = key.split_once('-') {
-            let p = format!("{prefix}-");
-            if !out.iter().any(|(_, q, _)| *q == p) {
-                out.push((RuleField::Title, p, CandidateSource::IssueKey));
-            }
+            push_title(format!("{prefix}-"), CandidateSource::IssueKey);
         }
     }
     if let Some(name) = crate::suggest::project_from_title(&s.app_id, &s.title, s.domain.as_deref())
     {
-        out.push((RuleField::Title, name, CandidateSource::TitleWord));
+        push_title(name, CandidateSource::TitleWord);
     }
     for phrase in title_phrases(&s.title, &s.app_name) {
-        if !out
-            .iter()
-            .any(|(f, q, _)| *f == RuleField::Title && q.eq_ignore_ascii_case(&phrase))
-        {
-            out.push((RuleField::Title, phrase, CandidateSource::TitleWord));
-        }
+        push_title(phrase, CandidateSource::TitleWord);
     }
     for word in title_brand_words(&s.title, &s.app_name) {
-        if !out
-            .iter()
-            .any(|(f, q, _)| *f == RuleField::Title && q.eq_ignore_ascii_case(&word))
-        {
-            out.push((RuleField::Title, word, CandidateSource::TitleWord));
-        }
+        push_title(word, CandidateSource::TitleWord);
     }
     if crate::browser::is_browser(&s.app_id)
         && let Some(address) = s.url.as_deref().and_then(crate::url_util::host_path)
@@ -180,11 +174,33 @@ fn patterns_of(s: &Session) -> Vec<(RuleField, String, CandidateSource)> {
     out
 }
 
+fn app_name_tokens(app_name: &str) -> Vec<String> {
+    let folded = crate::search::fold(app_name.trim());
+    let mut toks: Vec<String> = folded
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| t.chars().count() >= 2)
+        .map(str::to_string)
+        .collect();
+    if !folded.is_empty() && !toks.iter().any(|t| t == &folded) {
+        toks.push(folded);
+    }
+    toks
+}
+
+fn looks_like_file(word: &str) -> bool {
+    word.rsplit_once('.').is_some_and(|(stem, ext)| {
+        !stem.is_empty()
+            && (1..=5).contains(&ext.len())
+            && ext.chars().all(|c| c.is_ascii_alphanumeric())
+    })
+}
+
 /// Pencere/sohbet başlığından anlamlı 2 sözcüklü ifadeler çıkarır (örn. "Smart Device",
 /// "Design System", "Ödeme Ekranı"). Tarayıcı/uygulama adları ve genel durak sözcükler elenir.
 fn title_phrases(title: &str, app_name: &str) -> Vec<String> {
-    let app_lower = app_name.trim().to_lowercase();
-    let mut out = Vec::new();
+    let app_tokens = app_name_tokens(app_name);
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     for segment in title.split(['|', '—', '–', '/', ':', '·', '(', ')', '[', ']', ',', ';']) {
         let words: Vec<&str> = segment
             .split_whitespace()
@@ -193,13 +209,11 @@ fn title_phrases(title: &str, app_name: &str) -> Vec<String> {
             .collect();
         for pair in words.windows(2) {
             let (a, b) = (pair[0], pair[1]);
-            if !useful_phrase_word(a, &app_lower) || !useful_phrase_word(b, &app_lower) {
+            if !useful_phrase_word(a, &app_tokens) || !useful_phrase_word(b, &app_tokens) {
                 continue;
             }
             let phrase = format!("{a} {b}");
-            if phrase.chars().count() <= 40
-                && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(&phrase))
-            {
+            if phrase.chars().count() <= 40 && seen.insert(crate::search::fold(&phrase)) {
                 out.push(phrase);
             }
             if out.len() >= 6 {
@@ -210,15 +224,17 @@ fn title_phrases(title: &str, app_name: &str) -> Vec<String> {
     out
 }
 
-fn useful_phrase_word(word: &str, app_lower: &str) -> bool {
+fn useful_phrase_word(word: &str, app_tokens: &[String]) -> bool {
     let len = word.chars().count();
-    if !(2..=24).contains(&len) || !word.chars().any(char::is_alphabetic) {
+    if !(2..=24).contains(&len) || !word.chars().any(char::is_alphabetic) || looks_like_file(word) {
         return false;
     }
-    let low = word.to_lowercase();
-    if low == app_lower {
+    let low = crate::search::fold(word);
+    if app_tokens.iter().any(|t| t == &low) {
         return false;
     }
+    static STOP_SET: std::sync::LazyLock<HashSet<String>> =
+        std::sync::LazyLock::new(|| STOP.iter().map(|s| crate::search::fold(s)).collect());
     const STOP: &[&str] = &[
         // Türkçe genel sözcükler
         "ve",
@@ -325,22 +341,23 @@ fn useful_phrase_word(word: &str, app_lower: &str) -> bool {
         "cursor",
         "terminal",
     ];
-    !STOP.contains(&low.as_str())
+    !STOP_SET.contains(&low)
 }
 
 /// Pencere/sohbet başlığından özgün tek sözcükleri (marka, ürün, müşteri adları — örn.
 /// "Trumore", "Togg", "QNB") çıkarır. Genel teknik, ofis, uygulama ve arayüz sözcükleri
 /// elenir; yalnızca tek bir projede geçenler yüksek güvenli kurala dönüşebilir.
 fn title_brand_words(title: &str, app_name: &str) -> Vec<String> {
-    let app_lower = app_name.trim().to_lowercase();
-    let mut out = Vec::new();
+    let app_tokens = app_name_tokens(app_name);
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     for segment in title.split(['|', '—', '–', '/', ':', '·', '(', ')', '[', ']', ',', ';']) {
         for raw in segment.split_whitespace() {
             let word = raw.trim_matches(|c: char| !c.is_alphanumeric());
-            if !useful_single_word(word, &app_lower) {
+            if !useful_single_word(word, &app_tokens) {
                 continue;
             }
-            if !out.iter().any(|x: &String| x.eq_ignore_ascii_case(word)) {
+            if seen.insert(crate::search::fold(word)) {
                 out.push(word.to_string());
             }
             if out.len() >= 6 {
@@ -351,11 +368,14 @@ fn title_brand_words(title: &str, app_name: &str) -> Vec<String> {
     out
 }
 
-fn useful_single_word(word: &str, app_lower: &str) -> bool {
+fn useful_single_word(word: &str, app_tokens: &[String]) -> bool {
     let len = word.chars().count();
     let all_upper = word.chars().all(|c| !c.is_alphabetic() || c.is_uppercase());
     let min_len = if all_upper { 3 } else { 4 };
-    if !(min_len..=24).contains(&len) || !word.chars().any(char::is_alphabetic) {
+    if !(min_len..=24).contains(&len)
+        || !word.chars().any(char::is_alphabetic)
+        || looks_like_file(word)
+    {
         return false;
     }
     // Sayı ağırlıklı kodlar, sürümler (v2026, 2026q4) veya hex kimlikler tek sözcük kuralı olmaz.
@@ -363,10 +383,17 @@ fn useful_single_word(word: &str, app_lower: &str) -> bool {
     if digits * 3 >= len {
         return false;
     }
-    if !useful_phrase_word(word, app_lower) {
+    if !useful_phrase_word(word, app_tokens) {
         return false;
     }
-    let low = word.to_lowercase();
+    let low = crate::search::fold(word);
+    static GENERIC_SINGLE_SET: std::sync::LazyLock<HashSet<String>> =
+        std::sync::LazyLock::new(|| {
+            GENERIC_SINGLE
+                .iter()
+                .map(|s| crate::search::fold(s))
+                .collect()
+        });
     const GENERIC_SINGLE: &[&str] = &[
         // Kısa teknik/genel kısaltmalar
         "api",
@@ -1377,7 +1404,7 @@ fn useful_single_word(word: &str, app_lower: &str) -> bool {
         "yönetim",
         "zaman",
     ];
-    !GENERIC_SINGLE.contains(&low.as_str())
+    !GENERIC_SINGLE_SET.contains(&low)
 }
 
 /// Kurala girmeye değer yol parçası: kimlik, sayı ya da iş anahtarı (`loy-214`) değil.
@@ -1494,9 +1521,10 @@ pub fn rule_candidates(sessions: &[Session], input: &LearnInput) -> Vec<RuleCand
     habits.sort_by(|a, b| b.1.ms.cmp(&a.1.ms).then(a.0.cmp(&b.0)));
 
     let mut out: Vec<(RuleCandidate, Vec<(usize, i64)>)> = Vec::new();
+    let mut previewed = 0usize;
     for ((project_id, ..), acc, assignments) in habits {
         let field = acc.field;
-        if out.len() >= MAX_PREVIEWED {
+        if previewed >= MAX_PREVIEWED {
             break;
         }
         let rule = Rule {
@@ -1509,6 +1537,7 @@ pub fn rule_candidates(sessions: &[Session], input: &LearnInput) -> Vec<RuleCand
         if dismissed.contains(&key) || existing.contains(&key) {
             continue;
         }
+        previewed += 1;
         let preview = preview_rule(sessions, tags, rules, &rule, from, to);
         // Uyan ve bir projede (ya da elle "Projesiz") olan süre: önerilen projede mi?
         let known = preview.already_seconds + preview.taken_seconds + preview.blocked_seconds;

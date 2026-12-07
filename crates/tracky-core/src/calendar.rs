@@ -476,11 +476,17 @@ impl Calendar {
 
     /// `[from, to)` ile kesişen toplantılar, başlangıca göre sıralı.
     pub fn meetings(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<Meeting> {
-        // Tek seferlik değişiklikler: (UID, asıl başlangıç) → değişen etkinlik.
+        // Tek seferlik değişiklikler: (UID, asıl başlangıç) ve (UID, yerel tarih) → değişen etkinlik.
         let mut overrides: HashMap<(&str, DateTime<Utc>), &Event> = HashMap::new();
+        let mut date_overrides: HashMap<(&str, NaiveDate), &Event> = HashMap::new();
         for e in self.events.iter().filter(|e| e.recurrence_id.is_some()) {
-            if let Some(at) = e.recurrence_id.as_ref().and_then(|s| self.to_utc(s)) {
-                overrides.insert((e.uid.as_str(), at), e);
+            if let Some(ref rec) = e.recurrence_id {
+                if rec.naive().time() == NaiveTime::MIN {
+                    date_overrides.insert((e.uid.as_str(), rec.naive().date()), e);
+                }
+                if let Some(at) = self.to_utc(rec) {
+                    overrides.insert((e.uid.as_str(), at), e);
+                }
             }
         }
         let mut out = Vec::new();
@@ -520,6 +526,12 @@ impl Calendar {
             };
             let excluded: Vec<DateTime<Utc>> =
                 e.exdates.iter().filter_map(|x| self.to_utc(x)).collect();
+            let excluded_dates: Vec<NaiveDate> = e
+                .exdates
+                .iter()
+                .filter(|x| x.naive().time() == NaiveTime::MIN)
+                .map(|x| x.naive().date())
+                .collect();
             // Açma, etkinliğin kendi dilimindeki yerel saatlerle yapılır (yaz saatinde de
             // toplantı aynı saatte kalır). Pencere bir gün genişletilir (dilim farkı).
             let until_local = |u: DateTime<Utc>| self.to_local_of(&start, u);
@@ -531,15 +543,14 @@ impl Calendar {
                 let Some(s) = self.to_utc(&start.with_naive(occ)) else {
                     continue;
                 };
-                if excluded.contains(&s) {
+                if excluded.contains(&s) || excluded_dates.contains(&occ.date()) {
                     continue;
                 }
-                match (
-                    overrides.get(&(e.uid.as_str(), s)),
-                    s.checked_add_signed(length),
-                ) {
-                    (Some(_), _) | (_, None) => {} // değişen hâli ayrıca eklenir
-                    (None, Some(end)) => push(e, s, end),
+                let overridden = overrides.contains_key(&(e.uid.as_str(), s))
+                    || date_overrides.contains_key(&(e.uid.as_str(), occ.date()));
+                match (overridden, s.checked_add_signed(length)) {
+                    (true, _) | (_, None) => {} // değişen hâli ayrıca eklenir
+                    (false, Some(end)) => push(e, s, end),
                 }
             }
         }
@@ -566,6 +577,13 @@ impl Calendar {
                 Some(zone) => n
                     .checked_sub_signed(Duration::seconds(zone.offset_at(*n).into()))
                     .map(|n| n.and_utc()),
+                None if matches!(
+                    tz.to_ascii_uppercase().as_str(),
+                    "UTC" | "ETC/UTC" | "GMT" | "ETC/GMT" | "Z"
+                ) =>
+                {
+                    Some(n.and_utc())
+                }
                 None => local_to_utc(*n),
             },
         }
@@ -765,9 +783,15 @@ impl Event {
             "ORGANIZER" => self.organizer = email_of(line),
             "ATTENDEE" => {
                 if let Some(a) = email_of(line) {
-                    if let Some(partstat) = line.param("PARTSTAT") {
-                        self.attendee_status
-                            .insert(a.clone(), partstat.trim().to_ascii_uppercase());
+                    let is_resource = line.param("CUTYPE").is_some_and(|c| {
+                        c.eq_ignore_ascii_case("RESOURCE") || c.eq_ignore_ascii_case("ROOM")
+                    });
+                    if !is_resource {
+                        let partstat = line
+                            .param("PARTSTAT")
+                            .map(|p| p.trim().to_ascii_uppercase())
+                            .unwrap_or_else(|| "NEEDS-ACTION".to_string());
+                        self.attendee_status.insert(a.clone(), partstat);
                     }
                     if !self.attendees.contains(&a) {
                         self.attendees.push(a);

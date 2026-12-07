@@ -71,9 +71,12 @@ const WEEKLY_MIN_SECS: i64 = 60 * 60;
 
 pub enum Command {
     SetPrivacy(PrivacySettings),
+    /// Duraklatma ve süreli duraklatma bitişi tek atomik iletide: iki ayrı ileti yarışmaz.
+    SetPause {
+        privacy: PrivacySettings,
+        until: Option<DateTime<Utc>>,
+    },
     SetGoals(Goals),
-    /// Süreli duraklatma: bu anda takip kendiliğinden sürer.
-    PauseUntil(Option<DateTime<Utc>>),
     Shutdown,
 }
 
@@ -245,34 +248,84 @@ fn run(
     let mut limits_primed = false;
     let mut project_goals_primed = false;
     let mut budgets_checked = false;
+    let mut tray_cache_at: Option<std::time::Instant> = None;
     let mut ticks = 0u32;
     // Günlüğe yalnızca değişimler yazılır (her saniye değil).
     let mut logged_error: Option<String> = None;
     let mut logged_permission = true;
     loop {
         let mut force = false;
+        let handle_cmd = |cmd: Command,
+                          awaiting_call: &mut bool,
+                          tracker: &mut Tracker<tracky_platform::SystemProvider>,
+                          goals: &mut Goals,
+                          pause_until: &mut Option<DateTime<Utc>>,
+                          force: &mut bool,
+                          tray_cache_at: &mut Option<std::time::Instant>|
+         -> bool {
+            match cmd {
+                Command::SetPrivacy(p) => {
+                    *awaiting_call = mark_call_detection(&app, &p);
+                    tracker.set_privacy(p);
+                }
+                Command::SetPause { privacy, until } => {
+                    *awaiting_call = mark_call_detection(&app, &privacy);
+                    tracker.set_privacy(privacy);
+                    *pause_until = until;
+                    *force = true;
+                }
+                Command::SetGoals(g) => {
+                    *goals = g;
+                    *tray_cache_at = None;
+                    *force = true;
+                }
+                Command::Shutdown => return false,
+            }
+            true
+        };
         match rx.recv_timeout(Duration::from_secs(1)) {
-            Ok(Command::SetPrivacy(p)) => {
-                awaiting_call = mark_call_detection(&app, &p);
-                tracker.set_privacy(p);
+            Ok(cmd) => {
+                if !handle_cmd(
+                    cmd,
+                    &mut awaiting_call,
+                    &mut tracker,
+                    &mut goals,
+                    &mut pause_until,
+                    &mut force,
+                    &mut tray_cache_at,
+                ) {
+                    break;
+                }
+                // Kuyrukta birikmiş komutları da işle (atomik durum).
+                while let Ok(next_cmd) = rx.try_recv() {
+                    if !handle_cmd(
+                        next_cmd,
+                        &mut awaiting_call,
+                        &mut tracker,
+                        &mut goals,
+                        &mut pause_until,
+                        &mut force,
+                        &mut tray_cache_at,
+                    ) {
+                        let shared = app.state::<Shared>();
+                        let store = shared.store.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(e) = tracker.shutdown(&store, Utc::now()) {
+                            log_error!("{e}");
+                        }
+                        return;
+                    }
+                }
             }
-            Ok(Command::SetGoals(g)) => goals = g,
-            Ok(Command::PauseUntil(until)) => {
-                pause_until = until;
-                force = true;
-            }
-            Ok(Command::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
         }
 
-        // Süreli duraklatma doldu: takibe kendiliğinden devam et.
+        // Süreli duraklatma doldu: takibe kendiliğinden devam et (updated_at ilerletmeden).
         if pause_until.is_some_and(|t| Utc::now() >= t) {
             pause_until = None;
             let shared = app.state::<Shared>();
             let store = shared.store.lock().unwrap_or_else(|e| e.into_inner());
-            if let Ok(mut privacy) = store.privacy_settings() {
-                privacy.paused = false;
-                let _ = store.save_privacy_settings(&privacy);
+            if let Ok(privacy) = store.set_paused_local(false) {
                 let _ = store.save_setting(PAUSE_UNTIL_KEY, &None::<DateTime<Utc>>);
                 tracker.set_privacy(privacy);
             }
@@ -281,10 +334,16 @@ fn run(
 
         // Platform çağrıları kilit dışında: yanıt vermeyen bir uygulama arayüzü kilitlemesin.
         let observation = tracker.observe();
-        record_idle(observation.idle());
+        let obs_idle = observation.idle();
+        record_idle(obs_idle);
         let shared = app.state::<Shared>();
         let store = shared.store.lock().unwrap_or_else(|e| e.into_inner());
         let now = Utc::now();
+        // Gece yarısı yarışı olmasın: bu tikteki tüm sorgular ve koç denetimleri aynı `now`dan türetilir.
+        let local = now.with_timezone(&Local);
+        let today = local.date_naive();
+        let day_start = local_midnight(today);
+        let week = week_start(today);
         let outcome = tracker.record(&store, now, observation);
         ticks = ticks.wrapping_add(1);
         if awaiting_call && ticks.is_multiple_of(LIMITS_EVERY) && prove_call_detection(&store) {
@@ -297,21 +356,27 @@ fn run(
         {
             continue;
         }
-        let totals = store.app_totals(start_of_today(), now).unwrap_or_default();
+        // Menü çubuğu bütçe/hedef önbelleği ana iş parçacığı DIŞINDA güncellenir.
+        if tray_cache_at.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
+            if let Ok(budgets) = store.budgets(now) {
+                let links = store.project_clients().unwrap_or_default();
+                let goal_hours = (goals.daily_hours > 0.0 && goals.daily_hours <= 24.0)
+                    .then_some(goals.daily_hours);
+                tray::set_cache(budgets, links, goal_hours);
+            }
+            tray_cache_at = Some(std::time::Instant::now());
+        }
+        let totals = store.app_totals(day_start, now).unwrap_or_default();
         let project = tracker
             .current()
             .and_then(|s| current_project(&store, s, now));
         let check_limits =
             !goals.limits.is_empty() && (!limits_primed || ticks.is_multiple_of(LIMITS_EVERY));
-        let category_totals = check_limits.then(|| {
-            store
-                .category_totals(start_of_today(), now)
-                .unwrap_or_default()
-        });
+        let category_totals =
+            check_limits.then(|| store.category_totals(day_start, now).unwrap_or_default());
         let check_projects = !goals.project_goals.is_empty()
             && (!project_goals_primed || ticks.is_multiple_of(LIMITS_EVERY));
         let project_totals = check_projects.then(|| {
-            let week = week_start(Local::now().date_naive());
             let mut totals = store
                 .project_totals(local_midnight(week), now)
                 .unwrap_or_default();
@@ -338,6 +403,7 @@ fn run(
                 Default::default()
             };
         drop(store);
+        let cur_domain = tracker.current().and_then(|s| s.domain.clone());
         let status = Status {
             paused: tracker.privacy().paused,
             current: tracker.current().map(|s| Current {
@@ -368,10 +434,9 @@ fn run(
         }
         // Menü güncellemesi ana iş parçacığında çalışıp sonucunu bekler; burada
         // beklersek kapanışta (ana iş parçacığı bizi beklerken) kilitlenirdik.
-        let local = Local::now();
-        let today = local.date_naive();
         let minute = local.hour() * 60 + local.minute();
-        let active = status.current.is_some() && !status.paused;
+        // Kullanıcı 1+ dakikadır boşta ise mola serisini uzatma (mola verince seri doğru sıfırlansın).
+        let active = status.current.is_some() && !status.paused && obs_idle < 60;
         for nudge in coach.observe(&goals, now, active, today, status.today_seconds) {
             if matches!(nudge, Nudge::GoalReached { .. }) {
                 remember_day(&app, GOAL_NOTIFIED_KEY, today);
@@ -381,8 +446,8 @@ fn run(
         let fg_cur = status
             .current
             .as_ref()
-            .filter(|_| !status.paused)
-            .map(|c| (c.app_name.as_str(), c.title.as_str()));
+            .filter(|_| !status.paused && obs_idle < 60)
+            .map(|c| (c.app_name.as_str(), c.title.as_str(), cur_domain.as_deref()));
         if let Some(nudge) = coach.observe_focus_guard(&goals, now, local.hour() as u8, fg_cur) {
             notify(&app, &nudge, &limit_names);
         }
@@ -393,7 +458,6 @@ fn run(
             remember_day(&app, DAY_SUMMARY_SENT_KEY, today);
             notify_day_summary(&app, &goals, now);
         }
-        let week = week_start(today);
         if goals.weekly_summary
             && status.today_seconds >= WEEKLY_AFTER_SECS
             && weekly_sent != Some(week)

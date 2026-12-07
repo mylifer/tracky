@@ -48,6 +48,12 @@ pub enum UndoOp {
         to: DateTime<Utc>,
         blocks: Vec<tracky_core::store::PlanBlock>,
     },
+    /// Otomatik öğrenilen kural: geri alınınca kural silinir, `auto_learned_rule_ids`
+    /// temizlenir ve aynı öneri anahtarı yoksayılır (tekrar öğrenmesin).
+    AutoLearnedRule {
+        id: String,
+        key: String,
+    },
 }
 
 /// Bir geri alma kaydı.
@@ -66,6 +72,13 @@ impl Entry {
             _ => None,
         })
     }
+
+    fn plan_spans(&self) -> impl Iterator<Item = (DateTime<Utc>, DateTime<Utc>)> + '_ {
+        self.ops.iter().filter_map(|op| match op {
+            UndoOp::Plan { from, to, .. } => Some((*from, *to)),
+            _ => None,
+        })
+    }
 }
 
 /// Geri alma kayıtları: son verilen numara ve kayıtlar, eskiden yeniye.
@@ -76,13 +89,16 @@ struct Entries {
 }
 
 impl Entries {
-    /// `i`'inci kayıt geri alınamaz: aynı süreye dokunan daha yeni bir düzenleme duruyor
-    /// (bkz. [`EditSnapshot::touches`]).
+    /// `i`'inci kayıt geri alınamaz: aynı süreye ya da aynı gün planına dokunan daha yeni
+    /// bir düzenleme duruyor.
     fn blocked(&self, i: usize) -> bool {
         self.list[i + 1..].iter().any(|later| {
             later
                 .snaps()
                 .any(|l| self.list[i].snaps().any(|s| s.touches(l)))
+                || later
+                    .plan_spans()
+                    .any(|(la, lb)| self.list[i].plan_spans().any(|(sa, sb)| sa < lb && la < sb))
         })
     }
 }
@@ -224,27 +240,56 @@ fn record_auto_learned_id(store: &Store, id: &str) {
     if !ids.iter().any(|x| x == id) {
         ids.push(id.to_string());
     }
-    if let Ok(rules) = store.rules() {
+    // Arşivdeki projelerin kuralları dahil silinmemiş kuralları koru.
+    if let Ok(rules) = store.all_rules() {
         let live: std::collections::HashSet<&str> = rules.iter().map(|r| r.id.as_str()).collect();
         ids.retain(|x| live.contains(x.as_str()));
     }
     let _ = store.save_setting(AUTO_LEARNED_IDS_KEY, &ids);
 }
 
-/// Yüksek güvenli bir adayı otomatik kural olarak kaydeder ve arayüze bildirir.
+fn remove_auto_learned_id(store: &Store, id: &str) {
+    let mut ids = auto_learned_ids(store);
+    let before = ids.len();
+    ids.retain(|x| x != id);
+    if ids.len() != before {
+        let _ = store.save_setting(AUTO_LEARNED_IDS_KEY, &ids);
+    }
+}
+
+/// İki Mac aynı alışkanlığı çevrimdışı / eşzamanlı öğrendiğinde çift kural oluşmasın diye
+/// aday anahtarından deterministik UUID üretir.
+fn deterministic_rule_id(candidate_key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(format!("kum-auto-rule:{candidate_key}").as_bytes());
+    let mut b = [0u8; 16];
+    b.copy_from_slice(&hash[..16]);
+    b[6] = (b[6] & 0x0f) | 0x50;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    uuid::Uuid::from_bytes(b).to_string()
+}
+
+/// Yüksek güvenli bir adayı otomatik kural olarak kaydeder (çağıran kilidi bıraktıktan sonra
+/// isterse `"auto-learned-rule"` olayını yayar).
 fn commit_auto_learned(
     app: &AppHandle,
     store: &Store,
     candidate: &RuleCandidate,
 ) -> Option<AutoLearnedRule> {
     let mut rule = candidate.rule();
-    rule.id = uuid::Uuid::new_v4().to_string();
+    rule.id = deterministic_rule_id(&candidate.key);
     if let Err(e) = store.upsert_rule(&rule) {
         log_error!("otomatik kural kaydedilemedi: {e}");
         return None;
     }
     record_auto_learned_id(store, &rule.id);
-    let undo = record(app, vec![UndoOp::AddedRule(rule.id.clone())]);
+    let undo = record(
+        app,
+        vec![UndoOp::AutoLearnedRule {
+            id: rule.id.clone(),
+            key: candidate.key.clone(),
+        }],
+    );
     let label = format!(
         "Otomatik kural: \"{}\" → {}",
         candidate.pattern, candidate.project_name
@@ -262,7 +307,6 @@ fn commit_auto_learned(
         payload.pattern,
         payload.project_name
     );
-    let _ = app.emit("auto-learned-rule", &payload);
     Some(payload)
 }
 
@@ -277,19 +321,28 @@ pub fn rule_suggestion_after(
     ids: Option<&[uuid::Uuid]>,
 ) -> Option<RuleCandidate> {
     let project = project_id.filter(|p| *p != NO_PROJECT)?;
-    let shared = app.state::<Shared>();
-    let store = lock(&shared.store);
-    let candidate = store
-        .rule_suggestion_after(Utc::now(), project, from, to, ids)
-        .ok()
-        .flatten()?;
-    if auto_learn_enabled(&store)
-        && candidate.is_high_confidence()
-        && commit_auto_learned(app, &store, &candidate).is_some()
-    {
-        return None;
+    let (candidate, learned) = {
+        let shared = app.state::<Shared>();
+        let store = lock(&shared.store);
+        let candidate = store
+            .rule_suggestion_after(Utc::now(), project, from, to, ids)
+            .ok()
+            .flatten()?;
+        if auto_learn_enabled(&store) && candidate.is_high_confidence() {
+            if let Some(payload) = commit_auto_learned(app, &store, &candidate) {
+                (None, Some(payload))
+            } else {
+                (Some(candidate), None)
+            }
+        } else {
+            (Some(candidate), None)
+        }
+    };
+    if let Some(payload) = learned {
+        let _ = app.emit("auto-learned-rule", &payload);
+        crate::sync::soon(app);
     }
-    Some(candidate)
+    candidate
 }
 
 #[tauri::command]
@@ -318,19 +371,37 @@ pub async fn get_auto_learned_rule_ids(app: AppHandle) -> CmdResult<Vec<String>>
         .collect())
 }
 
-/// Son 30 günün elle atamalarından tüm yüksek güvenli kuralları bir kerede öğrenir.
+/// Son 30 günün elle atamalarından tüm yüksek güvenli kuralları yinelemeli olarak öğrenir:
+/// her kural eklendikten sonra kalan adaylar güncel kural kümesine göre yeniden değerlendirilir
+/// (çakışan ya da gölgelenen kural eklenmez, 5 öğe sınırına takılmaz).
 #[tauri::command]
 pub async fn auto_learn_now(app: AppHandle) -> CmdResult<Vec<AutoLearnedRule>> {
-    let shared = app.state::<Shared>();
-    let store = lock(&shared.store);
-    let candidates = store.rule_suggestions(Utc::now()).map_err(err)?;
-    let mut learned = Vec::new();
-    for c in candidates {
-        if c.is_high_confidence()
-            && let Some(item) = commit_auto_learned(&app, &store, &c)
-        {
-            learned.push(item);
-        }
+    let app_for_sync = app.clone();
+    let learned =
+        tauri::async_runtime::spawn_blocking(move || -> CmdResult<Vec<AutoLearnedRule>> {
+            let mut learned = Vec::new();
+            for _ in 0..20 {
+                let shared = app.state::<Shared>();
+                let store = lock(&shared.store);
+                let next = store
+                    .all_rule_suggestions(Utc::now())
+                    .map_err(err)?
+                    .into_iter()
+                    .find(|c| c.is_high_confidence());
+                let Some(candidate) = next else {
+                    break;
+                };
+                let Some(item) = commit_auto_learned(&app, &store, &candidate) else {
+                    break;
+                };
+                learned.push(item);
+            }
+            Ok(learned)
+        })
+        .await
+        .map_err(err)??;
+    if !learned.is_empty() {
+        crate::sync::soon(&app_for_sync);
     }
     Ok(learned)
 }
@@ -343,6 +414,11 @@ fn apply(store: &Store, op: &UndoOp) -> tracky_core::store::Result<()> {
     match op {
         UndoOp::Sessions(snap) => store.restore_snapshot(snap),
         UndoOp::AddedRule(id) => store.delete_rule(id),
+        UndoOp::AutoLearnedRule { id, key } => {
+            store.delete_rule(id)?;
+            remove_auto_learned_id(store, id);
+            store.dismiss_rule_suggestion(key)
+        }
         UndoOp::DeletedRule(rule) => store.restore_rule(rule),
         UndoOp::DeletedTag { id, at } => store.restore_tag(id, *at),
         UndoOp::Archived { id, previous } => store.set_tag_archived_at(id, *previous),

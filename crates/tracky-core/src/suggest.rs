@@ -378,14 +378,14 @@ fn clean_project(name: &str) -> Option<String> {
             name = name[..i].trim();
         }
     }
-    let lower = name.to_lowercase();
+    let lower = crate::search::fold(name);
     let looks_like_file = name.rsplit_once('.').is_some_and(|(stem, ext)| {
         !stem.is_empty()
             && (1..=5).contains(&ext.len())
             && ext.chars().all(|c| c.is_ascii_alphanumeric())
     });
     let valid = (2..=40).contains(&name.chars().count())
-        && !NOT_PROJECTS.contains(&lower.as_str())
+        && !NOT_PROJECTS.iter().any(|p| crate::search::fold(p) == lower)
         && !looks_like_file
         && !name.starts_with('/')
         && name.chars().any(char::is_alphanumeric);
@@ -421,7 +421,7 @@ fn suggest_projects(
     let known: Vec<String> = tags
         .iter()
         .filter(|t| t.kind == TagKind::Project)
-        .map(|t| t.name.to_lowercase())
+        .map(|t| crate::search::fold(&t.name))
         .chain(
             rules
                 .iter()
@@ -431,7 +431,7 @@ fn suggest_projects(
                             .iter()
                             .any(|t| t.id == r.tag_id && t.kind == TagKind::Project)
                 })
-                .map(|r| r.pattern.to_lowercase()),
+                .map(|r| crate::search::fold(&r.pattern)),
         )
         .collect();
 
@@ -446,7 +446,7 @@ fn suggest_projects(
             continue;
         };
         let d = secs(s);
-        let e = found.entry(name.to_lowercase()).or_default();
+        let e = found.entry(crate::search::fold(&name)).or_default();
         *e.0.entry(name).or_default() += d;
         *e.1.entry(s.app_name.clone()).or_default() += d;
         e.2 += d;

@@ -114,4 +114,35 @@ describe("parseSmartAction", () => {
     expect(formatDurationLabel(60)).toBe("1 saat");
     expect(formatDurationLabel(90)).toBe("1 sa 30 dk");
   });
+
+  it("does not misparse ISO date as time range and respects defaultDayIso", () => {
+    expect(parseSmartAction("2026-12-01 Trumore", PROJECTS, NOW)).toBeNull();
+    expect(parseSmartAction("2026-12-01 10-11 Trumore tasarım", PROJECTS, NOW)).toMatchObject({
+      kind: "add-plan",
+      dateIso: "2026-12-01",
+      startMin: 10 * 60,
+      endMin: 11 * 60,
+      note: "tasarım",
+    });
+    expect(parseSmartAction("10-11 Trumore sprint", PROJECTS, NOW, "2026-12-03")).toMatchObject({
+      kind: "add-plan",
+      dateIso: "2026-12-03",
+      note: "sprint",
+    });
+  });
+
+  it("keeps note words next to time range and requires leading word boundary for project names", () => {
+    const withShort = [...PROJECTS, { id: "p4", name: "Api", kind: "project" as const, color: 4, archived: false }];
+    expect(parseSmartAction("10-11 kapı toplantısı", withShort, NOW)).toBeNull();
+    expect(parseSmartAction("sprint 14-15 Trumore toplantı", PROJECTS, NOW)).toMatchObject({
+      kind: "add-plan",
+      note: "sprint toplantı",
+    });
+    expect(parseSmartAction("14- 15 Trumore inceleme", PROJECTS, NOW)).toMatchObject({
+      kind: "add-plan",
+      startMin: 14 * 60,
+      endMin: 15 * 60,
+      note: "inceleme",
+    });
+  });
 });

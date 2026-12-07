@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, CircleCheck, PenLine, Plus, Send, Trash2, Undo2, X } from "lucide-react";
 import {
   api,
@@ -145,11 +145,11 @@ function FloatingMenu({
   const top = Math.min(y, window.innerHeight - 240);
   return (
     <>
-      <div className="fixed inset-0 z-40" onPointerDown={onClose} />
+      <div className="fixed inset-0 z-[55]" onPointerDown={onClose} />
       <div
         role="dialog"
         aria-label={label}
-        className="fixed z-50 space-y-3 rounded-lg border bg-popover p-3 text-popover-foreground shadow-lg"
+        className="fixed z-[60] space-y-3 rounded-lg border bg-popover p-3 text-popover-foreground shadow-lg"
         style={{ left, top, width }}
       >
         {children}
@@ -220,6 +220,8 @@ export function RangeMenu({
       // Plan günlerinde atanan aralık Plan sütununa öneri olarak düşer (docs/gun-plani.md 3c).
       announceAssigned({ start, end, projectId: id });
     });
+  const assignRef = useRef(assign);
+  assignRef.current = assign;
   const canAssign = end > start;
   // 1–4 tuşları tek tıklık projeye atar (seçici ya da alan odaktayken değil).
   useEffect(() => {
@@ -233,11 +235,10 @@ export function RangeMenu({
       e.preventDefault();
       e.stopPropagation();
       rememberRecent(quick[n - 1].id);
-      void assign(quick[n - 1].id);
+      void assignRef.current(quick[n - 1].id);
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canAssign, quick]);
 
   return (
@@ -380,6 +381,10 @@ export function MeetingMenu({
   const b = new Date(m.end);
   const [value, setValue] = useState(m.projectId ?? (m.ignored ? IGNORE : ""));
   const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    setValue(m.projectId ?? (m.ignored ? IGNORE : ""));
+    setError(null);
+  }, [m.uid, m.start, m.projectId, m.ignored]);
   const subject = m.subject || "(konusuz)";
   // Projesi belli olmayan toplantının önerisi (seçicide olan bir projeyse).
   const suggestion = value === "" && m.suggestion ? m.suggestion : null;

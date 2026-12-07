@@ -1,5 +1,5 @@
 import type { Tag } from "../api";
-import { addDays, isoDate, today } from "./dates";
+import { addDays, isoDate, parseIsoDate, today } from "./dates";
 import { fold } from "./search";
 
 export type SmartAction =
@@ -84,23 +84,32 @@ function parseClock(hStr: string, mStr?: string): number | null {
   return h * 60 + m;
 }
 
-/** Verilen metinde en uzun eşleşen projeyi bulur (Türkçe karakter duyarsız, sözcük sınırı öncelikli). */
+/** Verilen metinde en uzun eşleşen projeyi bulur (Türkçe karakter duyarsız, sözcük başı sınırı zorunlu). */
 function findProject(folded: string, projects: Tag[]): { project: Tag; index: number; length: number } | null {
   const sorted = [...projects]
     .filter((p) => p.kind === "project" && p.name.trim().length > 0)
     .sort((a, b) => b.name.length - a.name.length);
+  let fallback: { project: Tag; index: number; length: number } | null = null;
   for (const p of sorted) {
     const needle = fold(p.name.trim());
-    const idx = folded.indexOf(needle);
-    if (idx < 0) continue;
-    const before = idx === 0 ? " " : folded[idx - 1];
-    const after = idx + needle.length >= folded.length ? " " : folded[idx + needle.length];
-    const boundary = !/[a-z0-9]/.test(before) && !/[a-z0-9]/.test(after);
-    if (boundary || needle.length >= 3) {
-      return { project: p, index: idx, length: needle.length };
+    let from = 0;
+    while (from <= folded.length - needle.length) {
+      const idx = folded.indexOf(needle, from);
+      if (idx < 0) break;
+      from = idx + 1;
+      const before = idx === 0 ? " " : folded[idx - 1];
+      const after = idx + needle.length >= folded.length ? " " : folded[idx + needle.length];
+      const leadOk = !/[a-z0-9]/.test(before);
+      if (!leadOk) continue;
+      const trailOk = !/[a-z0-9]/.test(after);
+      if (trailOk) return { project: p, index: idx, length: needle.length };
+      // Türkçe ekler sözcük sonuna gelir ("Trumore'a", "Trumorea"): uzun adlarda önek eşleşmesini yedekte tut.
+      if (!fallback && needle.length >= 3) {
+        fallback = { project: p, index: idx, length: needle.length };
+      }
     }
   }
-  return null;
+  return fallback;
 }
 
 type DayMatch = { dateIso: string; label: string; tokenRe?: RegExp };
@@ -177,59 +186,62 @@ function parseDurationMinutes(amountStr: string, unit: string): number | null {
  * - "dünü sheets'e gönder"
  * - "düne git" / "pazartesi" / "5 aralık"
  */
-export function parseSmartAction(raw: string, projects: Tag[], now: Date = today()): SmartAction | null {
+export function parseSmartAction(
+  raw: string,
+  projects: Tag[],
+  now: Date = today(),
+  defaultDayIso?: string,
+): SmartAction | null {
   const trimmed = raw.trim();
   if (trimmed.length < 3) return null;
   const folded = fold(trimmed);
 
   // 1. Plan bloğu ekleme: saat aralığı + proje (+ isteğe bağlı gün ve açıklama)
+  // ISO tarihler ("2026-12-01") içindeki "12-01" saat aralığı sanılmasın.
+  const withoutIsoDates = folded.replace(/\b20\d{2}-\d{2}-\d{2}\b/g, "          ");
   const rangeRe = /\b(\d{1,2})(?::(\d{2}))?\s*(?:-|–|—|\bile\b)\s*(\d{1,2})(?::(\d{2}))?\b/;
-  const rangeMatch = folded.match(rangeRe);
+  const rangeExactRe = /^\d{1,2}(?::\d{2})?\s*(?:-|–|—|\bile\b)\s*\d{1,2}(?::\d{2})?$/;
+  const rangeMatch = withoutIsoDates.match(rangeRe);
   if (rangeMatch) {
     const startMin = parseClock(rangeMatch[1], rangeMatch[2]);
     const endMin = parseClock(rangeMatch[3], rangeMatch[4]);
     if (startMin !== null && endMin !== null && endMin > startMin) {
       const proj = findProject(folded, projects);
       if (proj) {
-        const day = detectDay(folded, now) ?? { dateIso: isoDate(now), label: "Bugün" };
+        const nowIso = isoDate(now);
+        const fallbackDay: DayMatch =
+          defaultDayIso && defaultDayIso !== nowIso
+            ? { dateIso: defaultDayIso, label: fmtShortDay(parseIsoDate(defaultDayIso)) }
+            : { dateIso: nowIso, label: "Bugün" };
+        const day = detectDay(folded, now) ?? fallbackDay;
+        const dayExactRe = day.tokenRe ? new RegExp(`^(?:${day.tokenRe.source})$`) : null;
         // Orijinal metinden tarih, saat aralığı, proje adı ve yardımcı fiilleri temizleyerek açıklamayı çıkar.
         const rawTokens = trimmed.split(/\s+/);
         const projWords = new Set(fold(proj.project.name).split(/\s+/));
         const kept: string[] = [];
-        const rangeCompact = rangeMatch[0];
-        let skipNext = false;
         for (let i = 0; i < rawTokens.length; i++) {
-          if (skipNext) {
-            skipNext = false;
-            continue;
-          }
           const tok = rawTokens[i];
           const ft = fold(tok);
-          // Saat aralığı tek token ("14-15") ya da üç token ("14 ile 15" / "14 - 15") olabilir.
-          if (rangeRe.test(ft)) continue;
+          // Saat aralığı 1 ("14-15"), 2 ("14- 15" / "14 -15") ya da 3 token ("14 ile 15" / "14 - 15") olabilir.
+          if (rangeExactRe.test(ft)) continue;
+          if (i + 1 < rawTokens.length && rangeExactRe.test(fold(`${rawTokens[i]} ${rawTokens[i + 1]}`))) {
+            i += 1;
+            continue;
+          }
           if (
             i + 2 < rawTokens.length &&
-            rangeRe.test(fold(`${rawTokens[i]} ${rawTokens[i + 1]} ${rawTokens[i + 2]}`))
+            rangeExactRe.test(fold(`${rawTokens[i]} ${rawTokens[i + 1]} ${rawTokens[i + 2]}`))
           ) {
             i += 2;
             continue;
           }
-          if (day.tokenRe && day.tokenRe.test(ft)) {
-            day.tokenRe.lastIndex = 0;
-            continue;
-          }
-          if (
-            i + 1 < rawTokens.length &&
-            day.tokenRe &&
-            day.tokenRe.test(fold(`${rawTokens[i]} ${rawTokens[i + 1]}`))
-          ) {
-            day.tokenRe.lastIndex = 0;
-            skipNext = true;
+          if (dayExactRe && dayExactRe.test(ft)) continue;
+          if (i + 1 < rawTokens.length && dayExactRe && dayExactRe.test(fold(`${rawTokens[i]} ${rawTokens[i + 1]}`))) {
+            i += 1;
             continue;
           }
           if (projWords.has(ft.replace(/[.,;:!?'"()]+$/g, ""))) continue;
           if (/^(ekle|planla|plan|blogu|blok|olustur|yaz|kaydet)$/.test(ft)) continue;
-          if (ft === rangeCompact) continue;
           kept.push(tok);
         }
         return {

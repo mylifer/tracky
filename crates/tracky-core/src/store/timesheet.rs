@@ -561,8 +561,22 @@ impl Store {
                 })
                 .collect();
             let sessions = self.merged_sessions_between(from, to)?;
+            // Yoksayılan ya da "Katılmadım" denen toplantılar plan bloğunun türünü Online yapmasın.
+            let att = self.meeting_attendance(&ctx.config, meetings)?;
+            let active_meetings: Vec<(Meeting, String)> = meetings
+                .iter()
+                .filter(|m| {
+                    timesheet::meeting_project(m, &ctx.classifier, &ctx.assigned)
+                        != MeetingProject::Ignored
+                })
+                .map(|m| (m.clone(), String::new()))
+                .collect();
+            let active_meetings: Vec<Meeting> = attendance::apply(active_meetings, &att)
+                .into_iter()
+                .map(|(m, _)| m)
+                .collect();
             return Ok(TimesheetPieces {
-                pieces: timesheet::plan_pieces(&blocks, &sessions, meetings),
+                pieces: timesheet::plan_pieces(&blocks, &sessions, &active_meetings),
                 skipped: HashSet::new(),
             });
         }
@@ -573,30 +587,32 @@ impl Store {
             .filter(|s| s.entry.kind != EntryKind::Working)
             .partition(|s| s.dismissed);
         let mut skipped = HashSet::new();
-        let known: Vec<(Meeting, String)> = meetings
-            .iter()
-            .filter_map(
-                |m| match timesheet::meeting_project(m, &ctx.classifier, &ctx.assigned) {
-                    MeetingProject::Project(p) => Some((m.clone(), p)),
-                    _ => None,
-                },
-            )
-            .filter(|(m, p)| {
-                let of_meeting =
-                    |s: &&SavedEntry| s.entry.project_id == *p && meeting_row(m, &s.entry);
-                // Toplantının bir parçası çizelgede duruyorsa (ör. uzayan toplantının artığı
-                // silindi) toplantı yapılmıştır.
-                if kept.iter().any(|s| of_meeting(&s)) {
-                    return true;
-                }
-                let rows: Vec<&SavedEntry> = dismissed.iter().filter(of_meeting).collect();
-                skipped.extend(rows.iter().map(|s| s.id.clone()));
-                rows.is_empty()
-            })
-            .collect();
-        // Katılınmayan toplantı çıkar, süresi görüşmeye göre düzelir.
+        // Önce katılım/gerçek süre uygulanır: uzayan toplantının silinen satırı da gerçek
+        // aralığıyla eşleşsin ve saatindeki iş/toplantıyı serbest bıraksın.
         let att = self.meeting_attendance(&ctx.config, meetings)?;
-        let known = attendance::apply(known, &att);
+        let known: Vec<(Meeting, String)> = attendance::apply(
+            meetings
+                .iter()
+                .filter_map(|m| {
+                    match timesheet::meeting_project(m, &ctx.classifier, &ctx.assigned) {
+                        MeetingProject::Project(p) => Some((m.clone(), p)),
+                        _ => None,
+                    }
+                })
+                .collect(),
+            &att,
+        )
+        .into_iter()
+        .filter(|(m, p)| {
+            let of_meeting = |s: &&SavedEntry| s.entry.project_id == *p && meeting_row(m, &s.entry);
+            if kept.iter().any(|s| of_meeting(&s)) {
+                return true;
+            }
+            let rows: Vec<&SavedEntry> = dismissed.iter().filter(of_meeting).collect();
+            skipped.extend(rows.iter().map(|s| s.id.clone()));
+            rows.is_empty()
+        })
+        .collect();
         // Projesi olmayan (yoksayılmamış) toplantı da katılındıysa saatindeki bloğun adıdır.
         let open: Vec<(Meeting, String)> = meetings
             .iter()
@@ -690,12 +706,15 @@ impl Store {
                 entry: s.entry,
             });
         }
+        // Plan günlerindeki onaylı bloklar kendiliğinden uzamaz: bitişi geçmiş blok hemen aktarılabilir.
+        let is_plan_day =
+            !pieces.pieces.is_empty() && pieces.pieces.iter().all(|p| p.block.is_some());
         rows.extend(live.into_iter().map(|entry| DayRow {
             key: row_key(None, &entry),
             id: None,
             exported: false,
             stale: None,
-            open_until: entry.open_until(true).timestamp_millis(),
+            open_until: entry.open_until(!is_plan_day).timestamp_millis(),
             entry,
         }));
         rows.sort_by(|a, b| {
@@ -792,8 +811,31 @@ impl Store {
                                 Some(((b.start.max(from), b.end.min(to)), project, b.note.clone()))
                             })
                             .collect();
+                        let att = if todays.is_empty() {
+                            Vec::new()
+                        } else {
+                            self.meeting_attendance(&ctx.config, &todays)?
+                        };
+                        let active_meetings: Vec<Meeting> = attendance::apply(
+                            todays
+                                .iter()
+                                .filter(|m| {
+                                    timesheet::meeting_project(m, &ctx.classifier, &ctx.assigned)
+                                        != MeetingProject::Ignored
+                                })
+                                .map(|m| (m.clone(), String::new()))
+                                .collect(),
+                            &att,
+                        )
+                        .into_iter()
+                        .map(|(m, _)| m)
+                        .collect();
                         TimesheetPieces {
-                            pieces: timesheet::plan_pieces(&blocks, &day_sessions, &todays),
+                            pieces: timesheet::plan_pieces(
+                                &blocks,
+                                &day_sessions,
+                                &active_meetings,
+                            ),
                             skipped: HashSet::new(),
                         }
                     } else {
@@ -802,34 +844,41 @@ impl Store {
                             .filter(|s| s.entry.kind != EntryKind::Working)
                             .partition(|s| s.dismissed);
                         let mut skipped = HashSet::new();
-                        let known: Vec<(Meeting, String)> = todays
-                            .iter()
-                            .filter_map(|m| {
-                                match timesheet::meeting_project(m, &ctx.classifier, &ctx.assigned)
-                                {
-                                    MeetingProject::Project(p) => Some((m.clone(), p)),
-                                    _ => None,
-                                }
-                            })
-                            .filter(|(m, p)| {
-                                let of_meeting = |s: &&SavedEntry| {
-                                    s.entry.project_id == *p && meeting_row(m, &s.entry)
-                                };
-                                if kept.iter().any(&of_meeting) {
-                                    return true;
-                                }
-                                let rows: Vec<&SavedEntry> =
-                                    dismissed.iter().copied().filter(of_meeting).collect();
-                                skipped.extend(rows.iter().map(|s| s.id.clone()));
-                                rows.is_empty()
-                            })
-                            .collect();
                         let att = if todays.is_empty() {
                             Vec::new()
                         } else {
                             self.meeting_attendance(&ctx.config, &todays)?
                         };
-                        let known = attendance::apply(known, &att);
+                        let known: Vec<(Meeting, String)> = attendance::apply(
+                            todays
+                                .iter()
+                                .filter_map(|m| {
+                                    match timesheet::meeting_project(
+                                        m,
+                                        &ctx.classifier,
+                                        &ctx.assigned,
+                                    ) {
+                                        MeetingProject::Project(p) => Some((m.clone(), p)),
+                                        _ => None,
+                                    }
+                                })
+                                .collect(),
+                            &att,
+                        )
+                        .into_iter()
+                        .filter(|(m, p)| {
+                            let of_meeting = |s: &&SavedEntry| {
+                                s.entry.project_id == *p && meeting_row(m, &s.entry)
+                            };
+                            if kept.iter().any(&of_meeting) {
+                                return true;
+                            }
+                            let rows: Vec<&SavedEntry> =
+                                dismissed.iter().copied().filter(of_meeting).collect();
+                            skipped.extend(rows.iter().map(|s| s.id.clone()));
+                            rows.is_empty()
+                        })
+                        .collect();
                         let open: Vec<(Meeting, String)> = todays
                             .iter()
                             .filter(|m| {

@@ -154,6 +154,7 @@ pub(crate) fn reload_synced_settings(app: &AppHandle) {
     }
     apply_theme(app, &theme);
     calendar::on_synced_settings(app);
+    let _ = app.emit("settings-changed", ());
 }
 
 /// Görünüm tercihini kaydeder ve pencereye uygular.
@@ -345,27 +346,30 @@ pub(crate) fn pause_inner(
     let shared = app.state::<Shared>();
     let privacy = {
         let store = lock(&shared.store);
-        let mut privacy = store.privacy_settings().map_err(|e| e.to_string())?;
-        privacy.paused = paused;
-        store
-            .save_privacy_settings(&privacy)
-            .map_err(|e| e.to_string())?;
+        // `set_paused_local`: `settings.privacy.updated_at`'i ilerletmeden yalnızca bu cihazın
+        // `paused` durumunu günceller (başka Mac'teki daha yeni gizlilik ayarlarını ezmez).
+        let privacy = store.set_paused_local(paused).map_err(|e| e.to_string())?;
         store
             .save_setting(tracking::PAUSE_UNTIL_KEY, &until)
             .map_err(|e| e.to_string())?;
         privacy
     };
-    let tx = &app.state::<Worker>().tx;
-    tx.send(Command::SetPrivacy(privacy))
-        .and_then(|_| tx.send(Command::PauseUntil(until)))
+    app.state::<Worker>()
+        .tx
+        .send(Command::SetPause { privacy, until })
         .map_err(|e| e.to_string())?;
     let status = {
         let mut status = lock(&shared.status);
         status.paused = paused;
         status.paused_until = until;
+        if paused {
+            status.current = None;
+        }
         status.clone()
     };
-    tray::update(app, &status);
+    let _ = app.emit("status", &status);
+    let (handle, snap) = (app.clone(), status);
+    let _ = app.run_on_main_thread(move || tray::update(&handle, &snap));
     Ok(())
 }
 
@@ -380,20 +384,28 @@ pub(crate) fn show_main_window(app: &AppHandle) {
 /// Bildirimden sonra pencere bu kadar süre içinde odaklanırsa bildirimin sayfası açılır.
 const PENDING_NAV_FOR: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
-/// Bildirime tıklanınca açılacak sayfa: masaüstü bildirimleri tıklamayı uygulamaya iletmez;
-/// tıklama Kum'u öne getirir, pencere odaklanınca bu sayfaya gidilir.
+/// Bildirime tıklanınca ya da soğuk açılışta `kum://` ile açılacak sayfa.
 #[derive(Default)]
-pub(crate) struct PendingNav(Mutex<Option<(&'static str, std::time::Instant)>>);
+pub(crate) struct PendingNav(Mutex<Option<(String, std::time::Instant)>>);
 
 /// Bildirim gösterilirken çağrılır: pencere yakında odaklanırsa `target` açılır.
 pub(crate) fn navigate_on_focus(app: &AppHandle, target: &'static str) {
-    *lock(&app.state::<PendingNav>().0) = Some((target, std::time::Instant::now()));
+    *lock(&app.state::<PendingNav>().0) = Some((target.to_string(), std::time::Instant::now()));
 }
 
 /// Pencereyi gösterip arayüzde `target` sayfasını açar (gün, hafta, zaman çizelgesi…).
+/// Arayüz henüz hazır değilse (soğuk açılış `kum://...`) bekleyen hedefe de yazar.
 pub(crate) fn navigate(app: &AppHandle, target: &str) {
+    *lock(&app.state::<PendingNav>().0) = Some((target.to_string(), std::time::Instant::now()));
     show_main_window(app);
     let _ = app.emit("navigate", target);
+}
+
+/// Arayüz açıldığında bekleyen soğuk açılış hedefini alır (varsa).
+#[tauri::command]
+fn take_pending_nav(app: AppHandle) -> Option<String> {
+    let pending = lock(&app.state::<PendingNav>().0).take()?;
+    (pending.1.elapsed() < PENDING_NAV_FOR).then_some(pending.0)
 }
 
 /// Arka plan işlerini durdurur; takip süren oturumu yazıp bitene kadar beklenir. Olağan
@@ -542,9 +554,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         show_main_window(app.handle());
     }
     for arg in std::env::args().skip(1) {
-        if arg.starts_with("kum://") {
-            deeplink::handle_url(app.handle(), &arg);
-        }
+        deeplink::handle_url(app.handle(), &arg);
     }
     Ok(())
 }
@@ -603,6 +613,7 @@ pub fn run() {
             set_app_icon,
             refresh_finder_icons,
             open_from_popover,
+            take_pending_nav,
             commands::get_report,
             commands::list_devices,
             commands::data_health,
@@ -766,6 +777,7 @@ pub fn run() {
             }
             if window.label() == "popover" {
                 if let WindowEvent::Focused(false) = event {
+                    tray::note_popover_blur();
                     let _ = window.hide();
                 }
                 return;

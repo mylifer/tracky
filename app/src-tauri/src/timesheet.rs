@@ -257,13 +257,20 @@ pub async fn timesheet_days(
     let store = lock(&shared.store);
     let ctx = store.timesheet_context().map_err(err)?;
     let sheet = ctx.config.timesheet(&timesheet_id).ok_or(NO_SHEET)?;
+    let plan_since = tracky_core::store::plan_since();
     (0..days)
         .map(|i| {
             let date = first + Days::new(i.into());
             let (from, to, todays) = day_meetings(&meetings, date);
-            let (_, unassigned) = store.classify_meetings(&todays).map_err(err)?;
-            // Gözden geçir'in önerdiği süre (kısa parçalar sayılmaz): bağlantı aynı listeyi açar.
-            let unassigned_seconds = store.unassigned(from, to).map_err(err)?.total_seconds;
+            // Plan günlerinde çizelge yalnızca onaylı plan bloklarından beslenir: ham
+            // atanmamış oturumlar ve takvim toplantıları çizelgede sahte sorun üretmesin.
+            let (unassigned, unassigned_seconds) = if from >= plan_since {
+                (Vec::new(), 0)
+            } else {
+                let (_, unassigned) = store.classify_meetings(&todays).map_err(err)?;
+                let secs = store.unassigned(from, to).map_err(err)?.total_seconds;
+                (unassigned, secs)
+            };
             let pieces = store
                 .timesheet_pieces(&ctx, from, to, &todays)
                 .map_err(err)?;
@@ -621,8 +628,9 @@ pub async fn sheet_rows(
     });
     let entries: Vec<&TimesheetEntry> = exported.iter().map(|s| &s.entry).collect();
     let links = timesheet::link_file_rows(&rows, &entries);
-    // Aktarım sürerken Kum'daki kayıtlara dokunulmaz (bir sonraki okumada eşitlenir).
-    let can_sync = not_exporting().is_ok();
+    // Aktarım ya da satır yazımı sürerken Kum'daki kayıtlara dokunulmaz (yarış olmasın).
+    let _write_guard = FILE_WRITES.try_lock().ok();
+    let can_sync = not_exporting().is_ok() && _write_guard.is_some();
     let mut synced = 0;
     for (row, link) in rows.iter().zip(&links) {
         let Some(j) = *link else { continue };
@@ -637,6 +645,11 @@ pub async fn sheet_rows(
         }
     }
     let linked: std::collections::HashSet<usize> = links.iter().flatten().copied().collect();
+    drop(store);
+    drop(_write_guard);
+    if synced > 0 {
+        crate::sync::soon(&app);
+    }
     Ok(SheetRows {
         missing: (0..exported.len())
             .filter(|j| !linked.contains(j))
@@ -869,7 +882,12 @@ pub async fn refresh_timesheet_entries(app: AppHandle, ids: Vec<String>) -> CmdR
                     .map_err(err)?;
             }
             None => {
-                target.remove(&expect, Some(&saved.id)).await?;
+                if let Err(e) = target.remove(&expect, Some(&saved.id)).await
+                    && (e != tracky_xlsx::Error::Changed.to_string()
+                        || !target.lost(&saved.entry).await?)
+                {
+                    return Err(e);
+                }
                 lock(&app.state::<Shared>().store)
                     .withdraw_exported_entry(&saved.id, false)
                     .map_err(err)?;

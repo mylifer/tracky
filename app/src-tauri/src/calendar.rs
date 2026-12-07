@@ -115,7 +115,21 @@ pub struct CalendarStatus {
     ignored: usize,
 }
 
-fn cache_path(app: &AppHandle, index: usize) -> Option<PathBuf> {
+fn cache_path_for(app: &AppHandle, url: &str) -> Option<PathBuf> {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(url.trim().as_bytes());
+    let mut hex = String::with_capacity(12);
+    for b in &hash[..6] {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    app.path()
+        .app_data_dir()
+        .ok()
+        .map(|d| d.join(format!("calendar-{hex}.ics")))
+}
+
+fn legacy_cache_path(app: &AppHandle, index: usize) -> Option<PathBuf> {
     let name = if index == 0 {
         "calendar.ics".to_string()
     } else {
@@ -254,10 +268,25 @@ fn retry_after(failures: usize) -> Duration {
     }
 }
 
-fn cleanup_extra_caches(app: &AppHandle, keep: usize) {
-    for i in keep..(keep + 16) {
-        if let Some(path) = cache_path(app, i) {
-            let _ = std::fs::remove_file(path);
+fn cleanup_caches_except(app: &AppHandle, keep_urls: &[String]) {
+    let Ok(dir) = app.path().app_data_dir() else {
+        return;
+    };
+    let keep: HashSet<PathBuf> = keep_urls
+        .iter()
+        .filter_map(|u| cache_path_for(app, u))
+        .collect();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if (name == "calendar.ics" || (name.starts_with("calendar-") && name.ends_with(".ics")))
+                && !keep.contains(&path)
+            {
+                let _ = std::fs::remove_file(path);
+            }
         }
     }
 }
@@ -296,13 +325,15 @@ fn refresh(app: &AppHandle) -> bool {
         let mut cals = Vec::with_capacity(fetched.len());
         let mut total = 0;
         for (i, text, cal) in fetched {
-            if let Some(path) = cache_path(app, i) {
+            if let Some(url) = urls.get(i)
+                && let Some(path) = cache_path_for(app, url)
+            {
                 let _ = std::fs::write(path, &text);
             }
             total += cal.len();
             cals.push(Arc::new(cal));
         }
-        cleanup_extra_caches(app, cals.len());
+        cleanup_caches_except(app, &urls);
         *lock(&state.calendars) = cals;
         *lock(&state.source) = urls;
         if failing {
@@ -319,7 +350,9 @@ fn refresh(app: &AppHandle) -> bool {
         let mut prev = lock(&state.calendars).clone();
         prev.resize_with(urls.len(), || Arc::new(Calendar::parse("")));
         for (i, text, cal) in fetched {
-            if let Some(path) = cache_path(app, i) {
+            if let Some(url) = urls.get(i)
+                && let Some(path) = cache_path_for(app, url)
+            {
                 let _ = std::fs::write(path, &text);
             }
             prev[i] = Arc::new(cal);
@@ -379,8 +412,9 @@ fn status(app: &AppHandle) -> CalendarStatus {
 pub fn meetings(app: &AppHandle, from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<Meeting> {
     let calendars = lock(&app.state::<CalendarState>().calendars).clone();
     let sources = saved_sources(app);
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
+    let mut seen: std::collections::HashMap<(String, DateTime<Utc>, DateTime<Utc>), usize> =
+        std::collections::HashMap::new();
+    let mut out: Vec<Meeting> = Vec::new();
     for (i, cal) in calendars.into_iter().enumerate() {
         let src = sources.get(i);
         for mut m in cal.meetings(from, to) {
@@ -395,7 +429,14 @@ pub fn meetings(app: &AppHandle, from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<
                     m.calendar_project_id = Some(pid.clone());
                 }
             }
-            if seen.insert((m.uid.clone(), m.start, m.end)) {
+            let key = (m.uid.clone(), m.start, m.end);
+            if let Some(&idx) = seen.get(&key) {
+                // İlk takvimde varsayılan proje yoksa sonraki takvimin projesini koru.
+                if out[idx].calendar_project_id.is_none() && m.calendar_project_id.is_some() {
+                    out[idx].calendar_project_id = m.calendar_project_id;
+                }
+            } else {
+                seen.insert(key, out.len());
                 out.push(m);
             }
         }
@@ -421,23 +462,31 @@ pub fn series(app: &AppHandle) -> Vec<Meeting> {
 }
 
 fn run(app: AppHandle, rx: Receiver<CalendarCommand>) {
-    // Önce son okunan dosyalar: ağ beklenmeden toplantılar görünsün.
+    // Önce son okunan dosyalar: ağ beklenmeden toplantılar görünsün. `cals` dizisi her zaman
+    // `urls`/`sources` ile bire bir aynı dizinde tutulur (eksik dosya varsa boş takvim).
     let urls = saved_urls(&app);
     if !urls.is_empty() {
-        let mut cals = Vec::new();
+        let mut cals = Vec::with_capacity(urls.len());
+        let mut any_loaded = false;
         let mut newest: Option<DateTime<Utc>> = None;
-        for i in 0..urls.len() {
-            if let Some(path) = cache_path(&app, i)
+        for (i, url) in urls.iter().enumerate() {
+            let path = cache_path_for(&app, url)
+                .filter(|p| p.exists())
+                .or_else(|| legacy_cache_path(&app, i).filter(|p| p.exists()));
+            if let Some(path) = path
                 && let Ok(text) = std::fs::read_to_string(&path)
             {
+                any_loaded = true;
                 cals.push(Arc::new(Calendar::parse(&text)));
                 if let Ok(m) = std::fs::metadata(&path).and_then(|m| m.modified()) {
                     let t = DateTime::<Utc>::from(m);
                     newest = Some(newest.map_or(t, |prev| prev.max(t)));
                 }
+            } else {
+                cals.push(Arc::new(Calendar::parse("")));
             }
         }
-        if !cals.is_empty() {
+        if any_loaded {
             let state = app.state::<CalendarState>();
             let _update = lock(&state.update);
             if saved_urls(&app) == urls {
@@ -490,7 +539,7 @@ fn forget(app: &AppHandle) {
     lock(&state.source).clear();
     *lock(&state.last) = None;
     *lock(&state.last_ok) = None;
-    cleanup_extra_caches(app, 0);
+    cleanup_caches_except(app, &[]);
 }
 
 pub fn shutdown(app: &AppHandle) {
@@ -515,10 +564,10 @@ pub async fn set_calendar_url(app: AppHandle, url: Option<String>) -> CmdResult<
                 .map_err(|e| e.to_string())??;
             let cal = Calendar::parse(&text);
             let _update = lock(&state.update);
-            if let Some(path) = cache_path(&app, 0) {
+            if let Some(path) = cache_path_for(&app, &url) {
                 let _ = std::fs::write(path, &text);
             }
-            cleanup_extra_caches(&app, 1);
+            cleanup_caches_except(&app, std::slice::from_ref(&url));
             *lock(&state.last_ok) = Some(Utc::now());
             save_sources(&app, &[CalendarSource::from_url(url.clone())])?;
             *lock(&state.last) = Some(LastFetch {
@@ -560,8 +609,7 @@ pub async fn add_calendar_url(app: AppHandle, url: String) -> CmdResult<Calendar
     if sources.iter().any(|s| s.url == url) {
         return Ok(status(&app));
     }
-    let idx = sources.len();
-    if let Some(path) = cache_path(&app, idx) {
+    if let Some(path) = cache_path_for(&app, &url) {
         let _ = std::fs::write(path, &text);
     }
     sources.push(CalendarSource::from_url(url));
@@ -605,7 +653,7 @@ pub async fn remove_calendar_url(app: AppHandle, url: String) -> CmdResult<Calen
             }
             drop(cals);
             *lock(&state.source) = urls.clone();
-            cleanup_extra_caches(&app, urls.len());
+            cleanup_caches_except(&app, &urls);
             let _ = lock(&state.tx).send(CalendarCommand::Now);
         }
     }

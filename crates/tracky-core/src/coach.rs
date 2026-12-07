@@ -68,17 +68,23 @@ impl Default for FocusGuard {
 }
 
 impl FocusGuard {
-    /// Verilen uygulama adı veya pencere başlığı dikkat dağıtıcılardan biriyle eşleşiyorsa eşleşen kalıbı döndürür.
-    pub fn matched(&self, app_name: &str, title: &str) -> Option<String> {
-        let app = app_name.to_lowercase();
-        let tit = title.to_lowercase();
+    /// Verilen uygulama adı, pencere başlığı veya alan adı dikkat dağıtıcılardan biriyle
+    /// eşleşiyorsa eşleşen kalıbı döndürür (Türkçe İ/I duyarsız).
+    pub fn matched(&self, app_name: &str, title: &str, domain: Option<&str>) -> Option<String> {
+        let app = crate::search::fold(app_name);
+        let tit = crate::search::fold(title);
+        let dom = domain.map(crate::search::fold);
         for d in &self.distractors {
-            let needle = d.trim().to_lowercase();
+            let trimmed = d.trim();
+            let needle = crate::search::fold(trimmed);
             if needle.is_empty() {
                 continue;
             }
-            if app.contains(&needle) || tit.contains(&needle) {
-                return Some(d.trim().to_string());
+            let dom_hit = dom.as_deref().is_some_and(|host| {
+                host == needle || host.ends_with(&format!(".{needle}")) || host.contains(&needle)
+            });
+            if dom_hit || app.contains(&needle) || tit.contains(&needle) {
+                return Some(trimmed.to_string());
             }
         }
         None
@@ -198,10 +204,11 @@ pub struct Coach {
     goals_notified: HashSet<String>,
     goals_week: Option<NaiveDate>,
     summary_sent_on: Option<NaiveDate>,
-    /// Odak koruması: dikkat dağıtıcı serisinin başlangıcı ve son bildirim anı.
-    distractor_start: Option<DateTime<Utc>>,
+    /// Odak koruması: dikkat dağıtıcıda gerçekten geçirilen birikimli süre ve son durumlar.
+    distractor_secs: i64,
+    distractor_last_nudge_secs: i64,
     distractor_last_seen: Option<DateTime<Utc>>,
-    distractor_last_nudge: Option<DateTime<Utc>>,
+    distractor_last_tick: Option<DateTime<Utc>>,
 }
 
 impl Coach {
@@ -224,7 +231,7 @@ impl Coach {
         if active {
             let resumed = self
                 .last_active
-                .is_none_or(|last| now - last >= BREAK_RESETS_AFTER);
+                .is_none_or(|last| now < last || now - last >= BREAK_RESETS_AFTER);
             if resumed {
                 self.streak_start = Some(now);
                 self.last_break_nudge = None;
@@ -232,7 +239,7 @@ impl Coach {
             self.last_active = Some(now);
         } else if self
             .last_active
-            .is_some_and(|last| now - last >= BREAK_RESETS_AFTER)
+            .is_some_and(|last| now < last || now - last >= BREAK_RESETS_AFTER)
         {
             self.streak_start = None;
             self.last_break_nudge = None;
@@ -381,50 +388,68 @@ impl Coach {
         self.goal_notified_on = Some(today);
     }
 
+    fn reset_focus_guard(&mut self) {
+        self.distractor_secs = 0;
+        self.distractor_last_nudge_secs = 0;
+        self.distractor_last_seen = None;
+        self.distractor_last_tick = None;
+    }
+
     /// Nazik odak koruması: saniyede bir çağrılır. Seçili dikkat dağıtıcılardan birinde
-    /// `threshold_minutes` dakika kesintisiz kalınınca (2 dk uzaklaşma seriyi sıfırlar) uyarır.
+    /// gerçekten geçirilen süre `threshold_minutes` dakikaya ulaşınca (2 dk uzaklaşma seriyi
+    /// sıfırlar) uyarır. Uygulama adı, pencere başlığı ve tarayıcı alan adına bakar.
     pub fn observe_focus_guard(
         &mut self,
         goals: &Goals,
         now: DateTime<Utc>,
         local_hour: u8,
-        current: Option<(&str, &str)>,
+        current: Option<(&str, &str, Option<&str>)>,
     ) -> Option<Nudge> {
         let fg = &goals.focus_guard;
         if !fg.enabled || fg.threshold_minutes == 0 || fg.distractors.is_empty() {
-            self.distractor_start = None;
-            self.distractor_last_seen = None;
-            self.distractor_last_nudge = None;
+            self.reset_focus_guard();
             return None;
         }
-        if fg.work_hours_only && (local_hour < fg.work_start_hour || local_hour >= fg.work_end_hour)
-        {
-            self.distractor_start = None;
-            self.distractor_last_seen = None;
-            self.distractor_last_nudge = None;
+        let in_work_hours = if !fg.work_hours_only || fg.work_start_hour == fg.work_end_hour {
+            true
+        } else if fg.work_start_hour < fg.work_end_hour {
+            local_hour >= fg.work_start_hour && local_hour < fg.work_end_hour
+        } else {
+            // Gece vardiyası (örn. 20:00–04:00)
+            local_hour >= fg.work_start_hour || local_hour < fg.work_end_hour
+        };
+        if !in_work_hours {
+            self.reset_focus_guard();
             return None;
         }
-        let matched = current.and_then(|(app, title)| fg.matched(app, title));
+        let matched = current.and_then(|(app, title, domain)| fg.matched(app, title, domain));
+        let prev_tick = self.distractor_last_tick;
+        self.distractor_last_tick = Some(now);
         match matched {
             Some(target) => {
                 if self
                     .distractor_last_seen
-                    .is_some_and(|last| now - last >= Duration::minutes(2))
+                    .is_some_and(|last| now < last || now - last >= Duration::minutes(2))
                 {
-                    self.distractor_start = None;
-                    self.distractor_last_nudge = None;
+                    self.distractor_secs = 0;
+                    self.distractor_last_nudge_secs = 0;
+                    self.distractor_last_seen = None;
                 }
-                let start = *self.distractor_start.get_or_insert(now);
+                // Yalnızca önceki adımda da dikkat dağıtıcıdaysa geçen süreyi ekle:
+                // arada başka işte geçen süre dikkat dağıtıcıya sayılmaz.
+                if let (Some(prev), Some(last)) = (prev_tick, self.distractor_last_seen)
+                    && prev == last
+                    && now > prev
+                {
+                    self.distractor_secs += (now - prev).num_seconds().clamp(0, 60);
+                }
                 self.distractor_last_seen = Some(now);
-                let interval = Duration::minutes(i64::from(fg.threshold_minutes));
-                let reference = self.distractor_last_nudge.unwrap_or(start);
-                if now - reference >= interval {
-                    self.distractor_last_nudge = Some(now);
+                let interval = i64::from(fg.threshold_minutes) * 60;
+                if self.distractor_secs - self.distractor_last_nudge_secs >= interval {
+                    self.distractor_last_nudge_secs = self.distractor_secs;
                     return Some(Nudge::FocusGuard {
                         target,
-                        minutes: (now - start)
-                            .num_minutes()
-                            .max(i64::from(fg.threshold_minutes)),
+                        minutes: (self.distractor_secs / 60).max(i64::from(fg.threshold_minutes)),
                     });
                 }
                 None
@@ -432,11 +457,9 @@ impl Coach {
             None => {
                 if self
                     .distractor_last_seen
-                    .is_some_and(|last| now - last >= Duration::minutes(2))
+                    .is_some_and(|last| now < last || now - last >= Duration::minutes(2))
                 {
-                    self.distractor_start = None;
-                    self.distractor_last_seen = None;
-                    self.distractor_last_nudge = None;
+                    self.reset_focus_guard();
                 }
                 None
             }
@@ -667,23 +690,43 @@ mod tests {
 
         // Mesai dışı (21:00) uyarmaz.
         assert!(
-            c.observe_focus_guard(&g, t(0), 21, Some(("Firefox", "Anasayfa / x.com")))
-                .is_none()
+            c.observe_focus_guard(
+                &g,
+                t(0),
+                21,
+                Some(("Firefox", "Anasayfa / X", Some("x.com")))
+            )
+            .is_none()
         );
         assert!(
-            c.observe_focus_guard(&g, t(20), 21, Some(("Firefox", "Anasayfa / x.com")))
-                .is_none()
+            c.observe_focus_guard(
+                &g,
+                t(20),
+                21,
+                Some(("Firefox", "Anasayfa / X", Some("x.com")))
+            )
+            .is_none()
         );
 
-        // Mesai içi (14:00): 14 dk'da uyarmaz, 15 dk'da uyarır.
+        // Mesai içi (14:00): gerçek tarayıcı başlığında ".com" geçmese bile domain ile yakalar.
         for m in 30..45 {
             assert!(
-                c.observe_focus_guard(&g, t(m), 14, Some(("Firefox", "Anasayfa / x.com")))
-                    .is_none()
+                c.observe_focus_guard(
+                    &g,
+                    t(m),
+                    14,
+                    Some(("Firefox", "Anasayfa / X", Some("x.com")))
+                )
+                .is_none()
             );
         }
         assert_eq!(
-            c.observe_focus_guard(&g, t(45), 14, Some(("Firefox", "Anasayfa / x.com"))),
+            c.observe_focus_guard(
+                &g,
+                t(45),
+                14,
+                Some(("Firefox", "Anasayfa / X", Some("x.com")))
+            ),
             Some(Nudge::FocusGuard {
                 target: "x.com".into(),
                 minutes: 15,
@@ -691,21 +734,51 @@ mod tests {
         );
         // 3 dk uzaklaşınca seri sıfırlanır.
         assert!(
-            c.observe_focus_guard(&g, t(48), 14, Some(("Code", "lib.rs")))
+            c.observe_focus_guard(&g, t(48), 14, Some(("Code", "lib.rs", None)))
                 .is_none()
         );
         for m in 49..64 {
             assert!(
-                c.observe_focus_guard(&g, t(m), 14, Some(("cs2", "Counter-Strike")))
+                c.observe_focus_guard(&g, t(m), 14, Some(("cs2", "Counter-Strike", None)))
                     .is_none()
             );
         }
         assert_eq!(
-            c.observe_focus_guard(&g, t(64), 14, Some(("cs2", "Counter-Strike"))),
+            c.observe_focus_guard(&g, t(64), 14, Some(("cs2", "Counter-Strike", None))),
             Some(Nudge::FocusGuard {
                 target: "cs2".into(),
                 minutes: 15,
             })
         );
+    }
+
+    #[test]
+    fn focus_guard_does_not_count_coding_time_between_brief_checks() {
+        let mut c = Coach::new();
+        let mut g = goals(60);
+        g.focus_guard.enabled = true;
+        g.focus_guard.threshold_minutes = 15;
+        g.focus_guard.work_hours_only = false;
+        g.focus_guard.distractors = vec!["x.com".into()];
+
+        // 20 dakika boyunca her 2 dakikada bir 1 saniyelik X bakışı, kalan sürede VS Code:
+        // gerçek dikkat dağıtıcı süresi ~10 saniye; asla 15 dk uyarısı vermemeli.
+        let base = t(0);
+        for step in 0..20 {
+            let at = base + Duration::seconds(step * 60);
+            assert!(
+                c.observe_focus_guard(&g, at, 14, Some(("Firefox", "X", Some("x.com"))))
+                    .is_none()
+            );
+            assert!(
+                c.observe_focus_guard(
+                    &g,
+                    at + Duration::seconds(1),
+                    14,
+                    Some(("Code", "main.rs", None))
+                )
+                .is_none()
+            );
+        }
     }
 }

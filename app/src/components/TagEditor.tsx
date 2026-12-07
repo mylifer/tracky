@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Archive, ArchiveRestore, Check, ChevronDown, Plus, Sparkles, Trash2, X } from "lucide-react";
 import {
   api,
@@ -16,7 +16,8 @@ import { BudgetField, BudgetMeter } from "./Budget";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
-import { friendlyError, undoable } from "../lib/feedback";
+import { friendlyError, undoable, useChanged } from "../lib/feedback";
+import { useTauriEvent } from "../lib/useTauriEvent";
 import { clientColor, NO_CLIENT, nextColor, tagColor } from "../lib/tags";
 import { cn } from "../lib/utils";
 
@@ -215,6 +216,24 @@ export function TagEditor({
   allTags: Tag[];
 }) {
   const text = TEXT[tag.kind];
+  const [autoIds, setAutoIds] = useState<Set<string>>(new Set());
+  const ruleSig = useMemo(
+    () =>
+      rules
+        .map((r) => r.id)
+        .sort()
+        .join(","),
+    [rules],
+  );
+  const loadAutoIds = useCallback(() => {
+    api.autoLearnedRuleIds().then(
+      (ids) => setAutoIds(new Set(ids)),
+      () => {},
+    );
+  }, []);
+  useEffect(loadAutoIds, [loadAutoIds, ruleSig]);
+  useChanged(loadAutoIds);
+  useTauriEvent(api.onAutoLearnedRule, loadAutoIds);
   return (
     <div className="space-y-4">
       <NameAndColor tag={tag} run={run} />
@@ -253,7 +272,16 @@ export function TagEditor({
       ) : (
         (text.primary === "title" ? (["title", "domain", "app"] as const) : (["app", "domain", "title"] as const)).map(
           (field) => (
-            <RuleList key={field} tag={tag} field={field} rules={rules} apps={apps} run={run} allTags={allTags} />
+            <RuleList
+              key={field}
+              tag={tag}
+              field={field}
+              rules={rules}
+              apps={apps}
+              run={run}
+              allTags={allTags}
+              autoIds={autoIds}
+            />
           ),
         )
       )}
@@ -513,6 +541,7 @@ function RuleList({
   apps,
   run,
   allTags,
+  autoIds,
 }: {
   tag: Tag;
   field: RuleField;
@@ -520,21 +549,9 @@ function RuleList({
   apps: UsageTotal[];
   run: Run;
   allTags: Tag[];
+  autoIds: Set<string>;
 }) {
   const [word, setWord] = useState("");
-  const [autoIds, setAutoIds] = useState<Set<string>>(new Set());
-  useEffect(() => {
-    let alive = true;
-    api.autoLearnedRuleIds().then(
-      (ids) => {
-        if (alive) setAutoIds(new Set(ids));
-      },
-      () => {},
-    );
-    return () => {
-      alive = false;
-    };
-  }, [rules]);
   const appNames = useMemo(() => new Map(apps.map((a) => [a.key, a.label])), [apps]);
   const mine = rules.filter((r) => r.field === field);
   const shown = mine.filter((r) => !foreignRule(r));

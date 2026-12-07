@@ -17,7 +17,8 @@ import { RuleTester } from "../components/RuleTester";
 import { RuleAuditor } from "../components/RuleAuditor";
 import { BudgetMeter } from "../components/Budget";
 import { AddTag, foreignRule, ruleSummary, TagEditor, TEXT, type Run } from "../components/TagEditor";
-import { friendlyError, undoable, useChanged } from "../lib/feedback";
+import { friendlyError, notifyChanged, undoable, useChanged } from "../lib/feedback";
+import { useLatest } from "../lib/latest";
 import { ErrorText, Page } from "../components/settings";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -54,27 +55,36 @@ export default function TagsPage({
   const [query, setQuery] = useState("");
   const [error, setError] = useState<string | null>(null);
 
+  const begin = useLatest();
   const load = useCallback(async () => {
+    const current = begin();
     let t;
     try {
       t = await api.taxonomy();
     } catch (e) {
       // Boş liste "henüz proje yok" gibi görünmesin.
-      setError(friendlyError(e));
+      if (current()) setError(friendlyError(e));
       return;
     }
+    if (!current()) return;
     setTags(t.tags);
     setClients(t.clients);
     setLinks(t.projectClients);
     setRules(t.rules);
     // Kural eklenip silindikçe öneriler değişir (örn. proje eklenince önerisi kalkar).
     const s = await api.suggestions().catch(() => null);
+    if (!current()) return;
     if (s) {
       setSuggestions(s);
       onSuggestions?.(s);
     }
-    if (kind === "project") setBudgets(await api.budgets().catch(() => null));
+    if (kind === "project") {
+      const b = await api.budgets().catch(() => null);
+      if (!current()) return;
+      setBudgets(b);
+    }
     const r = await api.report(isoDate(addDays(today(), -6)), 7, false).catch(() => null);
+    if (!current()) return;
     if (r) {
       const buckets = kind === "project" ? r.projects : r.categories;
       setUsage(new Map(buckets.filter((b) => b.id).map((b) => [b.id!, b.seconds])));
@@ -91,7 +101,7 @@ export default function TagsPage({
     try {
       setError(null);
       await f();
-      await load();
+      notifyChanged();
     } catch (e) {
       setError(friendlyError(e));
     }
@@ -118,7 +128,7 @@ export default function TagsPage({
           allTags={tags}
           clients={clients}
           onAdded={async (id) => {
-            await load();
+            notifyChanged();
             setOpen(id);
           }}
           onError={(e) => setError(friendlyError(e))}
@@ -131,9 +141,11 @@ export default function TagsPage({
         tags={tags}
         rulesCount={rules.length}
         onSelectTag={(id) => setOpen(id)}
-        onChanged={load}
+        onChanged={async () => {
+          notifyChanged();
+        }}
       />
-      <SuggestionsCard suggestions={filtered} tags={tags} onChanged={load} onError={setError} />
+      <SuggestionsCard suggestions={filtered} tags={tags} onChanged={notifyChanged} onError={setError} />
 
       <section className="space-y-2">
         <div className="flex items-center gap-2 px-1">

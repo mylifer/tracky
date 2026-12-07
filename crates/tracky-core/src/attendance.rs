@@ -112,10 +112,16 @@ fn one(
         a.status = Status::Skipped;
         return a;
     }
+    // Komşu toplantıya 1–2 dk erken bağlanma / geç çıkma gibi yüzeysel kuyruk çakışmaları
+    // katılınmamış toplantıyı "katılındı" yapmasın (en az 3 dk veya toplantının %25'i çakışsın).
+    let min_overlap = Duration::minutes(3).min((m.end - m.start) / 4);
     let within: Vec<Interval> = calls
         .iter()
         .copied()
-        .filter(|&(c, d)| c < m.end && d > m.start)
+        .filter(|&(c, d)| {
+            let ov = d.min(m.end) - c.max(m.start);
+            ov > Duration::zero() && ov >= min_overlap
+        })
         .collect();
     let ended = m.end <= ev.now;
     if let (Some(first), Some(last)) = (
@@ -131,11 +137,16 @@ fn one(
         if ended && last < m.end - SLACK {
             a.end = last.max(a.start);
         } else if last > m.end + SLACK {
-            // Başka bir toplantıya geçen görüşme onun süresini almaz (sonraki ya da bitişten
-            // sonra da süren çakışan toplantı).
+            // Başka bir toplantıya geçen görüşme onun süresini almaz (katılınmayan toplantılar
+            // hariç: sonraki ya da bitişten sonra da süren çakışan toplantı).
             let next = all
                 .iter()
-                .filter(|o| !std::ptr::eq(*o, m) && o.end > m.end && o.start < last)
+                .filter(|o| {
+                    !std::ptr::eq(*o, m)
+                        && o.end > m.end
+                        && o.start < last
+                        && ev.answers.get(&key(o)).copied() != Some(false)
+                })
                 .map(|o| o.start.max(m.end))
                 .min();
             a.end = [Some(last), Some(m.end + MAX_OVERRUN), next]
@@ -145,7 +156,13 @@ fn one(
                 .unwrap_or(m.end)
                 .max(m.end);
         }
-        if (a.start, a.end) != (m.start, m.end) {
+        // Kullanıcı açıkça "Katıldım" dediyse kısa bir ses testi/komşu çağrı toplantıyı
+        // MIN_ENTRY (5 dk) altına indirip çizelgeden düşürmesin: takvim aralığı korunur.
+        if answer == Some(true) && a.end - a.start < crate::timesheet::MIN_ENTRY {
+            a.start = m.start;
+            a.end = m.end;
+            a.reason = None;
+        } else if (a.start, a.end) != (m.start, m.end) {
             a.reason = Some("Süre görüşmeye göre".into());
         }
         return a;
