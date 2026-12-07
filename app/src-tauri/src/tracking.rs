@@ -378,6 +378,14 @@ fn run(
             }
             notify(&app, &nudge, &limit_names);
         }
+        let fg_cur = status
+            .current
+            .as_ref()
+            .filter(|_| !status.paused)
+            .map(|c| (c.app_name.as_str(), c.title.as_str()));
+        if let Some(nudge) = coach.observe_focus_guard(&goals, now, local.hour() as u8, fg_cur) {
+            notify(&app, &nudge, &limit_names);
+        }
         if coach
             .observe_summary(&goals, today, minute, status.today_seconds)
             .is_some()
@@ -487,9 +495,13 @@ fn notify(app: &AppHandle, nudge: &Nudge, names: &std::collections::HashMap<Stri
             format!("{} haftalık hedefi doldu", name(project_id)),
             format!("Bu hafta {} çalıştın. Tebrikler!", format_duration(*target)),
         ),
+        Nudge::FocusGuard { target, minutes } => (
+            "Odak koruması".to_string(),
+            format!("{minutes} dakikadır {target} üzerinde zaman geçiriyorsun — işe dönelim mi?"),
+        ),
     };
     match nudge {
-        Nudge::TakeBreak { .. } => {}
+        Nudge::TakeBreak { .. } | Nudge::FocusGuard { .. } => {}
         Nudge::ProjectGoalReached { .. } => crate::navigate_on_focus(app, "week"),
         _ => crate::navigate_on_focus(app, "day"),
     }

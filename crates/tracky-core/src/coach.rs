@@ -28,6 +28,61 @@ pub struct Goals {
     /// Cuma bu saatte (yerel gece yarısından dakika) zaman çizelgesine aktarılmamış günler
     /// hatırlatılır; `None` = kapalı.
     pub export_reminder_at: Option<u32>,
+    /// Nazik odak koruması: seçili dikkat dağıtıcılarda uzun süre kalınca nazik bildirim.
+    pub focus_guard: FocusGuard,
+}
+
+/// Nazik odak koruması ayarları.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct FocusGuard {
+    pub enabled: bool,
+    /// Bu kadar dakika dikkat dağıtıcıda kalınca nazikçe uyar.
+    pub threshold_minutes: u32,
+    /// Yalnızca mesai saatlerinde çalışsın (varsayılan 09:00–18:00).
+    pub work_hours_only: bool,
+    pub work_start_hour: u8,
+    pub work_end_hour: u8,
+    /// Uygulama adı, pencere başlığı veya alan adı parçaları (küçük harf eşleşir).
+    pub distractors: Vec<String>,
+}
+
+impl Default for FocusGuard {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            threshold_minutes: 15,
+            work_hours_only: true,
+            work_start_hour: 9,
+            work_end_hour: 18,
+            distractors: vec![
+                "x.com".into(),
+                "twitter.com".into(),
+                "youtube.com".into(),
+                "reddit.com".into(),
+                "instagram.com".into(),
+                "tiktok.com".into(),
+            ],
+        }
+    }
+}
+
+impl FocusGuard {
+    /// Verilen uygulama adı veya pencere başlığı dikkat dağıtıcılardan biriyle eşleşiyorsa eşleşen kalıbı döndürür.
+    pub fn matched(&self, app_name: &str, title: &str) -> Option<String> {
+        let app = app_name.to_lowercase();
+        let tit = title.to_lowercase();
+        for d in &self.distractors {
+            let needle = d.trim().to_lowercase();
+            if needle.is_empty() {
+                continue;
+            }
+            if app.contains(&needle) || tit.contains(&needle) {
+                return Some(d.trim().to_string());
+            }
+        }
+        None
+    }
 }
 
 /// Bir kategoride günde en fazla `minutes` dakika.
@@ -75,6 +130,7 @@ impl Default for Goals {
             weekly_summary: true,
             project_goals: Vec::new(),
             export_reminder_at: Some(17 * 60),
+            focus_guard: FocusGuard::default(),
         }
     }
 }
@@ -117,6 +173,8 @@ pub enum Nudge {
     DaySummary,
     /// Projenin haftalık hedefi (`target` saniye) doldu.
     ProjectGoalReached { project_id: String, target: i64 },
+    /// Nazik odak koruması: dikkat dağıtıcıda `minutes` dakika geçirildi.
+    FocusGuard { target: String, minutes: i64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -140,6 +198,10 @@ pub struct Coach {
     goals_notified: HashSet<String>,
     goals_week: Option<NaiveDate>,
     summary_sent_on: Option<NaiveDate>,
+    /// Odak koruması: dikkat dağıtıcı serisinin başlangıcı ve son bildirim anı.
+    distractor_start: Option<DateTime<Utc>>,
+    distractor_last_seen: Option<DateTime<Utc>>,
+    distractor_last_nudge: Option<DateTime<Utc>>,
 }
 
 impl Coach {
@@ -317,6 +379,68 @@ impl Coach {
     /// bildirimi tekrarlama.
     pub fn mark_goal_notified(&mut self, today: NaiveDate) {
         self.goal_notified_on = Some(today);
+    }
+
+    /// Nazik odak koruması: saniyede bir çağrılır. Seçili dikkat dağıtıcılardan birinde
+    /// `threshold_minutes` dakika kesintisiz kalınınca (2 dk uzaklaşma seriyi sıfırlar) uyarır.
+    pub fn observe_focus_guard(
+        &mut self,
+        goals: &Goals,
+        now: DateTime<Utc>,
+        local_hour: u8,
+        current: Option<(&str, &str)>,
+    ) -> Option<Nudge> {
+        let fg = &goals.focus_guard;
+        if !fg.enabled || fg.threshold_minutes == 0 || fg.distractors.is_empty() {
+            self.distractor_start = None;
+            self.distractor_last_seen = None;
+            self.distractor_last_nudge = None;
+            return None;
+        }
+        if fg.work_hours_only && (local_hour < fg.work_start_hour || local_hour >= fg.work_end_hour)
+        {
+            self.distractor_start = None;
+            self.distractor_last_seen = None;
+            self.distractor_last_nudge = None;
+            return None;
+        }
+        let matched = current.and_then(|(app, title)| fg.matched(app, title));
+        match matched {
+            Some(target) => {
+                if self
+                    .distractor_last_seen
+                    .is_some_and(|last| now - last >= Duration::minutes(2))
+                {
+                    self.distractor_start = None;
+                    self.distractor_last_nudge = None;
+                }
+                let start = *self.distractor_start.get_or_insert(now);
+                self.distractor_last_seen = Some(now);
+                let interval = Duration::minutes(i64::from(fg.threshold_minutes));
+                let reference = self.distractor_last_nudge.unwrap_or(start);
+                if now - reference >= interval {
+                    self.distractor_last_nudge = Some(now);
+                    return Some(Nudge::FocusGuard {
+                        target,
+                        minutes: (now - start)
+                            .num_minutes()
+                            .max(i64::from(fg.threshold_minutes)),
+                    });
+                }
+                None
+            }
+            None => {
+                if self
+                    .distractor_last_seen
+                    .is_some_and(|last| now - last >= Duration::minutes(2))
+                {
+                    self.distractor_start = None;
+                    self.distractor_last_seen = None;
+                    self.distractor_last_nudge = None;
+                }
+                None
+            }
+        }
     }
 }
 
@@ -530,5 +654,58 @@ mod tests {
         let mut c = Coach::new();
         c.prime_project_goals(&g, day(), &used(8000));
         assert!(c.observe_project_goals(&g, day(), &used(9000)).is_empty());
+    }
+
+    #[test]
+    fn focus_guard_nudges_after_threshold_within_work_hours() {
+        let mut c = Coach::new();
+        let mut g = goals(60);
+        g.focus_guard.enabled = true;
+        g.focus_guard.threshold_minutes = 15;
+        g.focus_guard.work_hours_only = true;
+        g.focus_guard.distractors = vec!["x.com".into(), "cs2".into()];
+
+        // Mesai dışı (21:00) uyarmaz.
+        assert!(
+            c.observe_focus_guard(&g, t(0), 21, Some(("Firefox", "Anasayfa / x.com")))
+                .is_none()
+        );
+        assert!(
+            c.observe_focus_guard(&g, t(20), 21, Some(("Firefox", "Anasayfa / x.com")))
+                .is_none()
+        );
+
+        // Mesai içi (14:00): 14 dk'da uyarmaz, 15 dk'da uyarır.
+        for m in 30..45 {
+            assert!(
+                c.observe_focus_guard(&g, t(m), 14, Some(("Firefox", "Anasayfa / x.com")))
+                    .is_none()
+            );
+        }
+        assert_eq!(
+            c.observe_focus_guard(&g, t(45), 14, Some(("Firefox", "Anasayfa / x.com"))),
+            Some(Nudge::FocusGuard {
+                target: "x.com".into(),
+                minutes: 15,
+            })
+        );
+        // 3 dk uzaklaşınca seri sıfırlanır.
+        assert!(
+            c.observe_focus_guard(&g, t(48), 14, Some(("Code", "lib.rs")))
+                .is_none()
+        );
+        for m in 49..64 {
+            assert!(
+                c.observe_focus_guard(&g, t(m), 14, Some(("cs2", "Counter-Strike")))
+                    .is_none()
+            );
+        }
+        assert_eq!(
+            c.observe_focus_guard(&g, t(64), 14, Some(("cs2", "Counter-Strike"))),
+            Some(Nudge::FocusGuard {
+                target: "cs2".into(),
+                minutes: 15,
+            })
+        );
     }
 }

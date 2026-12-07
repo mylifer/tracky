@@ -4,8 +4,8 @@ use std::sync::Mutex;
 
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, Wry};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, PhysicalPosition, Position, Size, Wry};
 
 use crate::tracking::{Current, Status, format_duration};
 
@@ -159,19 +159,28 @@ pub fn create(app: &AppHandle, autostart: bool) -> tauri::Result<()> {
         .icon_as_template(true)
         .tooltip("Kum")
         .menu(&menu)
-        // Windows'ta alışılmış davranış: menü sağ tıkla açılır, çift tık pencereyi açar.
-        // Sol tık menüyü açsaydı ilk tık menüyü açar, ikinci tık onu kapatır ve çift tık
-        // hiç algılanmazdı.
-        .show_menu_on_left_click(cfg!(not(windows)))
+        // Sol tık menü çubuğu mini panelini (popover) açar/kapatır; sağ tık sistem menüsünü açar.
+        .show_menu_on_left_click(false)
         .on_menu_event(on_menu_event)
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::DoubleClick {
+        .on_tray_icon_event(|tray, event| match event {
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                rect,
+                ..
+            } => {
+                toggle_popover(tray.app_handle(), rect);
+            }
+            TrayIconEvent::DoubleClick {
                 button: MouseButton::Left,
                 ..
-            } = event
-            {
+            } => {
+                if let Some(p) = tray.app_handle().get_webview_window("popover") {
+                    let _ = p.hide();
+                }
                 crate::show_main_window(tray.app_handle());
             }
+            _ => {}
         })
         .build(app)?;
 
@@ -189,6 +198,47 @@ pub fn create(app: &AppHandle, autostart: bool) -> tauri::Result<()> {
         sync,
     });
     Ok(())
+}
+
+/// Menü çubuğu ikonunun hemen altında mini paneli açar ya da açıksa kapatır.
+fn toggle_popover(app: &AppHandle, rect: tauri::Rect) {
+    let Some(win) = app.get_webview_window("popover") else {
+        crate::show_main_window(app);
+        return;
+    };
+    if win.is_visible().unwrap_or(false) {
+        let _ = win.hide();
+        return;
+    }
+    let scale = win.scale_factor().unwrap_or(1.0);
+    let win_size = win.outer_size().unwrap_or(tauri::PhysicalSize::new(
+        (320.0 * scale) as u32,
+        (410.0 * scale) as u32,
+    ));
+    let (rx, ry) = match rect.position {
+        Position::Physical(p) => (p.x as f64, p.y as f64),
+        Position::Logical(p) => (p.x * scale, p.y * scale),
+    };
+    let (rw, rh) = match rect.size {
+        Size::Physical(s) => (s.width as f64, s.height as f64),
+        Size::Logical(s) => (s.width * scale, s.height * scale),
+    };
+    let mut x = (rx + rw / 2.0 - win_size.width as f64 / 2.0).round() as i32;
+    let mut y = (ry + rh + 6.0 * scale).round() as i32;
+    if let Ok(Some(mon)) = win.current_monitor() {
+        let mpos = mon.position();
+        let msize = mon.size();
+        let margin = (8.0 * scale) as i32;
+        let max_x = mpos.x + msize.width as i32 - win_size.width as i32 - margin;
+        x = x.clamp(mpos.x + margin, max_x.max(mpos.x + margin));
+        // Windows görev çubuğu alttaysa paneli ikonun üstüne yerleştir.
+        if y + win_size.height as i32 > mpos.y + msize.height as i32 {
+            y = (ry as i32 - win_size.height as i32 - (6.0 * scale) as i32).max(mpos.y + margin);
+        }
+    }
+    let _ = win.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+    let _ = win.show();
+    let _ = win.set_focus();
 }
 
 fn on_menu_event(app: &AppHandle, event: MenuEvent) {

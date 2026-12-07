@@ -1,0 +1,252 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { ClockArrowDown, ExternalLink, FileSpreadsheet, Inbox, Pause, Play, RefreshCw } from "lucide-react";
+import { api, formatDuration, type Report, type TrackingStatus } from "./api";
+import { GoalRing } from "./components/Summary";
+import { Button } from "./components/ui/button";
+import { formatTime, isoDate, today } from "./lib/dates";
+import { tagColor, tagMap } from "./lib/tags";
+import { useTheme, type ThemePref } from "./lib/theme";
+import { useTauriEvent } from "./lib/useTauriEvent";
+
+/**
+ * Menü çubuğu ikonuna sol tıklayınca açılan mini panel (320×410):
+ * bugünkü hedef halkası, anlık takip, tek tıkla duraklatma, günün ilk 3 projesi ve hızlı geçişler.
+ */
+export default function TrayPopover() {
+  const [tracking, setTracking] = useState<TrackingStatus | null>(null);
+  const [theme, setTheme] = useState<ThemePref>("system");
+  const [dailyHours, setDailyHours] = useState(8);
+  const [report, setReport] = useState<Report | null>(null);
+  const [syncing, setSyncing] = useState(false);
+
+  useTheme(theme);
+
+  const load = useCallback(async () => {
+    const day = isoDate(today());
+    const [st, goals, rep] = await Promise.all([
+      api.status().catch(() => null),
+      api.goals().catch(() => null),
+      api.report(day, 1, false).catch(() => null),
+    ]);
+    if (st) {
+      setTracking(st.tracking);
+      setTheme(st.theme);
+    }
+    if (goals) setDailyHours(goals.dailyHours);
+    if (rep) setReport(rep);
+  }, []);
+
+  useEffect(() => {
+    void load();
+    const onFocus = () => void load();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [load]);
+
+  useTauriEvent(api.onStatus, (s) => setTracking(s));
+
+  const tags = useMemo(() => tagMap(report?.tags ?? []), [report]);
+  const topProjects = useMemo(
+    () =>
+      (report?.projects ?? [])
+        .filter((p) => p.id !== null && p.seconds > 0 && tags.has(p.id))
+        .sort((a, b) => b.seconds - a.seconds)
+        .slice(0, 3),
+    [report, tags],
+  );
+  const maxProj = topProjects[0]?.seconds || 1;
+
+  const totalSeconds = tracking?.todaySeconds ?? report?.totalSeconds ?? 0;
+  const target = dailyHours * 3600;
+  const ratio = target > 0 ? totalSeconds / target : 0;
+  const paused = tracking?.paused ?? false;
+  const cur = paused || tracking?.needsPermission ? null : (tracking?.current ?? null);
+
+  async function togglePause() {
+    await api.setPaused(!paused).catch(() => {});
+    void load();
+  }
+
+  async function pauseFor(minutes: number) {
+    await api.pauseFor(minutes).catch(() => {});
+    void load();
+  }
+
+  async function syncNow() {
+    setSyncing(true);
+    await api.syncNow().catch(() => {});
+    setTimeout(() => setSyncing(false), 900);
+  }
+
+  return (
+    <div className="flex h-screen w-screen flex-col overflow-hidden rounded-xl border border-border/80 bg-popover/96 p-3 text-popover-foreground shadow-xl backdrop-blur-xl select-none">
+      {/* Üst özet: Bugünkü süre + hedef halkası */}
+      <div className="flex items-center justify-between gap-2 pb-2.5">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+            <img src="/icon-kobalt.png" alt="" className="size-4 rounded-[4px]" />
+            <span>Kum · Bugün</span>
+          </div>
+          <div className="mt-0.5 text-2xl leading-none font-semibold tracking-tight tabular">
+            {formatDuration(totalSeconds)}
+          </div>
+          <div className="mt-1 text-[11px] text-muted-foreground tabular">
+            Hedef {dailyHours} sa · %{Math.min(999, Math.round(ratio * 100))}
+          </div>
+        </div>
+        {target > 0 && <GoalRing ratio={ratio} target={target} />}
+      </div>
+
+      {/* Şu an takip edilen iş + duraklatma */}
+      <div className="space-y-2 rounded-lg border border-border/60 bg-muted/40 p-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-[10px] font-medium tracking-wide text-muted-foreground uppercase">Şu an</div>
+            {tracking?.needsPermission ? (
+              <div className="truncate text-xs font-medium text-amber-600 dark:text-amber-400">
+                Erişilebilirlik izni gerekli
+              </div>
+            ) : paused ? (
+              <div className="truncate text-xs font-medium">
+                Duraklatıldı
+                {tracking?.pausedUntil && (
+                  <span className="font-normal text-muted-foreground">
+                    {" "}
+                    · {formatTime(new Date(tracking.pausedUntil))}
+                  </span>
+                )}
+              </div>
+            ) : cur ? (
+              <>
+                <div className="flex items-center gap-1.5 text-xs font-semibold">
+                  {cur.project ? (
+                    <>
+                      <i
+                        className="size-2 shrink-0 rounded-full"
+                        style={{ background: `var(--c${cur.project.color})` }}
+                      />
+                      <span className="truncate">{cur.project.name}</span>
+                    </>
+                  ) : (
+                    <span className="truncate text-muted-foreground">Projesiz</span>
+                  )}
+                </div>
+                <div className="truncate text-[11px] text-muted-foreground">
+                  {cur.appName}
+                  {cur.title && cur.title !== cur.appName ? ` · ${cur.title}` : ""}
+                </div>
+              </>
+            ) : (
+              <div className="text-xs text-muted-foreground">Boşta</div>
+            )}
+          </div>
+          <Button
+            size="sm"
+            variant={paused ? "default" : "outline"}
+            className="h-7 shrink-0 px-2.5 text-xs"
+            onClick={togglePause}
+          >
+            {paused ? <Play className="size-3" /> : <Pause className="size-3" />}
+            {paused ? "Devam" : "Duraklat"}
+          </Button>
+        </div>
+        {!paused && (
+          <div className="flex items-center gap-1.5 text-[11px]">
+            <span className="text-muted-foreground">Mola:</span>
+            <button
+              type="button"
+              onClick={() => pauseFor(15)}
+              className="rounded border border-border/70 bg-background/70 px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              15 dk
+            </button>
+            <button
+              type="button"
+              onClick={() => pauseFor(60)}
+              className="rounded border border-border/70 bg-background/70 px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              1 saat
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Bugünün en çok çalışılan 3 projesi */}
+      {topProjects.length > 0 && (
+        <div className="mt-2.5 space-y-1.5">
+          <div className="text-[10px] font-medium tracking-wide text-muted-foreground uppercase">Bugünün projeleri</div>
+          <ul className="space-y-1.5">
+            {topProjects.map((p) => {
+              const tag = tags.get(p.id!);
+              const color = tagColor(tag);
+              return (
+                <li key={p.id} className="space-y-0.5 text-xs">
+                  <div className="flex items-center gap-1.5">
+                    <i className="size-2 shrink-0 rounded-full" style={{ background: color }} />
+                    <span className="min-w-0 flex-1 truncate font-medium">{tag?.name}</span>
+                    <span className="shrink-0 text-[11px] text-muted-foreground tabular">
+                      {formatDuration(p.seconds)}
+                    </span>
+                  </div>
+                  <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
+                    <div
+                      className="h-full rounded-full"
+                      style={{ width: `${Math.max(4, (p.seconds / maxProj) * 100)}%`, background: color }}
+                    />
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+
+      {/* Alt hızlı eylemler */}
+      <div className="mt-auto space-y-1.5 pt-2.5">
+        <div className="grid grid-cols-2 gap-1.5">
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 justify-start px-2 text-xs"
+            onClick={() => void api.openFromPopover("timesheet")}
+          >
+            <FileSpreadsheet className="size-3.5" />
+            Çizelge
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 justify-start px-2 text-xs"
+            onClick={() => void api.openFromPopover("review")}
+          >
+            <Inbox className="size-3.5" />
+            Gözden geçir
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 justify-start px-2 text-xs"
+            onClick={() => void api.openFromPopover("assign-recent")}
+          >
+            <ClockArrowDown className="size-3.5" />
+            Son süreyi ata
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 justify-start px-2 text-xs"
+            disabled={syncing}
+            onClick={syncNow}
+          >
+            <RefreshCw className={syncing ? "size-3.5 animate-spin" : "size-3.5"} />
+            {syncing ? "Eşitleniyor…" : "Eşitle"}
+          </Button>
+        </div>
+        <Button size="sm" className="h-8 w-full text-xs" onClick={() => void api.openFromPopover(null)}>
+          <ExternalLink className="size-3.5" />
+          Uygulamayı Aç
+        </Button>
+      </div>
+    </div>
+  );
+}
