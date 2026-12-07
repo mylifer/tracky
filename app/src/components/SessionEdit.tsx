@@ -18,7 +18,7 @@ import { CategorySelect } from "./CategorySelect";
 import { ProjectSelect } from "./ProjectSelect";
 import { friendlyError, toast, undoable } from "../lib/feedback";
 import { removeBlock, sendBlock } from "../lib/blockSheet";
-import { announceAssigned } from "../lib/plan";
+import { announceAssigned, announceMeetingAttended } from "../lib/plan";
 import { attendanceLine, isSkipped } from "../lib/attendance";
 import { cn } from "../lib/utils";
 import { quickProjects, rememberRecent } from "../lib/projectOptions";
@@ -406,6 +406,7 @@ export function MeetingMenu({
       .answerMeeting(before.key, attended)
       .then(
         () => {
+          if (attended === true) announceMeetingAttended(`${m.uid}@${m.start}`);
           toast(
             attended === null
               ? "Cevap geri alındı: Kum görüşmeye bakıp karar verecek"

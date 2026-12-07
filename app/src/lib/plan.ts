@@ -494,3 +494,10 @@ export const PLAN_CHANGED = "kum:plan-changed";
 export function announcePlanChanged() {
   window.dispatchEvent(new CustomEvent(PLAN_CHANGED));
 }
+
+/** Kullanıcı bir toplantıya "Katıldım" dedi: o toplantı daha önce gizlendiyse Plan'a geri gelsin. */
+export const PLAN_MEETING_ATTENDED = "kum:meeting-attended";
+
+export function announceMeetingAttended(key: string) {
+  window.dispatchEvent(new CustomEvent<string>(PLAN_MEETING_ATTENDED, { detail: key }));
+}
