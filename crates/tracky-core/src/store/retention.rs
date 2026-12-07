@@ -42,7 +42,7 @@ impl Store {
             let assigned = category != s.category_id || project != s.project_id;
             changed += self.conn.execute(
                 "UPDATE sessions SET title = '', url = NULL, category_id = ?2, project_id = ?3,
-                        state_at = CASE WHEN ?4 THEN ?5 ELSE state_at END,
+                        state_at = CASE WHEN ?4 THEN MAX(COALESCE(state_at, 0) + 1, ?5) ELSE state_at END,
                         updated_at = MAX(?5, updated_at + 1)
                  WHERE id = ?1 AND deleted_at IS NULL",
                 params![s.id.to_string(), category, project, assigned, now],

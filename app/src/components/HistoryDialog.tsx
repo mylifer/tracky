@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { History, Undo2 } from "lucide-react";
 import { api, type HistoryItem } from "../api";
 import { formatTime } from "../lib/dates";
-import { friendlyError, notifyChanged, toast, useChanged } from "../lib/feedback";
+import { friendlyError, notifyChanged, notifyUndone, toast, useChanged } from "../lib/feedback";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog";
 
@@ -27,6 +27,7 @@ export function HistoryDialog({ open, onClose }: { open: boolean; onClose: () =>
     setBusy(id);
     try {
       await api.undo(id);
+      notifyUndone(id);
       toast("Geri alındı", { tone: "success" });
       notifyChanged();
     } catch (e) {

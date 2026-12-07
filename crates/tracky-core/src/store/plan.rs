@@ -177,6 +177,9 @@ impl Store {
                     && old.project_id == b.project_id
                     && old.note == b.note
             });
+            if unchanged {
+                continue;
+            }
             self.conn.execute(
                 "INSERT INTO plan_blocks (id, started_at, ended_at, project_id, note, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -188,11 +191,10 @@ impl Store {
             )?;
             // Yeni eklenen ya da değiştirilen onaylı blok, daha önce silinmiş bir çizelge
             // satırının aralığına denk geliyorsa zaman çizelgesinde tekrar görünmelidir.
-            if !unchanged
-                && let Some(project) = b
-                    .project_id
-                    .as_deref()
-                    .filter(|p| *p != crate::classify::NO_PROJECT)
+            if let Some(project) = b
+                .project_id
+                .as_deref()
+                .filter(|p| *p != crate::classify::NO_PROJECT)
             {
                 self.forget_dismissed(project, b.start, b.end)?;
             }

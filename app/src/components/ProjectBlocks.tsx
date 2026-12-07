@@ -76,9 +76,9 @@ export function ProjectBlocks({ projectIds, showProject = false }: { projectIds:
     () => ({
       categories: (data?.tags ?? []).filter((t) => t.kind === "category"),
       projects: (data?.tags ?? []).filter((t) => t.kind === "project"),
-      onChanged: load,
+      onChanged: notifyChanged,
     }),
-    [data, load],
+    [data],
   );
   const idsKey = projectIds.join(",");
   const groups = useMemo(() => {

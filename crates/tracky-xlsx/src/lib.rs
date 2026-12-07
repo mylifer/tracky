@@ -92,17 +92,38 @@ impl SheetRow {
             && self.kind.trim() == other.kind.trim()
             && self.details.trim() == other.details.trim()
             && self.party.trim() == other.party.trim()
-            && self
-                .division
-                .trim()
-                .eq_ignore_ascii_case(other.division.trim())
+            && fold_tr(self.division.trim()) == fold_tr(other.division.trim())
             && same_consultant(&self.consultant, &other.consultant)
     }
 }
 
+/// Türkçe büyük/küçük harf ve aksan duyarsız karşılaştırma (`İ/I/ı → i`, `Ş → s`, `Ç → c`…).
+fn fold_tr(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            'İ' | 'I' | 'ı' => out.push('i'),
+            'Ş' | 'ş' => out.push('s'),
+            'Ğ' | 'ğ' => out.push('g'),
+            'Ü' | 'ü' => out.push('u'),
+            'Ö' | 'ö' => out.push('o'),
+            'Ç' | 'ç' => out.push('c'),
+            '\u{307}' => {}
+            _ => {
+                for lc in c.to_lowercase() {
+                    if lc != '\u{307}' {
+                        out.push(lc);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Danışmanlar çelişmiyor: biri boşsa (sütun yok ya da yazılmamış) ya da aynıysa.
 fn same_consultant(a: &str, b: &str) -> bool {
-    let (a, b) = (a.trim().to_lowercase(), b.trim().to_lowercase());
+    let (a, b) = (fold_tr(a.trim()), fold_tr(b.trim()));
     a.is_empty() || b.is_empty() || a == b
 }
 
@@ -149,10 +170,7 @@ pub(crate) fn columns_of(headers: &[String]) -> Result<Columns> {
         .map(|(i, h)| {
             (
                 i as u32 + 1,
-                h.split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .to_lowercase(),
+                fold_tr(&h.split_whitespace().collect::<Vec<_>>().join(" ")),
             )
         })
         .collect();
@@ -167,39 +185,24 @@ pub(crate) fn columns_of(headers: &[String]) -> Result<Columns> {
         date: find("Date", &|h| {
             h == "date" || h == "tarih" || h.starts_with("tarih")
         })?,
-        day: find("Day", &|h| h == "day" || h == "gün" || h == "gun").ok(),
-        consultant: find("Consultant", &|h| {
-            h == "consultant" || h == "danışman" || h == "danisman"
-        })
-        .ok(),
+        day: find("Day", &|h| h == "day" || h == "gun").ok(),
+        consultant: find("Consultant", &|h| h == "consultant" || h == "danisman").ok(),
         start: find("Started at", &|h| {
-            h.starts_with("started")
-                || h == "start"
-                || h.starts_with("başlangıç")
-                || h.starts_with("baslangic")
+            h.starts_with("started") || h == "start" || h.starts_with("baslangic")
         })?,
         hours: find("Amount of Hours", &|h| {
             h.contains("hours")
                 || h == "hour"
                 || h.contains("saat")
-                || h.contains("süre")
                 || h.contains("sure")
                 || h.contains("efor")
         })?,
-        kind: find("Type", &|h| h == "type" || h == "tür" || h == "tur")?,
+        kind: find("Type", &|h| h == "type" || h == "tur")?,
         details: find("Details", &|h| {
-            h == "details"
-                || h == "description"
-                || h == "açıklama"
-                || h == "aciklama"
-                || h == "konu"
+            h == "details" || h == "description" || h == "aciklama" || h == "konu"
         })?,
         party: find("Parties", &|h| {
-            h.starts_with("part")
-                || h == "taraf"
-                || h == "müşteri"
-                || h == "musteri"
-                || h == "client"
+            h.starts_with("part") || h == "taraf" || h == "musteri" || h == "client"
         })?,
         division: find("Division", &|h| {
             h.contains("division") || h == "project" || h == "proje" || h.contains("birim")
@@ -1246,5 +1249,35 @@ mod tests {
         // Hata olunca yedek de alınmaz.
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn turkish_uppercase_headers_and_consultants_match() {
+        let headers: Vec<String> = [
+            "TARİH",
+            "GÜN",
+            "DANIŞMAN",
+            "BAŞLANGIÇ",
+            "SÜRE",
+            "TÜR",
+            "AÇIKLAMA",
+            "MÜŞTERİ",
+            "BİRİM",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let cols = columns_of(&headers).unwrap();
+        assert_eq!(cols.date, 1);
+        assert_eq!(cols.day, Some(2));
+        assert_eq!(cols.consultant, Some(3));
+        assert_eq!(cols.start, 4);
+        assert_eq!(cols.hours, 5);
+        assert_eq!(cols.kind, 6);
+        assert_eq!(cols.details, 7);
+        assert_eq!(cols.party, 8);
+        assert_eq!(cols.division, 9);
+        assert!(same_consultant("İBRAHİM IŞIK", "ibrahim ışık"));
+        assert!(same_consultant("İbrahim", "IBRAHIM"));
     }
 }

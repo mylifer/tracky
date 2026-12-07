@@ -513,7 +513,9 @@ pub(crate) const GENERIC_TITLES: &[&str] = &[
 pub fn describe(titles: HashMap<String, Duration>) -> String {
     let mut titles: Vec<(String, Duration)> = titles
         .into_iter()
-        .filter(|(t, _)| !t.is_empty() && !GENERIC_TITLES.contains(&t.to_lowercase().as_str()))
+        .filter(|(t, _)| {
+            !t.is_empty() && !GENERIC_TITLES.contains(&crate::search::fold(t).as_str())
+        })
         .collect();
     titles.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     let total = titles
@@ -548,9 +550,9 @@ pub fn describe(titles: HashMap<String, Duration>) -> String {
                 c.is_whitespace() || matches!(c, ':' | '-' | '|' | '·' | '[' | ']')
             })
             .to_string();
-        let lower = text.to_lowercase();
+        let lower = crate::search::fold(&text);
         let duplicate = picked.iter().any(|p| {
-            let p = p.to_lowercase();
+            let p = crate::search::fold(p);
             p.contains(&lower) || lower.contains(&p)
         });
         if !text.is_empty() && !duplicate {

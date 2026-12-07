@@ -178,7 +178,10 @@ export function FileRowItem({
     party: r.party,
     division: r.division,
   });
+  const fmtHours = (h: number | null) => (h == null ? "" : String(Number(h.toFixed(2))));
   const [draft, setDraft] = useState<FileDraft>(() => pick(row));
+  const [hoursText, setHoursText] = useState(() => fmtHours(row.hours));
+  const hoursFocused = useRef(false);
   // Dosyadaki satırın, sıraya giren bütün yazmalardan sonraki hali: her yazma bir öncekinin
   // sonucunu bekler (art arda düzenlemeler "satır değişmiş" diye reddedilmesin).
   const latest = useRef<SheetRowView>(row);
@@ -189,6 +192,7 @@ export function FileRowItem({
     const r: SheetRowView = JSON.parse(rowJson);
     latest.current = r;
     setDraft(pick(r));
+    if (!hoursFocused.current) setHoursText(fmtHours(r.hours));
   }, [rowJson]);
   const [confirmDelete, setConfirmDelete] = useState(false);
   useEffect(() => {
@@ -213,7 +217,11 @@ export function FileRowItem({
         patchFile((rows) => rows.map((r) => (sameFileRow(r, expect) ? written : r)));
         after?.(written);
       } catch (e) {
-        if (latest.current === next) latest.current = expect;
+        if (latest.current === next) {
+          latest.current = expect;
+          setDraft(pick(expect));
+          setHoursText(fmtHours(expect.hours));
+        }
         throw e;
       } finally {
         pending.current--;
@@ -223,12 +231,22 @@ export function FileRowItem({
   const save = (next: FileDraft) => {
     const c = clean(next);
     const cur = latest.current;
-    const changed = (Object.keys(c) as (keyof FileDraft)[]).some((k) => c[k] !== cur[k]);
-    if (!changed || !c.start || !c.hours) return;
-    write({ ...cur, ...c });
+    const validHours = c.hours !== null && Number.isFinite(c.hours) && c.hours > 0;
+    if (!c.start || !validHours) {
+      setDraft((d) => ({ ...d, start: cur.start, hours: cur.hours }));
+      setHoursText(fmtHours(cur.hours));
+      return;
+    }
+    const rounded = { ...c, hours: Math.round(c.hours! * 100) / 100 };
+    const changed = (Object.keys(rounded) as (keyof FileDraft)[]).some((k) => rounded[k] !== cur[k]);
+    if (!changed) return;
+    setDraft(rounded);
+    setHoursText(fmtHours(rounded.hours));
+    write({ ...cur, ...rounded });
   };
   // Dosyaya yeniden yazılabilir: başlangıcı, saati ve türü geçerli (geri ekleme, taşıma).
-  const complete = (r: FileDraft) => !!r.start && !!r.hours && KINDS.includes(r.kind as EntryKind);
+  const complete = (r: FileDraft) =>
+    !!r.start && r.hours !== null && r.hours > 0 && KINDS.includes(r.kind as EntryKind);
   const restorable = complete(row);
   const [moveOpen, setMoveOpen] = useState(false);
   const [moveTo, setMoveTo] = useState(row.date);
@@ -238,7 +256,7 @@ export function FileRowItem({
    */
   const move = () => {
     const date = moveTo;
-    if (!date || date === row.date) return;
+    if (!date || date === row.date || !complete(draft)) return;
     setMoveOpen(false);
     const before = latest.current;
     write({ ...before, ...clean(draft), date }, (moved) =>
@@ -348,9 +366,23 @@ export function FileRowItem({
           step="0.25"
           min="0.25"
           className={cn(cell, "w-16 tabular")}
-          value={draft.hours == null ? "" : Number(draft.hours.toFixed(2))}
-          onChange={(e) => setDraft({ ...draft, hours: e.target.value === "" ? null : Number(e.target.value) })}
-          onBlur={() => save(draft)}
+          value={hoursText}
+          onFocus={() => {
+            hoursFocused.current = true;
+          }}
+          onChange={(e) => {
+            const raw = e.target.value;
+            setHoursText(raw);
+            const v = Number(raw.trim().replace(",", "."));
+            setDraft((d) => ({ ...d, hours: raw.trim() === "" ? null : Number.isFinite(v) ? v : d.hours }));
+          }}
+          onBlur={() => {
+            hoursFocused.current = false;
+            const raw = hoursText.trim();
+            const v = Number(raw.replace(",", "."));
+            save({ ...draft, hours: raw !== "" && Number.isFinite(v) && v > 0 ? v : null });
+          }}
+          onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
           aria-label="Saat"
         />
         <Select

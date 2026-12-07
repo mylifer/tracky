@@ -38,7 +38,7 @@ import MiniCalendar from "../components/MiniCalendar";
 import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { tagColor } from "../lib/tags";
 import { cn } from "../lib/utils";
-import { friendlyError, useChanged } from "../lib/feedback";
+import { friendlyError, notifyChanged, useChanged } from "../lib/feedback";
 import {
   blocked,
   closeReport,
@@ -349,7 +349,8 @@ export default function Timesheet({
     }
     // Hata olsa da yenilenir: satır başka yerde değiştiyse sayfa güncel halini gösterir ("sayfa
     // yenilendi, tekrar dene"); yoksa her deneme aynı eski satırla yine reddedilirdi.
-    await load();
+    if (!failure) notifyChanged();
+    else await load();
     if (failure) setError(friendlyError(failure.error));
   };
   /**
@@ -368,7 +369,7 @@ export default function Timesheet({
 
   /** Satırları çizelgenin dosyasına gönderir (canlı satırlar önce kaydedilir). */
   const send = async (rows: EntryView[], after?: () => void) => {
-    if (!sheet || rows.length === 0) return;
+    if (!sheet || rows.length === 0 || exporting) return;
     setExporting(true);
     setError(null);
     try {
@@ -381,7 +382,7 @@ export default function Timesheet({
       setError(friendlyError(e));
     } finally {
       setExporting(false);
-      await load();
+      notifyChanged();
       void loadFile(true);
     }
   };
@@ -489,7 +490,7 @@ export default function Timesheet({
   const divisionList: string[] = [];
   const addDivision = (d: string) => {
     const t = d.trim();
-    if (!divisionList.some((x) => x.toLocaleLowerCase("tr") === t.toLocaleLowerCase("tr"))) divisionList.push(t);
+    if (t && !divisionList.some((x) => x.toLocaleLowerCase("tr") === t.toLocaleLowerCase("tr"))) divisionList.push(t);
   };
   for (const m of sheet.projects) addDivision(defaultDivision(sheet, projects, m.projectId));
   for (const d of sheet.divisions) addDivision(d);
@@ -551,10 +552,13 @@ export default function Timesheet({
         return next;
       });
     apply(closed);
-    api.setDayClosed(day, closed).catch((e) => {
-      apply(!closed);
-      setError(friendlyError(e));
-    });
+    api.setDayClosed(day, closed).then(
+      () => notifyChanged(),
+      (e) => {
+        apply(!closed);
+        setError(friendlyError(e));
+      },
+    );
   };
   const toggle = (rowKeys: string[], on: boolean) =>
     setSelected((s) => {
@@ -809,7 +813,7 @@ export default function Timesheet({
                           setError(friendlyError(e));
                         } finally {
                           setUndoing(false);
-                          await load();
+                          notifyChanged();
                           void loadFile(true);
                         }
                       }}

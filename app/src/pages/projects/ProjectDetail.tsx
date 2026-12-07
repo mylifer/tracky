@@ -278,7 +278,7 @@ const dayFmt = new Intl.DateTimeFormat("tr-TR", { day: "numeric", month: "long" 
 function DaySummary({ start, days }: { start: Date; days: number[] }) {
   const worked = days.filter((v) => v > 0);
   if (worked.length === 0) return <p className="text-xs text-muted-foreground">Son 26 haftada kayıt yok.</p>;
-  const elapsed = Math.min(days.length, Math.floor((today().getTime() - start.getTime()) / 86_400_000) + 1);
+  const elapsed = Math.min(days.length, Math.round((today().getTime() - start.getTime()) / 86_400_000) + 1);
   const best = days.indexOf(Math.max(...days));
   const byWeekday = [0, 1, 2, 3, 4, 5, 6].map((w) => days.filter((_, i) => i % 7 === w).reduce((a, b) => a + b, 0));
   const busiest = byWeekday.indexOf(Math.max(...byWeekday));
