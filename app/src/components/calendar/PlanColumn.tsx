@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Combine, Scissors, Trash2 } from "lucide-react";
 import type { CalendarMeeting, Tag, WindowSpan } from "../../api";
 import { api, formatDuration, NO_PROJECT } from "../../api";
 import { addDays, formatTime, fromWallMs, isoDate } from "../../lib/dates";
-import { friendlyError, toast, undoable, useChanged } from "../../lib/feedback";
+import { friendlyError, toast, undoable, UNDONE, useChanged } from "../../lib/feedback";
+import { useLatest } from "../../lib/latest";
 import { buildModel, relabel } from "../../lib/learn";
 import {
   PLAN_DEFAULTS,
@@ -14,6 +15,7 @@ import {
   fromApi,
   meetingSlots,
   mergeWith,
+  placeOverlapLanes,
   remove,
   resize,
   snap,
@@ -54,8 +56,21 @@ function cutOut(list: Slot[], spans: { start: number; end: number }[]): Slot[] {
   );
 }
 
-/** Bu cihazda saklanan liste (günün önerileri, silinen etkinlik önerileri). */
-function useStored<T>(key: string, empty: T): [T, (v: T | ((prev: T) => T)) => void] {
+/** Geri alınan plan kayıtlarında localStorage'daki öneri/gizlenen toplantı durumunu geri yükler. */
+const PLAN_UNDO_SIDECAR = new Map<number, { day: string; stored: Slot[]; dismissed: string[] }>();
+
+function writeStored<T>(key: string, value: T) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* depolama kapalıysa yalnızca bu oturumda */
+  }
+}
+
+/** Bu cihazda saklanan liste (günün önerileri, silinen etkinlik önerileri); gün değişimine dayanıklı. */
+function useStored<T>(key: string, empty: T): [T, (v: T | ((prev: T) => T), forKey?: string) => void] {
+  const keyRef = useRef(key);
+  keyRef.current = key;
   const read = useCallback((): T => {
     try {
       const v = localStorage.getItem(key);
@@ -67,19 +82,32 @@ function useStored<T>(key: string, empty: T): [T, (v: T | ((prev: T) => T)) => v
   }, [key]);
   const [value, setValue] = useState<T>(read);
   useEffect(() => setValue(read()), [read]);
-  return [
-    value,
-    (v) =>
+  const set = useCallback(
+    (v: T | ((prev: T) => T), forKey?: string) => {
+      const targetKey = forKey ?? keyRef.current;
+      if (targetKey !== keyRef.current) {
+        // Kullanıcı başka güne geçtiyse yalnızca özgün günün localStorage'ını güncelle.
+        let prev = empty;
+        try {
+          const raw = localStorage.getItem(targetKey);
+          if (raw) prev = JSON.parse(raw) as T;
+        } catch {
+          /* yoksay */
+        }
+        const next = typeof v === "function" ? (v as (prev: T) => T)(prev) : v;
+        writeStored(targetKey, next);
+        return;
+      }
       setValue((prev) => {
         const next = typeof v === "function" ? (v as (prev: T) => T)(prev) : v;
-        try {
-          localStorage.setItem(key, JSON.stringify(next));
-        } catch {
-          /* depolama kapalıysa yalnızca bu oturumda */
-        }
+        writeStored(targetKey, next);
         return next;
-      }),
-  ];
+      });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+  return [value, set];
 }
 
 /**
@@ -89,30 +117,57 @@ function useStored<T>(key: string, empty: T): [T, (v: T | ((prev: T) => T)) => v
  */
 export function usePlan(from: Date, windows: WindowSpan[], meetings: CalendarMeeting[] | null, enabled: boolean) {
   const edit = useEdit();
+  const latest = useLatest();
   const dayStart = +from;
   const dayEnd = +addDays(from, 1);
   const day = isoDate(from);
+  const dayRef = useRef(day);
+  dayRef.current = day;
   const [confirmed, setConfirmed] = useState<Slot[] | null>(null);
-  const [stored, setStored] = useStored<Slot[]>(`kum.plan.suggestions.${day}`, []);
-  const [dismissed, setDismissed] = useStored<string[]>(`kum.plan.dismissedMeetings.${day}`, []);
+  const storedKey = `kum.plan.suggestions.${day}`;
+  const dismissedKey = `kum.plan.dismissedMeetings.${day}`;
+  const [stored, setStored] = useStored<Slot[]>(storedKey, []);
+  const [dismissed, setDismissed] = useStored<string[]>(dismissedKey, []);
   const [suggesting, setSuggesting] = useState(false);
-  const [prevStored, setPrevStored] = useState<Slot[] | null>(null);
+  const [prevStored, setPrevStored] = useState<{ stored: Slot[]; dismissed: string[] } | null>(null);
   useEffect(() => {
     setPrevStored(null);
   }, [day]);
   const load = useCallback(() => {
     if (!enabled) return;
+    const current = latest();
     api.getPlan(iso(dayStart), iso(dayEnd)).then(
-      (list) => setConfirmed(list.map(fromApi)),
-      (e) => toast(friendlyError(e), { tone: "error" }),
+      (list) => {
+        if (!current()) return;
+        setConfirmed(list.map(fromApi));
+      },
+      (e) => {
+        if (!current()) return;
+        toast(friendlyError(e), { tone: "error" });
+      },
     );
-  }, [dayStart, dayEnd, enabled]);
+  }, [dayStart, dayEnd, enabled, latest]);
   useEffect(() => {
     setConfirmed(null);
     load();
   }, [load]);
   // Geri alma ve başka sayfalardaki değişiklikler.
   useChanged(load);
+
+  // Plan onayı geri alınınca gizlenen toplantı ve bilgisayar önerileri de geri gelir.
+  useEffect(() => {
+    if (!enabled) return;
+    const onUndone = (e: Event) => {
+      const id = (e as CustomEvent<number>).detail;
+      const snap = PLAN_UNDO_SIDECAR.get(id);
+      if (!snap) return;
+      PLAN_UNDO_SIDECAR.delete(id);
+      setStored(snap.stored, `kum.plan.suggestions.${snap.day}`);
+      setDismissed(snap.dismissed, `kum.plan.dismissedMeetings.${snap.day}`);
+    };
+    window.addEventListener(UNDONE, onUndone);
+    return () => window.removeEventListener(UNDONE, onUndone);
+  }, [enabled, setStored, setDismissed]);
 
   const meetingDrafts = useMemo(
     () => (confirmed ? meetingSlots(meetings ?? [], dayStart, dayEnd, confirmed, new Set(dismissed)) : []),
@@ -127,33 +182,49 @@ export function usePlan(from: Date, windows: WindowSpan[], meetings: CalendarMee
     [confirmed, storedVisible, meetingDrafts],
   );
 
-  /** Planı kaydeder (iyimser). Plan ham kayda yazmaz (kural 9). */
+  /** Planı kaydeder (iyimser; hata olursa öneriler ve gizlenen toplantılar da geri alınır). */
   const save = useCallback(
     async (next: Slot[], message: string, dismissedMeetings: string[] = []) => {
       if (!confirmed) return;
+      const origDay = day;
+      const origStoredKey = `kum.plan.suggestions.${origDay}`;
+      const origDismissedKey = `kum.plan.dismissedMeetings.${origDay}`;
       const clipped = next
         .map((b) => ({ ...b, start: Math.max(b.start, dayStart), end: Math.min(b.end, dayEnd) }))
         .filter((b) => b.end > b.start && !b.draft);
       const before = confirmed;
+      const beforeStored = stored;
+      const beforeDismissed = dismissed;
       setConfirmed(clipped);
-      // Onaylanan saatin bilgisayar önerisi bir daha görünmez; yalnızca gerçekten onaylanan
-      // takvim etkinliği kapatılır — aynı saate denk gelen başka bir toplantı silinmez.
-      setStored(cutOut(stored, clipped));
+      setStored(cutOut(beforeStored, clipped), origStoredKey);
       if (dismissedMeetings.length) {
-        setDismissed((prev) => Array.from(new Set([...prev, ...dismissedMeetings])));
+        setDismissed(Array.from(new Set([...beforeDismissed, ...dismissedMeetings])), origDismissedKey);
       }
       try {
-        await undoable(api.savePlan(iso(dayStart), iso(dayEnd), clipped.map(toApi), []), message);
-        load();
+        const edited = await undoable(api.savePlan(iso(dayStart), iso(dayEnd), clipped.map(toApi), []), message);
+        if (dismissedMeetings.length || beforeStored.length > 0) {
+          PLAN_UNDO_SIDECAR.set(edited.undo, {
+            day: origDay,
+            stored: beforeStored,
+            dismissed: beforeDismissed,
+          });
+          if (PLAN_UNDO_SIDECAR.size > 30) {
+            const firstKey = PLAN_UNDO_SIDECAR.keys().next().value;
+            if (firstKey !== undefined) PLAN_UNDO_SIDECAR.delete(firstKey);
+          }
+        }
+        if (dayRef.current === origDay) load();
         // Zaman çizelgesi sütunu onaylı bloklardan gelir: yenilensin.
         edit?.onChanged();
       } catch (e) {
-        setConfirmed(before);
+        if (dayRef.current === origDay) setConfirmed(before);
+        setStored(beforeStored, origStoredKey);
+        setDismissed(beforeDismissed, origDismissedKey);
         toast(friendlyError(e), { tone: "error" });
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [confirmed, dayStart, dayEnd, load, edit, stored],
+    [confirmed, day, dayStart, dayEnd, load, edit, stored, dismissed, setStored, setDismissed],
   );
 
   // Kural 3c: atanan aralık o projeyle öneri olur; aynı projedeki yakın önerilerle tek öneri.
@@ -194,23 +265,33 @@ export function usePlan(from: Date, windows: WindowSpan[], meetings: CalendarMee
    */
   const suggest = async () => {
     if (!confirmed || suggesting) return;
+    const origDay = day;
+    const origStoredKey = `kum.plan.suggestions.${origDay}`;
+    const origDismissedKey = `kum.plan.dismissedMeetings.${origDay}`;
+    const before = stored;
+    const beforeDismissed = dismissed;
     setSuggesting(true);
     try {
       const examples = await api.getPlanExamples(HISTORY_DAYS).catch(() => []);
+      if (dayRef.current !== origDay) return;
       const model = buildModel(examples);
       const { windows: labeled, guessed, names } = relabel(model, windows);
       // Boş saatlere denk gelen, daha önce gizlenmiş katılınan/aktif takvim etkinliklerini de geri getir.
       const freshMeetings = meetingSlots(meetings ?? [], dayStart, dayEnd, confirmed, new Set());
       const restoredKeys = new Set(freshMeetings.map((m) => m.meeting).filter((k): k is string => !!k));
-      const restoredCount = dismissed.filter((k) => restoredKeys.has(k)).length;
-      if (restoredCount > 0) setDismissed((prev) => prev.filter((k) => !restoredKeys.has(k)));
+      const restoredCount = beforeDismissed.filter((k) => restoredKeys.has(k)).length;
+      if (restoredCount > 0) {
+        setDismissed(
+          beforeDismissed.filter((k) => !restoredKeys.has(k)),
+          origDismissedKey,
+        );
+      }
       const list = draftSlots(labeled, dayStart, dayEnd, Date.now(), [...confirmed, ...freshMeetings], {
         ...PLAN_DEFAULTS,
         names,
       });
-      const before = stored;
-      setStored(list);
-      if (list.length > 0) setPrevStored(before);
+      setStored(list, origStoredKey);
+      if (list.length > 0 || restoredCount > 0) setPrevStored({ stored: before, dismissed: beforeDismissed });
       toast(
         list.length === 0
           ? restoredCount > 0
@@ -219,13 +300,14 @@ export function usePlan(from: Date, windows: WindowSpan[], meetings: CalendarMee
           : guessed > 0
             ? `${list.length} öneri hazırlandı (geçmişinden öğrenildi)`
             : `${list.length} öneri hazırlandı (henüz öğrenecek geçmiş yok: basit öneriler)`,
-        list.length > 0
+        list.length > 0 || restoredCount > 0
           ? {
               action: {
                 label: "Geri al",
                 run: () => {
-                  setStored(before);
-                  setPrevStored(null);
+                  setStored(before, origStoredKey);
+                  setDismissed(beforeDismissed, origDismissedKey);
+                  if (dayRef.current === origDay) setPrevStored(null);
                   toast("Öneriler geri alındı");
                 },
               },
@@ -240,7 +322,8 @@ export function usePlan(from: Date, windows: WindowSpan[], meetings: CalendarMee
   /** "Öner" ile gelen bilgisayar önerilerini geri alır (önceki haline döndürür ya da temizler). */
   const clearSuggestions = () => {
     if (prevStored !== null) {
-      setStored(prevStored);
+      setStored(prevStored.stored);
+      setDismissed(prevStored.dismissed);
       setPrevStored(null);
       toast("Öneriler geri alındı");
     } else {
@@ -266,9 +349,25 @@ export function usePlan(from: Date, windows: WindowSpan[], meetings: CalendarMee
 
 export type Plan = ReturnType<typeof usePlan>;
 
-/** Önerilerin hepsini onaylar (V2). */
-export function approveAll(plan: Plan): Slot[] {
-  return [...(plan.confirmed ?? []), ...plan.drafts.map(confirm)];
+/**
+ * Çakışmayan önerileri onaylar (V2): aynı saatte iki takvim toplantısı çakışıyorsa ikisini
+ * birden onaylayıp kaydetmeyi bozmak yerine ilkini alır, çakışanı açıkta bırakır.
+ */
+export function approveAll(plan: Plan): { next: Slot[]; meetings: string[]; approved: number; skipped: number } {
+  const taken = [...(plan.confirmed ?? [])];
+  const meetings: string[] = [];
+  let approved = 0;
+  let skipped = 0;
+  for (const d of plan.drafts) {
+    if (taken.some((c) => c.start < d.end && d.start < c.end)) {
+      skipped++;
+      continue;
+    }
+    taken.push(confirm(d));
+    if (d.meeting) meetings.push(d.meeting);
+    approved++;
+  }
+  return { next: taken, meetings, approved, skipped };
 }
 
 /**
@@ -309,7 +408,12 @@ export function PlanColumn({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [splitting]);
+  useEffect(() => {
+    setPaintSel(null);
+    setSplitting(null);
+  }, [dayStart]);
   const all = useMemo(() => [...(confirmed ?? []), ...drafts].sort((a, b) => a.start - b.start), [confirmed, drafts]);
+  const placedAll = useMemo(() => placeOverlapLanes(all), [all]);
 
   /** Düzenlemeden önce ilgili önerileri onaylı bloğa çevirir: onaylı liste, yeni kimlikler ve onaylanan toplantılar. */
   const materialize = (ids: string[]): [Slot[], Map<string, string>, string[]] => {
@@ -328,28 +432,28 @@ export function PlanColumn({
   const idOf = (map: Map<string, string>, id: string) => map.get(id) ?? id;
 
   const actions: PlanActions = {
-    setProject: (b, projectId) => {
+    setProject: (b, projectId, pendingNote) => {
       const [list, map, meetings] = materialize([b.id]);
       if (projectId && projectId !== NO_PROJECT) rememberRecent(projectId);
-      void save(
-        update(list, idOf(map, b.id), { projectId }),
-        `${projectName(projectId, tags)} olarak kaydedildi`,
-        meetings,
-      );
+      const patch = pendingNote !== undefined ? { projectId, note: pendingNote } : { projectId };
+      void save(update(list, idOf(map, b.id), patch), `${projectName(projectId, tags)} olarak kaydedildi`, meetings);
     },
     setNote: (b, note) => {
       const [list, map, meetings] = materialize([b.id]);
       void save(update(list, idOf(map, b.id), { note }), "Ad kaydedildi", meetings);
     },
-    approve: (b) => {
-      const [list, , meetings] = materialize([b.id]);
-      void save(list, "Blok onaylandı", meetings);
+    approve: (b, pendingNote) => {
+      const [list, map, meetings] = materialize([b.id]);
+      const next = pendingNote !== undefined ? update(list, idOf(map, b.id), { note: pendingNote }) : list;
+      void save(next, "Blok onaylandı", meetings);
     },
     startSplit: (b) => setSplitting(b.id),
     split: (b, t) => {
       setSplitting(null);
       const [list, map, meetings] = materialize([b.id]);
-      void save(split(list, idOf(map, b.id), snap(t)), `${time(snap(t))}'de bölündü`, meetings);
+      const next = split(list, idOf(map, b.id), snap(t));
+      if (next === list) return;
+      void save(next, `${time(snap(t))}'de bölündü`, meetings);
     },
     merge: (b, dir) => {
       const i = all.findIndex((x) => x.id === b.id);
@@ -364,7 +468,8 @@ export function PlanColumn({
     },
     resize: (b, edge, t) => {
       const [list, map, meetings] = materialize([b.id]);
-      const next = resize(list, idOf(map, b.id), edge, snap(t), Math.min(Date.now(), dayEnd));
+      const next = resize(list, idOf(map, b.id), edge, snap(t), Math.min(Math.max(Date.now(), b.end), dayEnd));
+      if (next === list) return;
       void save(next, "Blok değişti", meetings);
     },
   };
@@ -381,13 +486,20 @@ export function PlanColumn({
         className={className}
         onRange={(a, b, x, y) => {
           onDrag?.();
-          setPaintSel({ a: fromWallMs(a, dayStart), b: fromWallMs(b, dayStart), x, y });
+          const start = fromWallMs(a, dayStart);
+          const end = Math.min(fromWallMs(b, dayStart), Date.now());
+          if (end - start < 5 * 60_000) {
+            return toast("Gelecekteki bir saat için blok çizilemez");
+          }
+          setPaintSel({ a: start, b: end, x, y });
         }}
       >
-        {all.map((b) => (
+        {placedAll.map(({ item: b, lane, lanes }) => (
           <PlanBlockView
             key={b.id}
             b={b}
+            lane={lane}
+            lanes={lanes}
             tags={tags}
             projects={projects}
             windows={windows}
@@ -441,9 +553,9 @@ function usePastNames(): string[] {
 }
 
 type PlanActions = {
-  setProject: (b: Slot, projectId: string | null) => void;
+  setProject: (b: Slot, projectId: string | null, pendingNote?: string) => void;
   setNote: (b: Slot, note: string) => void;
-  approve: (b: Slot) => void;
+  approve: (b: Slot, pendingNote?: string) => void;
   startSplit: (b: Slot) => void;
   split: (b: Slot, t: number) => void;
   merge: (b: Slot, dir: "prev" | "next") => void;
@@ -466,6 +578,8 @@ function titleOf(b: Slot, tags: Map<string, Tag>, windows: WindowSpan[]) {
 
 function PlanBlockView({
   b,
+  lane,
+  lanes,
   tags,
   projects,
   windows,
@@ -476,6 +590,8 @@ function PlanBlockView({
   splitting,
 }: {
   b: Slot;
+  lane: number;
+  lanes: number;
   tags: Map<string, Tag>;
   projects: Tag[];
   windows: WindowSpan[];
@@ -526,7 +642,8 @@ function PlanBlockView({
         const dy = e.clientY - drag.y0;
         const at = Math.abs(dy) < DRAG_MIN_PX ? base : snap(base + (dy / hourPx) * HOUR_MS);
         const clamped = drag.edge === "start" ? Math.min(at, b.end - 5 * 60_000) : Math.max(at, b.start + 5 * 60_000);
-        if (clamped !== drag.at) setDrag({ ...drag, at: Math.min(clamped, Date.now()) });
+        const capped = drag.edge === "start" ? clamped : Math.min(clamped, Math.max(Date.now(), b.end));
+        if (capped !== drag.at) setDrag({ ...drag, at: capped });
       }}
       onPointerUp={() => {
         if (!drag) return;
@@ -540,6 +657,14 @@ function PlanBlockView({
     </span>
   );
 
+  const lanePos =
+    lanes > 1
+      ? {
+          left: `calc(${(lane / lanes) * 100}% + 2px)`,
+          width: `calc(${100 / lanes}% - 4px)`,
+        }
+      : undefined;
+
   return (
     <>
       <Popover open={open} onOpenChange={setOpen}>
@@ -548,13 +673,15 @@ function PlanBlockView({
             type="button"
             data-plan={b.draft ? "draft" : "block"}
             className={cn(
-              "absolute inset-x-0.5 overflow-hidden rounded-[5px] px-1.5 text-left transition-[filter] hover:brightness-95 focus-visible:outline-2 focus-visible:outline-ring data-[state=open]:ring-2 data-[state=open]:ring-[var(--cat)] dark:hover:brightness-125",
+              "absolute overflow-hidden rounded-[5px] px-1.5 text-left transition-[filter] hover:brightness-95 focus-visible:outline-2 focus-visible:outline-ring data-[state=open]:ring-2 data-[state=open]:ring-[var(--cat)] dark:hover:brightness-125",
+              lanes <= 1 && "inset-x-0.5",
               b.draft ? "border border-dashed" : "border-l-[3px]",
               drag && "ring-2 ring-[var(--cat)]",
             )}
             style={{
               top: y,
               height,
+              ...lanePos,
               ["--cat" as string]: color,
               borderColor: b.draft ? `color-mix(in srgb, ${color} 60%, transparent)` : color,
               background: b.draft
@@ -735,7 +862,8 @@ function PlanDetails({
             type="button"
             aria-pressed={b.projectId === p.id}
             className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-accent aria-pressed:bg-accent aria-pressed:font-semibold"
-            onClick={() => run(() => actions.setProject(b, p.id))}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => run(() => actions.setProject(b, p.id, note.trim()))}
           >
             <i className="size-2.5 shrink-0 rounded-full" style={{ background: tagColor(p) }} />
             <span className="truncate">{p.name}</span>
@@ -748,7 +876,7 @@ function PlanDetails({
           placeholder="Başka proje…"
           extra={[{ value: NO_PROJECT, label: "Projesiz (iş değil)" }]}
           className="w-full"
-          onChange={(v) => run(() => actions.setProject(b, v))}
+          onChange={(v) => run(() => actions.setProject(b, v, note.trim()))}
         />
       </div>
       {apps.length > 0 && (
@@ -768,25 +896,41 @@ function PlanDetails({
       )}
       <div className="flex flex-wrap gap-1.5">
         {b.draft && (
-          <Button size="sm" onClick={() => run(() => actions.approve(b))}>
+          <Button
+            size="sm"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => run(() => actions.approve(b, note.trim()))}
+          >
             <Check /> Onayla
           </Button>
         )}
         <Button
           size="sm"
           variant="outline"
+          disabled={b.end - b.start < 10 * 60_000}
           title="Sonra blokta bölmek istediğin yere tıkla"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => run(() => actions.startSplit(b))}
         >
           <Scissors /> Böl
         </Button>
         {neighbors.prev && (
-          <Button size="sm" variant="outline" onClick={() => run(() => actions.merge(b, "prev"))}>
+          <Button
+            size="sm"
+            variant="outline"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => run(() => actions.merge(b, "prev"))}
+          >
             <Combine /> Üsttekiyle
           </Button>
         )}
         {neighbors.next && (
-          <Button size="sm" variant="outline" onClick={() => run(() => actions.merge(b, "next"))}>
+          <Button
+            size="sm"
+            variant="outline"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => run(() => actions.merge(b, "next"))}
+          >
             <Combine /> Alttakiyle
           </Button>
         )}
@@ -802,6 +946,7 @@ function PlanDetails({
                 : 'Öneriyi sil ("Öner"e yeniden basılana dek gelmez)'
               : "Bloğu kaldır (yeri boş kalır; bilgisayar kaydı silinmez)"
           }
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => run(() => actions.remove(b))}
         >
           <Trash2 />
@@ -846,6 +991,7 @@ function PaintMenu({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === "Escape") return onClose();
       if ((e.target as HTMLElement | null)?.closest("input, textarea, select")) return;
       const n = Number(e.key);

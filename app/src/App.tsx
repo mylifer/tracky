@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { RotateCw } from "lucide-react";
 import { api, type AppStatus, type Tag, type TrackingStatus } from "./api";
 import { appCommands } from "./appCommands";
@@ -21,7 +21,7 @@ import {
   startOfWeek,
   today,
 } from "./lib/dates";
-import { friendlyError, toast } from "./lib/feedback";
+import { friendlyError, notifyChanged, toast, useChanged } from "./lib/feedback";
 import { activeProjects } from "./lib/tags";
 import { prefetchInsights } from "./lib/insights";
 import { applyPlatform, useTheme, type ThemePref } from "./lib/theme";
@@ -166,17 +166,37 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
   const [assignRecent, setAssignRecent] = useState<{ outside: boolean } | null>(null);
   const [dailyHours, setDailyHours] = useState(8);
   const [syncWarning, setSyncWarning] = useState<string | null>(null);
-  useEffect(() => {
+  const lastSyncOkAt = useRef<string | null>(null);
+  const loadGoals = useCallback(() => {
     api.goals().then(
       (g) => setDailyHours(g.dailyHours),
       () => {},
     );
+  }, []);
+  useEffect(() => {
+    loadGoals();
     api.syncStatus().then(
-      (s) => setSyncWarning(s.schemaWarning ?? null),
+      (s) => {
+        setSyncWarning(s.schemaWarning ?? null);
+        if (s.last?.ok) lastSyncOkAt.current = s.last.at;
+      },
       () => {},
     );
-  }, []);
-  useTauriEvent(api.onSync, (s) => setSyncWarning(s.schemaWarning ?? null));
+  }, [loadGoals]);
+  useChanged(loadGoals);
+  useTauriEvent(api.onSync, (s) => {
+    setSyncWarning(s.schemaWarning ?? null);
+    if (s.last?.ok && s.last.at !== lastSyncOkAt.current) {
+      lastSyncOkAt.current = s.last.at;
+      notifyChanged();
+    }
+  });
+  useTauriEvent(api.onChanged, notifyChanged);
+  useTauriEvent(api.onSettingsChanged, () => {
+    refresh();
+    loadGoals();
+    notifyChanged();
+  });
   // Açılıştan kısa süre sonra Müşteriler, Projeler ve Eğilimler önbelleğini arka planda ısıt.
   useEffect(() => {
     const id = setTimeout(() => {
@@ -199,18 +219,10 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
 
   useTauriEvent(api.onStatus, setTracking);
   useTauriEvent(api.onAutoLearnedRule, (r) => {
+    notifyChanged();
     toast(`Otomatik kural öğrenildi: “${r.pattern}” → ${r.projectName}`, {
       tone: "success",
-      action: {
-        label: "Geri al",
-        run: () => {
-          void api
-            .undo(r.undo)
-            .then(() => api.dismissRuleSuggestion(r.key))
-            .then(() => toast("Otomatik kural geri alındı"))
-            .catch((e) => toast(friendlyError(e), { tone: "error" }));
-        },
-      },
+      undo: r.undo,
     });
   });
 
@@ -226,10 +238,34 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
   }
 
   const shift = (iso: string, n: number) => isoDate(addDays(parseIsoDate(iso), n));
-  const todayIso = isoDate(today());
-  const thisWeek = isoDate(startOfWeek(today()));
-  const thisMonth = isoDate(startOfMonth(today()));
+  const [nowIso, setNowIso] = useState(() => isoDate(today()));
+  const todayIso = nowIso;
+  const thisWeek = isoDate(startOfWeek(parseIsoDate(nowIso)));
+  const thisMonth = isoDate(startOfMonth(parseIsoDate(nowIso)));
   const dayDate = parseIsoDate(day);
+
+  // Gece yarısı geçince (uygulama açık kaldıysa) güncel günü/haftayı/ayı otomatik ilerlet.
+  useEffect(() => {
+    const checkMidnight = () => {
+      const next = isoDate(today());
+      if (next === nowIso) return;
+      const prevWeek = isoDate(startOfWeek(parseIsoDate(nowIso)));
+      const prevMonth = isoDate(startOfMonth(parseIsoDate(nowIso)));
+      const nextDate = parseIsoDate(next);
+      setDay((d) => (d === nowIso ? next : d));
+      setWeek((w) => (w === prevWeek ? isoDate(startOfWeek(nextDate)) : w));
+      setMonth((m) => (m === prevMonth ? isoDate(startOfMonth(nextDate)) : m));
+      setNowIso(next);
+      notifyChanged();
+    };
+    const id = window.setInterval(checkMidnight, 60_000);
+    const onVis = () => document.visibilityState === "visible" && checkMidnight();
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [nowIso]);
 
   // Seçili dönem bugünü içeriyor mu? ("Bugün" düğmesi pasif.)
   const atCurrent =
@@ -249,12 +285,17 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
   }
 
   function goToday() {
+    const now = today();
+    const nIso = isoDate(now);
+    const nWeek = isoDate(startOfWeek(now));
+    const nMonth = isoDate(startOfMonth(now));
+    if (nIso !== nowIso) setNowIso(nIso);
     if (view === "day" || view === "week" || view === "month") {
-      setDay(todayIso);
-      setWeek(thisWeek);
-      setMonth(thisMonth);
+      setDay(nIso);
+      setWeek(nWeek);
+      setMonth(nMonth);
     } else {
-      setDay(todayIso);
+      setDay(nIso);
       setView("day");
     }
   }
@@ -303,6 +344,15 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
     }
   }
   useTauriEvent(api.onNavigate, navigate);
+  // Soğuk açılışta (örn. kum:// URL ile) arayüz dinleyicisi hazır olmadan gelen yönlendirme.
+  const navigateRef = useRef(navigate);
+  navigateRef.current = navigate;
+  useEffect(() => {
+    api.takePendingNav().then(
+      (target) => target && navigateRef.current(target),
+      () => {},
+    );
+  }, []);
 
   // Klavye: ←/→ önceki/sonraki dönem, T bugün, 1/2/3 Gün/Hafta/Ay, / arama;
   // ⌘K palet, ⌘F arama, ⌘, ayarlar, ⌘1…5 sayfalar (Mac'te menü de aynı isteği gönderir).
@@ -543,6 +593,7 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
         onClose={() => setPalette(false)}
         commands={commands}
         projects={projects}
+        defaultDay={view === "day" ? day : undefined}
         onOpenDay={(iso) => {
           setDay(iso);
           setView("day");

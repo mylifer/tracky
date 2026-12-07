@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { addMonths, daysInMonth, formatDate, isoDate, startOfMonth, today } from "./dates";
-import { useChanged } from "./feedback";
+import { CHANGED, useChanged } from "./feedback";
 import { timesheetRows, startedBefore, type Insights } from "./insights";
 
 /** Değişim grafiğinin adımı. */
@@ -27,6 +27,11 @@ type MonthTotals = Map<string, number>;
  * değişince (atama, kayıt, eşitleme) boşaltılır.
  */
 const cache = new Map<string, MonthTotals>();
+if (typeof window !== "undefined") {
+  window.addEventListener(CHANGED, () => {
+    cache.clear();
+  });
+}
 
 /** Ayın proje toplamları: zaman çizelgesine yazılan saat ya da takip edilen süre (saniye). */
 async function monthTotals(source: Insights["source"], month: Date, now: Date): Promise<MonthTotals> {

@@ -49,10 +49,15 @@ export function useToasts(): Toast[] {
 }
 
 export const CHANGED = "kum:changed";
+export const UNDONE = "kum:undone";
 
 /** Kayıtlar değişti (geri alma, gözden geçirme…): açık rapor ve listeler yenilensin. */
 export function notifyChanged() {
   window.dispatchEvent(new Event(CHANGED));
+}
+
+export function notifyUndone(id: number) {
+  window.dispatchEvent(new CustomEvent<number>(UNDONE, { detail: id }));
 }
 
 /** Kayıtlar başka bir yerden değişince `cb` çağrılır. */
@@ -72,6 +77,7 @@ export function useChanged(cb: () => void) {
 export async function undo(id: number) {
   try {
     await api.undo(id);
+    notifyUndone(id);
     notifyChanged();
     toast("Geri alındı", { tone: "success" });
   } catch (e) {

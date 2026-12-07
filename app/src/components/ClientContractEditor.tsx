@@ -33,6 +33,11 @@ function numStr(v: number | null | undefined): string {
 function parseNum(s: string): number | null {
   const t = s.trim();
   if (!t) return null;
+  // Türkçe binlik ayracı: "150.000" ya da "150.000,50" → 150000 / 150000.5
+  if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(t)) {
+    const grouped = Number(t.replace(/\./g, "").replace(",", "."));
+    return Number.isFinite(grouped) && grouped >= 0 ? grouped : null;
+  }
   const direct = Number(t.replace(",", "."));
   if (Number.isFinite(direct) && direct >= 0) return direct;
   const grouped = Number(t.replace(/\./g, "").replace(",", "."));

@@ -30,7 +30,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../compon
 import { Input } from "../components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { budgetRatio, budgetState } from "../lib/budget";
-import { friendlyError, useChanged } from "../lib/feedback";
+import { friendlyError, notifyChanged, useChanged } from "../lib/feedback";
 import TrendCard from "../components/TrendCard";
 import {
   change,
@@ -113,7 +113,7 @@ export default function ClientsPage({
       return "cards";
     }
   });
-  const { data, error: loadError, reload } = useInsights(period);
+  const { data, error: loadError } = useInsights(period);
   const [editing, setEditing] = useState<string | null>(null);
   // Zaman blokları penceresi açık müşteri.
   const [blocksOf, setBlocksOf] = useState<string | null>(null);
@@ -146,8 +146,7 @@ export default function ClientsPage({
     try {
       setError(null);
       await f();
-      reload();
-      setContractsTick((t) => t + 1);
+      notifyChanged();
     } catch (e) {
       setError(friendlyError(e));
     }
@@ -184,7 +183,7 @@ export default function ClientsPage({
           clients={data.clients}
           onAdded={(id) => {
             setAdding(false);
-            reload();
+            notifyChanged();
             setEditing(id);
           }}
           onError={setError}

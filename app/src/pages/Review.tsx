@@ -157,15 +157,22 @@ export default function Review({
       },
       () => {},
     );
-    api.ignoredUnassigned().then(setIgnored, () => {});
+    api.ignoredUnassigned().then(
+      (list) => current() && setIgnored(list),
+      () => {},
+    );
     // Kural önerileri dönemden bağımsızdır (son 30 günün elle atamaları).
-    api.ruleSuggestions().then(setSuggestions, () => setSuggestions([]));
+    api.ruleSuggestions().then(
+      (list) => current() && setSuggestions(list),
+      () => current() && setSuggestions([]),
+    );
+    api.pendingTimesheetDays().then(
+      (list) => current() && setPending(list),
+      () => current() && setPending([]),
+    );
   }, [start, days]);
   useEffect(load, [load]);
   useChanged(load);
-  useEffect(() => {
-    api.pendingTimesheetDays().then(setPending, () => setPending([]));
-  }, []);
 
   const projects = useMemo(() => tags.filter((t) => t.kind === "project"), [tags]);
 
@@ -180,7 +187,7 @@ export default function Review({
   const left = queue.reduce((a, g) => a + g.seconds, 0);
 
   /** Kartı gizleyip işi yapar; hata olursa kart geri gelir. */
-  async function settle(key: string, work: () => Promise<unknown>) {
+  async function settle(key: string, work: () => Promise<unknown>): Promise<boolean> {
     hidden.current.set(key, false);
     redraw((x) => x + 1);
     try {
@@ -188,10 +195,12 @@ export default function Review({
       hidden.current.set(key, true);
       setDone((d) => d + 1);
       notifyChanged();
+      return true;
     } catch (e) {
       hidden.current.delete(key);
       redraw((x) => x + 1);
       toast(friendlyError(e), { tone: "error" });
+      return false;
     }
   }
 
@@ -199,9 +208,9 @@ export default function Review({
     return id === NO_PROJECT ? "Projesiz" : (projects.find((p) => p.id === id)?.name ?? "proje");
   }
 
-  function assignGroup(g: UnassignedGroup, projectId: string, rule: [RuleField, string] | null) {
+  async function assignGroup(g: UnassignedGroup, projectId: string, rule: [RuleField, string] | null): Promise<void> {
     if (projectId !== NO_PROJECT) rememberRecent(projectId);
-    return settle(g.key, () =>
+    await settle(g.key, () =>
       undoable(
         api.assignUnassigned(start, days, g.key, null, projectId, rule),
         projectId === NO_PROJECT
@@ -229,11 +238,15 @@ export default function Review({
   }
 
   async function ignore(key: string, label: string) {
-    await settle(key, () => api.ignoreUnassigned(key, true));
+    if (!(await settle(key, () => api.ignoreUnassigned(key, true)))) return;
     toast(`${label} listede gösterilmeyecek`, {
       action: {
         label: "Geri al",
-        run: () => api.ignoreUnassigned(key, false).then(load, (e) => toast(friendlyError(e), { tone: "error" })),
+        run: () =>
+          api.ignoreUnassigned(key, false).then(
+            () => notifyChanged(),
+            (e) => toast(friendlyError(e), { tone: "error" }),
+          ),
       },
     });
   }
@@ -350,7 +363,10 @@ export default function Review({
             <IgnoredList
               keys={ignored}
               onShow={(key) =>
-                api.ignoreUnassigned(key, false).then(load, (e) => toast(friendlyError(e), { tone: "error" }))
+                api.ignoreUnassigned(key, false).then(
+                  () => notifyChanged(),
+                  (e) => toast(friendlyError(e), { tone: "error" }),
+                )
               }
             />
           )}

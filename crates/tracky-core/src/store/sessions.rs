@@ -72,8 +72,12 @@ impl Store {
                     ELSE MAX(sessions.started_at, MIN(sessions.deleted_at, excluded.ended_at)) END,
                 deleted_at = NULL,
                 state_at = CASE WHEN sessions.deleted_at IS NULL THEN sessions.state_at
-                    ELSE excluded.updated_at END,
-                ended_at = excluded.ended_at,
+                    ELSE MAX(COALESCE(sessions.state_at, 0) + 1, excluded.updated_at) END,
+                ended_at = MAX(
+                    excluded.ended_at,
+                    CASE WHEN sessions.deleted_at IS NULL THEN sessions.started_at
+                        ELSE MAX(sessions.started_at, MIN(sessions.deleted_at, excluded.ended_at)) END
+                ),
                 updated_at = MAX(excluded.updated_at, sessions.updated_at + 1)",
             params![
                 s.id.to_string(),
@@ -183,7 +187,8 @@ impl Store {
     pub fn delete_session(&self, id: &Uuid) -> Result<()> {
         let now = ms(Utc::now());
         self.conn.execute(
-            "UPDATE sessions SET deleted_at = ?2, state_at = ?2, updated_at = MAX(?2, updated_at + 1)
+            "UPDATE sessions SET deleted_at = ?2, state_at = MAX(COALESCE(state_at, 0) + 1, ?2),
+                 updated_at = MAX(?2, updated_at + 1)
              WHERE id = ?1 AND deleted_at IS NULL",
             params![id.to_string(), now],
         )?;
@@ -233,7 +238,8 @@ impl Store {
         self.split_at(from, to)?;
         let n = self.conn.execute(
             &format!(
-                "UPDATE sessions SET category_id = ?3, state_at = ?4, updated_at = MAX(?4, updated_at + 1)
+                "UPDATE sessions SET category_id = ?3, state_at = MAX(COALESCE(state_at, 0) + 1, ?4),
+                     updated_at = MAX(?4, updated_at + 1)
                  WHERE deleted_at IS NULL AND {OVERLAPS}
                    AND category_id IS NOT ?3 AND {scope}",
                 scope = in_scope(5)
@@ -273,7 +279,8 @@ impl Store {
         self.split_at(from, to)?;
         let n = self.conn.execute(
             &format!(
-                "UPDATE sessions SET project_id = ?3, state_at = ?4, updated_at = MAX(?4, updated_at + 1)
+                "UPDATE sessions SET project_id = ?3, state_at = MAX(COALESCE(state_at, 0) + 1, ?4),
+                     updated_at = MAX(?4, updated_at + 1)
                  WHERE deleted_at IS NULL AND {OVERLAPS}
                    AND project_id IS NOT ?3 AND {scope}",
                 scope = in_scope(5)
@@ -388,7 +395,8 @@ impl Store {
         self.split_at(from, to)?;
         let n = self.conn.execute(
             &format!(
-                "UPDATE sessions SET deleted_at = ?3, state_at = ?3, updated_at = MAX(?3, updated_at + 1)
+                "UPDATE sessions SET deleted_at = ?3, state_at = MAX(COALESCE(state_at, 0) + 1, ?3),
+                     updated_at = MAX(?3, updated_at + 1)
                  WHERE deleted_at IS NULL AND {OVERLAPS} AND {scope}",
                 scope = in_scope(4)
             ),
@@ -462,7 +470,7 @@ impl Store {
             n += self.mark_block_start(new_from, new_to)?;
         }
         if new_to > to {
-            n += self.mark_block_start(new_to, new_to + crate::blocks::BREAK_GAP)?;
+            n += self.mark_block_start(new_to, new_to + crate::timesheet::MERGE_GAP)?;
         }
         // Bloğun kendi kısmı da katıldığı işin projesine geçer.
         let (a, b) = (from.max(new_from), to.min(new_to));
@@ -492,7 +500,8 @@ impl Store {
         let mut n = 0;
         for s in sessions.iter().take_while(|s| s.started_at == at) {
             n += self.conn.execute(
-                "UPDATE sessions SET block_from = started_at, state_at = ?2,
+                "UPDATE sessions SET block_from = started_at,
+                     state_at = MAX(COALESCE(state_at, 0) + 1, ?2),
                      updated_at = MAX(?2, updated_at + 1)
                  WHERE id = ?1",
                 params![s.id.to_string(), now],
@@ -506,7 +515,8 @@ impl Store {
     fn clear_block_starts(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<usize> {
         let now = ms(Utc::now());
         Ok(self.conn.execute(
-            "UPDATE sessions SET block_from = NULL, state_at = ?3,
+            "UPDATE sessions SET block_from = NULL,
+                 state_at = MAX(COALESCE(state_at, 0) + 1, ?3),
                  updated_at = MAX(?3, updated_at + 1)
              WHERE deleted_at IS NULL AND block_from > ?1 AND block_from < ?2",
             params![ms(from), ms(to), now],
@@ -617,7 +627,7 @@ impl Store {
             // ediyorsa onun uzattığı satır bu bölmeyi geri almaz.
             self.conn.execute(
                 "UPDATE sessions SET started_at = ?2, ended_at = ?3,
-                     state_at = CASE WHEN started_at != ?2 THEN ?4 ELSE state_at END,
+                     state_at = CASE WHEN started_at != ?2 THEN MAX(COALESCE(state_at, 0) + 1, ?4) ELSE state_at END,
                      updated_at = MAX(?4, updated_at + 1)
                  WHERE id = ?1",
                 params![id, keep_start, keep_end, now],
@@ -663,7 +673,8 @@ impl Store {
             self.split_at(from, to)?;
             self.conn.execute(
                 &format!(
-                    "UPDATE sessions SET deleted_at = ?3, state_at = ?3, updated_at = MAX(?3, updated_at + 1)
+                    "UPDATE sessions SET deleted_at = ?3, state_at = MAX(COALESCE(state_at, 0) + 1, ?3),
+                         updated_at = MAX(?3, updated_at + 1)
                      WHERE deleted_at IS NULL AND {OVERLAPS} AND app_id = ?4"
                 ),
                 params![ms(from), ms(to), ms(Utc::now()), IDLE_APP_ID],

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, formatDuration, type Budgets, type Client, type Rule, type Tag, type TimesheetEntry } from "../api";
 import { addDays, daysInMonth, formatDate, isoDate, parseIsoDate, startOfMonth, startOfWeek, today } from "./dates";
-import { friendlyError, useChanged } from "./feedback";
+import { CHANGED, friendlyError, useChanged } from "./feedback";
 
 /** Özel aralık: iki uç da dahil (YYYY-MM-DD). */
 export type CustomRange = { start: string; end: string };
@@ -217,7 +217,7 @@ export async function timesheetTotal(start: Date, days: number, until?: Date): P
  */
 export async function timesheetWeekly(periods: string[]): Promise<Map<string, number[]> | null> {
   if (periods.length === 0) return new Map();
-  const start = new Date(periods[0]);
+  const start = parseIsoDate(periods[0]);
   const week = { start, days: 7 * periods.length };
   return (await fromTimesheet(week, week, periods, new Date()))?.weekly ?? null;
 }
@@ -231,7 +231,7 @@ type Sheet = { cur: Map<string, number>; prev: Map<string, number>; weekly: Map<
 async function fromTimesheet(cur: Range, prev: Range, periods: string[], now: Date): Promise<Sheet | null> {
   const sheets = (await api.timesheetConfig()).timesheets.filter((t) => t.projects.length > 0);
   if (sheets.length === 0) return null;
-  const weekStarts = periods.map((p) => new Date(p));
+  const weekStarts = periods.map(parseIsoDate);
   const day = today();
   const from = [prev.start, weekStarts[0] ?? cur.start].reduce((a, b) => (b < a ? b : a), cur.start);
   const curEnd = addDays(cur.start, cur.days);
@@ -264,6 +264,11 @@ async function fromTimesheet(cur: Range, prev: Range, periods: string[], now: Da
 const insightsCache = new Map<string, { data: Insights; version: number; at: number }>();
 let insightsVersion = 0;
 const FRESH_MS = 30_000;
+if (typeof window !== "undefined") {
+  window.addEventListener(CHANGED, () => {
+    insightsVersion += 1;
+  });
+}
 
 function periodKey(period: Period): string {
   return typeof period === "string" ? period : `${period.start}:${period.end}`;

@@ -338,7 +338,7 @@ impl Store {
         let ts: Option<i64> = self
             .conn
             .query_row(
-                "SELECT MIN(started_at) FROM sessions WHERE started_at >= ?1 AND started_at < ?2 AND app_id != ?3",
+                "SELECT MIN(started_at) FROM sessions WHERE deleted_at IS NULL AND started_at >= ?1 AND started_at < ?2 AND app_id != ?3",
                 params![
                     start.with_timezone(&Utc).timestamp_millis(),
                     end.with_timezone(&Utc).timestamp_millis(),

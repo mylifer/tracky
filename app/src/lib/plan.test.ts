@@ -9,6 +9,7 @@ import {
   meetingSlots,
   mergeWith,
   normalize,
+  placeOverlapLanes,
   PLAN_DEFAULTS,
   remove,
   resize,
@@ -303,5 +304,21 @@ describe("kurallar", () => {
       "next",
     );
     expect(show(merged)).toEqual(["09:00–11:00 p", "11:00–12:00 p"]);
+  });
+
+  it("gelecekteki toplantı bloğu kenarından çekilince silinmez ve çakışan bloklar yan yana sütunlara yerleşir", () => {
+    // NOW = 14:40; 15:00–16:00 gelecekteki toplantı bloğu boyutlandırılınca silinmez.
+    const future = [b("m1", "15:00", "16:00", "p")];
+    expect(show(resize(future, "m1", "start", at("15:15"), NOW))).toEqual(["15:15–16:00 p"]);
+    expect(show(resize(future, "m1", "end", at("15:45"), NOW))).toEqual(["15:00–15:45 p"]);
+    expect(show(resize(future, "m1", "end", at("16:30"), NOW))).toEqual(["15:00–16:00 p"]);
+
+    // Çakışan iki toplantı yan yana iki sütuna (lane 0 ve lane 1, cols 2) düşer.
+    const overlap = [b("m1", "15:00", "16:00", "p"), b("m2", "15:30", "16:00", "q")];
+    const placed = placeOverlapLanes(overlap);
+    expect(placed.map((x) => ({ id: x.item.id, lane: x.lane, lanes: x.lanes }))).toEqual([
+      { id: "m1", lane: 0, lanes: 2 },
+      { id: "m2", lane: 1, lanes: 2 },
+    ]);
   });
 });

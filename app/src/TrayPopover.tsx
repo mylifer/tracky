@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ClockArrowDown, ExternalLink, FileSpreadsheet, Inbox, Pause, Play, RefreshCw } from "lucide-react";
 import { api, formatDuration, type Report, type TrackingStatus } from "./api";
 import { GoalRing } from "./components/Summary";
 import { Button } from "./components/ui/button";
 import { formatTime, isoDate, today } from "./lib/dates";
+import { useLatest } from "./lib/latest";
 import { tagColor, tagMap } from "./lib/tags";
 import { useTheme, type ThemePref } from "./lib/theme";
 import { useTauriEvent } from "./lib/useTauriEvent";
@@ -18,16 +19,25 @@ export default function TrayPopover() {
   const [dailyHours, setDailyHours] = useState(8);
   const [report, setReport] = useState<Report | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const lastDay = useRef(isoDate(today()));
+  const begin = useLatest();
 
   useTheme(theme);
 
   const load = useCallback(async () => {
+    const current = begin();
     const day = isoDate(today());
+    if (day !== lastDay.current) {
+      lastDay.current = day;
+      setReport(null);
+    }
     const [st, goals, rep] = await Promise.all([
       api.status().catch(() => null),
       api.goals().catch(() => null),
       api.report(day, 1, false).catch(() => null),
     ]);
+    if (!current()) return;
     if (st) {
       setTracking(st.tracking);
       setTheme(st.theme);
@@ -44,6 +54,12 @@ export default function TrayPopover() {
   }, [load]);
 
   useTauriEvent(api.onStatus, (s) => setTracking(s));
+  useTauriEvent(api.onSync, () => {
+    setSyncing(false);
+    void load();
+  });
+  useTauriEvent(api.onChanged, () => void load());
+  useTauriEvent(api.onSettingsChanged, () => void load());
 
   const tags = useMemo(() => tagMap(report?.tags ?? []), [report]);
   const topProjects = useMemo(
@@ -63,19 +79,37 @@ export default function TrayPopover() {
   const cur = paused || tracking?.needsPermission ? null : (tracking?.current ?? null);
 
   async function togglePause() {
-    await api.setPaused(!paused).catch(() => {});
-    void load();
+    if (busy || tracking?.needsPermission) return;
+    setBusy(true);
+    try {
+      await api.setPaused(!paused).catch(() => {});
+      await load();
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function pauseFor(minutes: number) {
-    await api.pauseFor(minutes).catch(() => {});
-    void load();
+    if (busy || tracking?.needsPermission) return;
+    setBusy(true);
+    try {
+      await api.pauseFor(minutes).catch(() => {});
+      await load();
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function syncNow() {
+    if (syncing) return;
     setSyncing(true);
-    await api.syncNow().catch(() => {});
-    setTimeout(() => setSyncing(false), 900);
+    try {
+      await api.syncNow();
+    } catch {
+      setSyncing(false);
+    }
+    // Eşitleme olayı gelmezse (örn. eşitleme kurulu değilse) düğme takılı kalmasın.
+    window.setTimeout(() => setSyncing(false), 3000);
   }
 
   return (
@@ -140,30 +174,35 @@ export default function TrayPopover() {
               <div className="text-xs text-muted-foreground">Boşta</div>
             )}
           </div>
-          <Button
-            size="sm"
-            variant={paused ? "default" : "outline"}
-            className="h-7 shrink-0 px-2.5 text-xs"
-            onClick={togglePause}
-          >
-            {paused ? <Play className="size-3" /> : <Pause className="size-3" />}
-            {paused ? "Devam" : "Duraklat"}
-          </Button>
+          {!tracking?.needsPermission && (
+            <Button
+              size="sm"
+              variant={paused ? "default" : "outline"}
+              className="h-7 shrink-0 px-2.5 text-xs"
+              disabled={busy}
+              onClick={togglePause}
+            >
+              {paused ? <Play className="size-3" /> : <Pause className="size-3" />}
+              {paused ? "Devam" : "Duraklat"}
+            </Button>
+          )}
         </div>
-        {!paused && (
+        {!paused && !tracking?.needsPermission && (
           <div className="flex items-center gap-1.5 text-[11px]">
             <span className="text-muted-foreground">Mola:</span>
             <button
               type="button"
+              disabled={busy}
               onClick={() => pauseFor(15)}
-              className="rounded border border-border/70 bg-background/70 px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+              className="rounded border border-border/70 bg-background/70 px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
             >
               15 dk
             </button>
             <button
               type="button"
+              disabled={busy}
               onClick={() => pauseFor(60)}
-              className="rounded border border-border/70 bg-background/70 px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+              className="rounded border border-border/70 bg-background/70 px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
             >
               1 saat
             </button>

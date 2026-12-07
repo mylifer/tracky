@@ -60,7 +60,10 @@ export function looksLikeSmartQuery(raw: string): boolean {
     q.includes("saat") ||
     q.includes("sure") ||
     q.includes("butce") ||
+    q.includes("kalan") ||
     q.includes("fatura") ||
+    q.includes("gelir") ||
+    q.includes("kdv") ||
     q.includes("toplanti") ||
     q.includes("en cok") ||
     q.includes("en az") ||
@@ -80,12 +83,35 @@ export function looksLikeSmartQuery(raw: string): boolean {
     q.includes("gecen hafta") ||
     q.includes("bu ay") ||
     q.includes("gecen ay") ||
+    q.includes("aylik") ||
     q.includes("son 3 ay") ||
-    q.includes("bu yil")
+    q.includes("bu yil") ||
+    q.includes("yillik")
   );
 }
 
 const WEEKDAY_NAMES_TR = ["Pazar", "Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi"];
+
+/** En uzun ada öncelik vererek sözcük başı sınırı ile eşleştirir. */
+function matchNamed<T extends { name: string }>(q: string, list: T[]): T | undefined {
+  const sorted = [...list].filter((x) => x.name.trim().length > 0).sort((a, b) => b.name.length - a.name.length);
+  let fallback: T | undefined;
+  for (const item of sorted) {
+    const needle = fold(item.name.trim());
+    let from = 0;
+    while (from <= q.length - needle.length) {
+      const idx = q.indexOf(needle, from);
+      if (idx < 0) break;
+      from = idx + 1;
+      const before = idx === 0 ? " " : q[idx - 1];
+      const after = idx + needle.length >= q.length ? " " : q[idx + needle.length];
+      if (/[a-z0-9]/.test(before)) continue;
+      if (!/[a-z0-9]/.test(after)) return item;
+      if (!fallback && needle.length >= 3) fallback = item;
+    }
+  }
+  return fallback;
+}
 
 /**
  * ⌘K içinde yerel, sıfır maliyetli Türkçe doğal dil soru-cevap motoru.
@@ -101,8 +127,11 @@ export async function answerSmartQuery(raw: string): Promise<SmartAnswer | null>
     api.clientContracts().catch(() => ({})),
   ]);
 
-  const matchedClient = taxonomy.clients.find((c) => q.includes(fold(c.name)));
-  const matchedProject = taxonomy.tags.find((t) => t.kind === "project" && q.includes(fold(t.name)));
+  const matchedClient = matchNamed(q, taxonomy.clients);
+  const matchedProject = matchNamed(
+    q,
+    taxonomy.tags.filter((t) => t.kind === "project"),
+  );
   const dayHours = budgets?.dayHours ?? 8;
 
   // 1. Fatura sorusu
@@ -200,16 +229,22 @@ export async function answerSmartQuery(raw: string): Promise<SmartAnswer | null>
       .map((x, wd) => ({ wd, avg: x.count > 0 ? x.secs / x.count : 0, count: x.count }))
       .filter((x) => x.count > 0)
       .sort((a, b) => b.avg - a.avg);
-    if (ranked.length > 0) {
-      const wantLeast = q.includes("verimsiz") || q.includes("en az");
-      const pick = wantLeast ? ranked[ranked.length - 1] : ranked[0];
-      const other = wantLeast ? ranked[0] : ranked[ranked.length - 1];
+    const wantLeast = q.includes("verimsiz") || q.includes("en az");
+    if (ranked.length === 0) {
       return {
         title: `${period.label} ${wantLeast ? "en düşük tempolu" : "en verimli"} günün`,
-        value: `${WEEKDAY_NAMES_TR[pick.wd]} · ort. ${formatDuration(pick.avg)}`,
-        detail: `${pick.count} günün ortalaması · ${wantLeast ? "En yoğun" : "En sakin"}: ${WEEKDAY_NAMES_TR[other.wd]} (${formatDuration(other.avg)})`,
+        value: "Kayıt yok",
       };
     }
+    const pick = wantLeast ? ranked[ranked.length - 1] : ranked[0];
+    const other = ranked.length >= 2 ? (wantLeast ? ranked[0] : ranked[ranked.length - 1]) : null;
+    return {
+      title: `${period.label} ${wantLeast ? "en düşük tempolu" : "en verimli"} günün`,
+      value: `${WEEKDAY_NAMES_TR[pick.wd]} · ort. ${formatDuration(pick.avg)}`,
+      detail: other
+        ? `${pick.count} günün ortalaması · ${wantLeast ? "En yoğun" : "En sakin"}: ${WEEKDAY_NAMES_TR[other.wd]} (${formatDuration(other.avg)})`
+        : `${pick.count} günün ortalaması`,
+    };
   }
 
   // 4. Derin odak / ritim analizi ("derin odak oranım", "odak sürem")
@@ -234,13 +269,17 @@ export async function answerSmartQuery(raw: string): Promise<SmartAnswer | null>
     (q.includes("gecen ay") && (q.includes("gore") || q.includes("degis") || q.includes("kiyas"))) ||
     q.includes("aylik degisim")
   ) {
-    const now = today();
-    const curStart = startOfMonth(now);
-    const prevStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-    const elapsedDays = Math.max(1, now.getDate());
+    const now = new Date();
+    const todayStart = today();
+    const curStart = startOfMonth(todayStart);
+    const prevStart = new Date(todayStart.getFullYear(), todayStart.getMonth() - 1, 1);
+    const elapsedDays = Math.max(1, todayStart.getDate());
+    const prevDays = Math.min(elapsedDays, daysInMonth(prevStart));
+    const prevCut = addDays(prevStart, prevDays - 1);
+    prevCut.setHours(now.getHours(), now.getMinutes(), now.getSeconds(), now.getMilliseconds());
     const [curRep, prevRep] = await Promise.all([
       api.report(isoDate(curStart), elapsedDays, false),
-      api.report(isoDate(prevStart), Math.min(elapsedDays, daysInMonth(prevStart)), false),
+      api.report(isoDate(prevStart), prevDays, false, prevCut.toISOString()),
     ]);
     const diff = curRep.totalSeconds - prevRep.totalSeconds;
     const pct = prevRep.totalSeconds > 0 ? Math.round((diff / prevRep.totalSeconds) * 100) : null;
@@ -269,19 +308,24 @@ export async function answerSmartQuery(raw: string): Promise<SmartAnswer | null>
       meetByClient.set(cid, cur);
     }
     const ranked = [...meetByClient.entries()].sort((a, b) => b[1].secs - a[1].secs);
-    if (ranked.length > 0) {
-      const [cid, info] = ranked[0];
-      const cname = taxonomy.clients.find((c) => c.id === cid)?.name ?? "Müşteri";
-      const totalClientSecs = rep.projects
-        .filter((p) => p.id && taxonomy.projectClients[p.id] === cid)
-        .reduce((s, p) => s + p.seconds, 0);
-      const share = totalClientSecs > 0 ? Math.round((info.secs / totalClientSecs) * 100) : null;
+    if (ranked.length === 0) {
       return {
         title: `${period.label} en çok toplantı yiyen müşteri`,
-        value: `${cname} · ${formatDuration(info.secs)}`,
-        detail: `${info.count} toplantı${share !== null ? ` · müşteri süresinin %${share}’i` : ""}`,
+        value: "Kayıt yok",
+        detail: "Müşteriye bağlı projede toplantı bulunamadı",
       };
     }
+    const [cid, info] = ranked[0];
+    const cname = taxonomy.clients.find((c) => c.id === cid)?.name ?? "Müşteri";
+    const totalClientSecs = rep.projects
+      .filter((p) => p.id && taxonomy.projectClients[p.id] === cid)
+      .reduce((s, p) => s + p.seconds, 0);
+    const share = totalClientSecs > 0 ? Math.round((info.secs / totalClientSecs) * 100) : null;
+    return {
+      title: `${period.label} en çok toplantı yiyen müşteri`,
+      value: `${cname} · ${formatDuration(info.secs)}`,
+      detail: `${info.count} toplantı${share !== null ? ` · müşteri süresinin %${share}’i` : ""}`,
+    };
   }
 
   // 7. En çok kullanılan uygulama / site
@@ -296,30 +340,32 @@ export async function answerSmartQuery(raw: string): Promise<SmartAnswer | null>
         if (secs > 0) byDom.set(dom, (byDom.get(dom) ?? 0) + secs);
       }
       const top = [...byDom.entries()].sort((a, b) => b[1] - a[1]);
-      if (top.length > 0) {
-        const rest = top
-          .slice(1, 3)
-          .map(([d, s]) => `${d} (${formatDuration(s)})`)
-          .join(" · ");
-        return {
-          title: `${period.label} en çok gezilen site`,
-          value: `${top[0][0]} · ${formatDuration(top[0][1])}`,
-          detail: rest ? `Sonrakiler: ${rest}` : undefined,
-        };
+      if (top.length === 0) {
+        return { title: `${period.label} en çok gezilen site`, value: "Kayıt yok" };
       }
+      const rest = top
+        .slice(1, 3)
+        .map(([d, s]) => `${d} (${formatDuration(s)})`)
+        .join(" · ");
+      return {
+        title: `${period.label} en çok gezilen site`,
+        value: `${top[0][0]} · ${formatDuration(top[0][1])}`,
+        detail: rest ? `Sonrakiler: ${rest}` : undefined,
+      };
     } else {
       const top = rep.apps.filter((a) => a.appId !== "kum.idle").sort((a, b) => b.seconds - a.seconds);
-      if (top.length > 0) {
-        const rest = top
-          .slice(1, 3)
-          .map((a) => `${a.appName} (${formatDuration(a.seconds)})`)
-          .join(" · ");
-        return {
-          title: `${period.label} en çok kullanılan uygulama`,
-          value: `${top[0].appName} · ${formatDuration(top[0].seconds)}`,
-          detail: rest ? `Sonrakiler: ${rest}` : undefined,
-        };
+      if (top.length === 0) {
+        return { title: `${period.label} en çok kullanılan uygulama`, value: "Kayıt yok" };
       }
+      const rest = top
+        .slice(1, 3)
+        .map((a) => `${a.appName} (${formatDuration(a.seconds)})`)
+        .join(" · ");
+      return {
+        title: `${period.label} en çok kullanılan uygulama`,
+        value: `${top[0].appName} · ${formatDuration(top[0].seconds)}`,
+        detail: rest ? `Sonrakiler: ${rest}` : undefined,
+      };
     }
   }
 

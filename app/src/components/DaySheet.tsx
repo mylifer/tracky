@@ -483,15 +483,19 @@ function Row({
 
 /** Çizelge satırı: saat, tür, proje ve açıklama yerinde düzenlenir (gönderilmişse salt okunur). */
 /** Aralıklarla çakışan onaylı plan bloklarını `projectId`'ye geçirir (plan günü satır taşıma). */
-async function movePlan(parts: [number, number][], projectId: string, message: string | null) {
+async function movePlan(parts: [number, number][], oldProjectId: string, projectId: string, message: string | null) {
   if (parts.length === 0) return;
   const from = Math.min(...parts.map(([a]) => a));
-  const to = Math.max(...parts.map(([, b]) => b));
   const day = new Date(from);
   const start = new Date(day.getFullYear(), day.getMonth(), day.getDate()).toISOString();
   const end = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1).toISOString();
   const blocks = await api.getPlan(start, end);
-  const next = blocks.map((b) => (Date.parse(b.start) < to && from < Date.parse(b.end) ? { ...b, projectId } : b));
+  // Birleştirilmiş satırın arasında kalan başka projenin bloğuna dokunulmaz.
+  const next = blocks.map((b) =>
+    b.projectId === oldProjectId && parts.some(([a, z]) => Date.parse(b.start) < z && a < Date.parse(b.end))
+      ? { ...b, projectId }
+      : b,
+  );
   const save = api.savePlan(start, end, next, []);
   await (message ? undoable(save, message) : save);
 }
@@ -540,7 +544,7 @@ function EntryLine({
     const message = `${tags.get(id)?.name ?? "Proje"} projesine taşındı`;
     const parts = (e.coverage ?? []).filter(([a, b]) => b > a);
     void run(async () => {
-      if (planDay) await movePlan(parts, id, e.id ? null : message);
+      if (planDay) await movePlan(parts, e.projectId, id, e.id ? null : message);
       else
         for (const [a, b] of parts) {
           const edit = api.setRangeProject(new Date(a).toISOString(), new Date(b).toISOString(), id);

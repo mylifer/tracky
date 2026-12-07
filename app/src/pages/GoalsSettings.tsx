@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Plus, X } from "lucide-react";
 import { api, type FocusGuard, type Goals, type Tag } from "../api";
 import { CategorySelect } from "../components/CategorySelect";
@@ -7,7 +7,7 @@ import { Input } from "../components/ui/input";
 import { Button } from "../components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { activeProjects, tagColor } from "../lib/tags";
-import { friendlyError } from "../lib/feedback";
+import { friendlyError, notifyChanged, useChanged } from "../lib/feedback";
 
 const BREAK_OPTIONS = [30, 45, 50, 60, 75, 90, 120];
 const DEFAULT_BREAK = 60;
@@ -34,7 +34,7 @@ export default function GoalsSettings() {
   const [categories, setCategories] = useState<Tag[]>([]);
   const [projects, setProjects] = useState<Tag[]>([]);
 
-  useEffect(() => {
+  const load = useCallback(() => {
     api.goals().then(
       (g) => {
         setGoals(g);
@@ -50,6 +50,8 @@ export default function GoalsSettings() {
       (e) => setError(friendlyError(e)),
     );
   }, []);
+  useEffect(load, [load]);
+  useChanged(load);
 
   if (!goals) return <ErrorText>{error}</ErrorText>;
 
@@ -58,10 +60,19 @@ export default function GoalsSettings() {
     // değere dönmek arada başarıyla kaydedilen sonraki değişikliği ekrandan silerdi).
     setGoals(next);
     setError(null);
-    api.saveGoals(next).catch((e) => {
-      setError(friendlyError(e));
-      api.goals().then(setGoals, () => {});
-    });
+    api.saveGoals(next).then(
+      () => notifyChanged(),
+      (e) => {
+        setError(friendlyError(e));
+        api.goals().then(
+          (g) => {
+            setGoals(g);
+            setHours(String(g.dailyHours));
+          },
+          () => {},
+        );
+      },
+    );
   }
 
   const breakOn = goals.breakAfterMinutes !== null;

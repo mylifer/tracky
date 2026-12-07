@@ -27,7 +27,7 @@ import { ErrorText } from "../components/settings";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { monthlyPace } from "../lib/budget";
-import { friendlyError, toast, useChanged } from "../lib/feedback";
+import { CHANGED, friendlyError, toast, useChanged } from "../lib/feedback";
 import { clientColor, tagColor } from "../lib/tags";
 import { cn } from "../lib/utils";
 
@@ -110,6 +110,11 @@ type BudgetsSnapshot = {
 const budgetsCache = new Map<number, BudgetsSnapshot>();
 let budgetsVersion = 0;
 const BUDGETS_FRESH_MS = 60_000;
+if (typeof window !== "undefined") {
+  window.addEventListener(CHANGED, () => {
+    budgetsVersion += 1;
+  });
+}
 
 /**
  * Bütçeler sayfası: her müşteri için yatay kaydırma gerektirmeyen dikey ay-ay tablo;

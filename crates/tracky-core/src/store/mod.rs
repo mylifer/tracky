@@ -171,6 +171,32 @@ impl Store {
         self.save_setting(PRIVACY_KEY, settings)
     }
 
+    /// Yalnızca bu cihazın `paused` alanını günceller; `settings.privacy.updated_at`
+    /// zaman damgasını ilerletmez (böylece duraklatmak başka Mac'teki daha yeni gizlilik
+    /// ayarlarını ezmez).
+    pub fn set_paused_local(&self, paused: bool) -> Result<PrivacySettings> {
+        let mut privacy = self.privacy_settings()?;
+        privacy.paused = paused;
+        let json = serde_json::to_string(&privacy)?;
+        let exists: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE key = ?1)",
+            [PRIVACY_KEY],
+            |r| r.get(0),
+        )?;
+        if exists {
+            self.conn.execute(
+                "UPDATE settings SET value = ?2 WHERE key = ?1",
+                params![PRIVACY_KEY, json],
+            )?;
+        } else {
+            self.conn.execute(
+                "INSERT INTO settings (key, value, updated_at, synced_at) VALUES (?1, ?2, 0, 0)",
+                params![PRIVACY_KEY, json],
+            )?;
+        }
+        Ok(privacy)
+    }
+
     /// JSON olarak saklanan bir ayarı okur; yoksa `None`.
     pub fn setting<T: serde::de::DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
         let raw: Option<String> = self

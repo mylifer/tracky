@@ -753,6 +753,7 @@ export const api = {
   setAppIcon: (icon: AppIcon) => invoke<void>("set_app_icon", { icon }),
   refreshFinderIcons: () => invoke<void>("refresh_finder_icons"),
   openFromPopover: (target?: string | null) => invoke<void>("open_from_popover", { target: target ?? null }),
+  takePendingNav: () => invoke<string | null>("take_pending_nav"),
   setPaused: (paused: boolean) => invoke<void>("set_paused", { paused }),
   /** `null`: yarına kadar. */
   pauseFor: (minutes: number | null) => invoke<void>("pause_for", { minutes }),
@@ -1060,6 +1061,9 @@ export const api = {
   autoLearnedRuleIds: () => invoke<string[]>("get_auto_learned_rule_ids"),
   onAutoLearnedRule: (cb: (r: AutoLearnedRule) => void): Promise<UnlistenFn> =>
     listen<AutoLearnedRule>("auto-learned-rule", (e) => cb(e.payload)),
+  onChanged: (cb: (payload: unknown) => void): Promise<UnlistenFn> => listen("changed", (e) => cb(e.payload)),
+  onSettingsChanged: (cb: (payload: unknown) => void): Promise<UnlistenFn> =>
+    listen("settings-changed", (e) => cb(e.payload)),
 };
 
 /** Arka uca giden satır: görünümün alanları (kimlik, anahtar, durum) atılır. */

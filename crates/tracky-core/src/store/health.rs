@@ -18,8 +18,8 @@ use crate::model::{IDLE_APP_ID, MANUAL_APP_ID};
 const OVERLAP_SLACK_MS: i64 = 1_500;
 /// Bundan yeni kayıtlar sürüyor olabilir (bu ya da öteki bilgisayar uzatıyor): dokunulmaz.
 const LIVE_MS: i64 = 15 * 60 * 1000;
-/// Onarım bölünen oturumun kalanı başka bir oturumla da çakışabilir: en çok bu kadar tur.
-const REPAIR_ROUNDS: usize = 5;
+/// Onarım bölünen oturumun kalanı başka bir oturumla da çakışabilir: güvenli üst sınır.
+const REPAIR_ROUNDS: usize = 500;
 
 /// Denetimin bulguları.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -259,7 +259,7 @@ impl Store {
         }
         changed += if c <= a {
             self.conn.execute(
-                "UPDATE sessions SET deleted_at = ?2, state_at = ?2,
+                "UPDATE sessions SET deleted_at = ?2, state_at = MAX(COALESCE(state_at, 0) + 1, ?2),
                      updated_at = MAX(?2, updated_at + 1)
                  WHERE id = ?1",
                 params![first, now],

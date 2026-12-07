@@ -19,6 +19,9 @@ struct Entry {
     title: String,
     url: Option<String>,
     read_at: Instant,
+    /// Ardışık boş okuma sayısı: bir kez boş dönünce önceki adres korunur, üst üste iki kez
+    /// boş dönerse (örn. `about:blank` / `chrome://settings`) bayat adres temizlenir.
+    misses: u8,
 }
 
 impl AddressCache {
@@ -38,25 +41,60 @@ impl AddressCache {
             return e.url.clone();
         }
         // Aynı pencerede adres bir an okunamazsa (adres çubuğuna yazılıyor, sayfa yükleniyor)
-        // önceki adres kalır; yoksa oturum her yenilemede bölünürdü.
-        let url = read().or_else(|| same.and_then(|e| e.url.clone()));
+        // önceki adres tek seferlik korunur; üst üste iki kez okunamazsa temizlenir.
+        let fresh = read();
+        let (url, misses) = match fresh {
+            Some(u) => (Some(u), 0),
+            None => match same {
+                Some(e) if e.misses == 0 && e.url.is_some() => (e.url.clone(), 1),
+                _ => (None, 2),
+            },
+        };
         self.last = Some(Entry {
             app_id: app_id.to_string(),
             title: title.to_string(),
             url: url.clone(),
             read_at: Instant::now(),
+            misses,
         });
         url
     }
 }
 
-/// Adres çubuğundaki metin bir web adresi mi? (Yazılmakta olan arama metni değil.)
+/// Adres çubuğundaki metin bir web adresi mi? (Yazılmakta olan arama metni, dosya adı veya
+/// sürüm numarası değil.)
 pub(crate) fn looks_like_address(text: &str) -> bool {
     let text = text.trim();
-    !text.is_empty()
-        && !text.contains(char::is_whitespace)
-        && (text.contains('.') || text.contains("://") || text.starts_with("localhost"))
-        && tracky_core::url_util::domain_of(text).is_some()
+    if text.is_empty() || text.contains(char::is_whitespace) {
+        return false;
+    }
+    let has_scheme = text.contains("://");
+    if !(has_scheme || text.contains('.') || text.starts_with("localhost")) {
+        return false;
+    }
+    let Some(domain) = tracky_core::url_util::domain_of(text) else {
+        return false;
+    };
+    if !has_scheme && !text.starts_with("localhost") {
+        // "0.9.74" gibi sürüm numaralarını (salt rakam + nokta, tam 4 oktet IPv4 hariç)
+        // ve "main.rs" / "package.json" gibi dosya adlarını web adresi sanma.
+        if domain.chars().all(|c| c.is_ascii_digit() || c == '.') && domain.split('.').count() != 4
+        {
+            return false;
+        }
+        const FILE_EXTS: &[&str] = &[
+            "rs", "ts", "tsx", "js", "jsx", "json", "toml", "yaml", "yml", "md", "txt", "css",
+            "scss", "html", "xml", "sql", "py", "rb", "go", "swift", "kt", "java", "c", "cpp", "h",
+            "hpp", "sh", "zsh", "env", "lock", "log", "csv", "xlsx", "docx", "pdf", "png", "jpg",
+            "jpeg", "svg", "gif", "webp", "zip", "dmg", "pkg",
+        ];
+        if let Some((_, ext)) = domain.rsplit_once('.')
+            && FILE_EXTS.contains(&ext)
+        {
+            return false;
+        }
+    }
+    true
 }
 
 #[cfg(test)]

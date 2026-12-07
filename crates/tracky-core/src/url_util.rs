@@ -27,12 +27,8 @@ pub fn host_path(raw: &str) -> Option<String> {
     let domain = domain_of(raw)?;
     let raw = raw.trim();
     let rest = raw.split_once("://").map_or(raw, |(_, r)| r);
-    let path = rest
-        .find('/')
-        .map_or("", |i| &rest[i..])
-        .split(['?', '#'])
-        .next()
-        .unwrap_or("");
+    let rest = rest.split(['?', '#']).next().unwrap_or("");
+    let path = rest.find('/').map_or("", |i| &rest[i..]);
     let path = percent_encoding::percent_decode_str(path).decode_utf8_lossy();
     let path = crate::search::fold(path.trim_end_matches('/'));
     Some(format!("{domain}{path}"))

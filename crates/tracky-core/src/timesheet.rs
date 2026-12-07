@@ -322,8 +322,13 @@ impl Meeting {
         if self.tentative {
             return false;
         }
+        // E-posta verilmediyse yalnızca başkasının ACCEPTED olması kullanıcının katıldığı
+        // anlamına gelmez; ancak hiç katılımcı durumu yoksa (Outlook BUSY) kabul sayılır.
         if owner.is_none() && !self.attendee_status.is_empty() {
-            return self.attendee_status.values().any(|s| s == "ACCEPTED");
+            return !self
+                .attendee_status
+                .values()
+                .all(|s| s == "DECLINED" || s == "NEEDS-ACTION");
         }
         true
     }
@@ -831,17 +836,24 @@ pub fn plan_pieces(
             } else {
                 note.trim().to_string()
             };
-            let kind = meetings
+            let matched_meeting = meetings
                 .iter()
                 .filter(|m| overlap(m.start, m.end) * 2 >= end - start)
-                .max_by_key(|m| overlap(m.start, m.end))
-                .map_or(EntryKind::Working, |m| {
-                    if m.online {
-                        EntryKind::Online
-                    } else {
-                        EntryKind::F2F
-                    }
-                });
+                .max_by_key(|m| overlap(m.start, m.end));
+            let kind = matched_meeting.map_or(EntryKind::Working, |m| {
+                if m.online {
+                    EntryKind::Online
+                } else {
+                    EntryKind::F2F
+                }
+            });
+            let meeting_name = if !note.trim().is_empty() {
+                Some(note.trim().to_string())
+            } else {
+                matched_meeting
+                    .map(|m| m.subject.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            };
             Piece {
                 project: project.clone(),
                 kind,
@@ -851,7 +863,7 @@ pub fn plan_pieces(
                 meeting: None,
                 block_start: true,
                 sent: true,
-                meeting_name: (!note.trim().is_empty()).then(|| note.trim().to_string()),
+                meeting_name,
                 block: Some((start, end)),
             }
         })
@@ -1175,12 +1187,21 @@ pub fn propose(
                 .and_then(|m| m.party.clone())
                 .filter(|p| !p.trim().is_empty())
                 .unwrap_or_else(|| sheet.default_party.clone());
-            // Toplantının saatindeki blok toplantının adını taşır (pencereler değil).
-            let details = describe(if r.names.is_empty() {
-                r.titles
-            } else {
+            // Kullanıcının plan bloğuna/toplantıya yazdığı tekil ad bozulmadan (köşeli parantez
+            // kırpılmadan veya "Home" gibi adlar silinmeden) korunur.
+            let details = if r.names.len() == 1 && r.blocks.len() == 1 {
                 r.names
-            });
+                    .into_keys()
+                    .next()
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default()
+            } else {
+                describe(if r.names.is_empty() {
+                    r.titles
+                } else {
+                    r.names
+                })
+            };
             // Hazır açıklama yalnızca boş kalan açıklamayı doldurur: başlıklardan çıkan metin
             // (iş anahtarı, belge adı) projenin genel metninden daha bilgilendiricidir; boş
             // satır ise aktarılamaz. Doldurulan metin elle değiştirilebilir.

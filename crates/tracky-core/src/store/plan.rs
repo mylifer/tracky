@@ -70,9 +70,9 @@ impl Store {
             let Some(project) = b.project_id.filter(|p| p != crate::classify::NO_PROJECT) else {
                 continue;
             };
-            for s in self.sessions_between(b.start, b.end)? {
-                let secs = (s.ended_at.min(b.end) - s.started_at.max(b.start)).num_seconds();
-                if secs <= 0 || !s.counts_as_work() {
+            for s in self.merged_sessions_between(b.start, b.end)? {
+                let dur_ms = (s.ended_at.min(b.end) - s.started_at.max(b.start)).num_milliseconds();
+                if dur_ms <= 0 || !s.counts_as_work() {
                     continue;
                 }
                 let title = crate::timesheet::clean_title(&s.title, &s.app_name);
@@ -82,20 +82,21 @@ impl Store {
                     project.clone(),
                     b.note.trim().to_string(),
                 ))
-                .or_default() += secs;
+                .or_default() += dur_ms;
             }
         }
         let mut list: Vec<PlanExample> = out
             .into_iter()
-            .map(
-                |((app_name, title, project_id, note), seconds)| PlanExample {
+            .filter_map(|((app_name, title, project_id, note), total_ms)| {
+                let seconds = total_ms / 1000;
+                (seconds > 0).then_some(PlanExample {
                     app_name,
                     title,
                     project_id,
                     note,
                     seconds,
-                },
-            )
+                })
+            })
             .collect();
         list.sort_by(|a, b| b.seconds.cmp(&a.seconds).then(a.title.cmp(&b.title)));
         Ok(list)
@@ -169,6 +170,13 @@ impl Store {
             } else {
                 b.id.clone()
             };
+            let unchanged = previous.iter().any(|old| {
+                old.id == id
+                    && old.start == b.start
+                    && old.end == b.end
+                    && old.project_id == b.project_id
+                    && old.note == b.note
+            });
             self.conn.execute(
                 "INSERT INTO plan_blocks (id, started_at, ended_at, project_id, note, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -178,6 +186,16 @@ impl Store {
                      updated_at = MAX(excluded.updated_at, plan_blocks.updated_at + 1)",
                 params![id, ms(b.start), ms(b.end), b.project_id, b.note, now],
             )?;
+            // Yeni eklenen ya da değiştirilen onaylı blok, daha önce silinmiş bir çizelge
+            // satırının aralığına denk geliyorsa zaman çizelgesinde tekrar görünmelidir.
+            if !unchanged
+                && let Some(project) = b
+                    .project_id
+                    .as_deref()
+                    .filter(|p| *p != crate::classify::NO_PROJECT)
+            {
+                self.forget_dismissed(project, b.start, b.end)?;
+            }
         }
         tx.commit()?;
         Ok(previous)

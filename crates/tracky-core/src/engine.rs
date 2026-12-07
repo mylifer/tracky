@@ -261,8 +261,9 @@ impl Engine {
                 .and_then(|(n, b)| n.checked_sub(b))
                 .and_then(|d| Duration::from_std(d).ok())
         };
-        // Uykuda da ilerleyen saat kısa bir ara gösteriyorsa ne uyku ne gecikme: saat atladı.
-        if since(clocks.elapsed, self.last_elapsed).is_some_and(|real| real <= self.config.max_gap)
+        // Uykuda da ilerleyen saat duvar saatinden belirgin geri kalıyorsa saat ileri atlamıştır.
+        if since(clocks.elapsed, self.last_elapsed)
+            .is_some_and(|real| wall - real > self.config.max_gap)
         {
             return Gap::Jumped;
         }

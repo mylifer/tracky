@@ -11,7 +11,7 @@ import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { budgetRatio } from "../lib/budget";
-import { friendlyError, undoable } from "../lib/feedback";
+import { friendlyError, notifyChanged, undoable } from "../lib/feedback";
 import { change, formatMain, periodWord, useInsights, type Insights, type Period } from "../lib/insights";
 import { clientColor, NO_CLIENT, tagColor } from "../lib/tags";
 import { cn } from "../lib/utils";
@@ -45,7 +45,7 @@ export default function ProjectsPage({
   onSuggestions?: (s: Suggestions) => void;
 }) {
   const [period, setPeriod] = useState<Period>("week");
-  const { data, error: loadError, reload } = useInsights(period);
+  const { data, error: loadError } = useInsights(period);
   const [tab, setTab] = useState<DetailTab>("overview");
   const [apps, setApps] = useState<UsageTotal[]>([]);
   const [suggestions, setSuggestions] = useState<Suggestions>({ projects: [], categories: [] });
@@ -65,7 +65,7 @@ export default function ProjectsPage({
   }, []);
 
   const changed = () => {
-    reload();
+    notifyChanged();
     loadSuggestions();
   };
   const run = (f: () => Promise<unknown>) => async () => {

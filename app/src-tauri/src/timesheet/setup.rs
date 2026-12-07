@@ -81,7 +81,10 @@ pub async fn import_timesheet_template(
     // Excel seçildi: kayıtlar bundan sonra bu dosyaya gider.
     config.timesheets[i].sheet_url = None;
     config.timesheets[i].sheet_link = None;
-    apply_template(&store, config, i, template, new)
+    let res = apply_template(&store, config, i, template, new)?;
+    drop(store);
+    crate::sync::soon(&app);
+    Ok(res)
 }
 
 /// Şablon bilgilerini `i` çizelgesine işler: firma, danışman, taraf ve birimler. Yeni çizelgede
