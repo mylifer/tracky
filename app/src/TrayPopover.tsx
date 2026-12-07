@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ClockArrowDown, ExternalLink, FileSpreadsheet, Inbox, Pause, Play, RefreshCw } from "lucide-react";
-import { api, formatDuration, type Report, type TrackingStatus } from "./api";
+import { api, formatDuration, NO_PROJECT, type PlanBlock, type Tag, type TrackingStatus } from "./api";
 import { GoalRing } from "./components/Summary";
 import { Button } from "./components/ui/button";
-import { formatTime, isoDate, today } from "./lib/dates";
+import { addDays, formatTime, isoDate, today } from "./lib/dates";
 import { useLatest } from "./lib/latest";
 import { tagColor, tagMap } from "./lib/tags";
 import { useTheme, type ThemePref } from "./lib/theme";
@@ -11,13 +11,14 @@ import { useTauriEvent } from "./lib/useTauriEvent";
 
 /**
  * Menü çubuğu ikonuna sol tıklayınca açılan mini panel (320×410):
- * bugünkü hedef halkası, anlık takip, tek tıkla duraklatma, günün ilk 3 projesi ve hızlı geçişler.
+ * bugünkü onaylı zaman bloklarının özeti ve hedef halkası, anlık takip, tek tıkla duraklatma ve hızlı geçişler.
  */
 export default function TrayPopover() {
   const [tracking, setTracking] = useState<TrackingStatus | null>(null);
   const [theme, setTheme] = useState<ThemePref>("system");
   const [dailyHours, setDailyHours] = useState(8);
-  const [report, setReport] = useState<Report | null>(null);
+  const [plan, setPlan] = useState<{ dayStart: number; dayEnd: number; blocks: PlanBlock[] } | null>(null);
+  const [tagList, setTagList] = useState<Tag[]>([]);
   const [syncing, setSyncing] = useState(false);
   const [busy, setBusy] = useState(false);
   const lastDay = useRef(isoDate(today()));
@@ -27,15 +28,18 @@ export default function TrayPopover() {
 
   const load = useCallback(async () => {
     const current = begin();
-    const day = isoDate(today());
+    const start = today();
+    const end = addDays(start, 1);
+    const day = isoDate(start);
     if (day !== lastDay.current) {
       lastDay.current = day;
-      setReport(null);
+      setPlan(null);
     }
-    const [st, goals, rep] = await Promise.all([
+    const [st, goals, blocks, tax] = await Promise.all([
       api.status().catch(() => null),
       api.goals().catch(() => null),
-      api.report(day, 1, false).catch(() => null),
+      api.getPlan(start.toISOString(), end.toISOString()).catch(() => null),
+      api.taxonomy().catch(() => null),
     ]);
     if (!current()) return;
     if (st) {
@@ -43,7 +47,8 @@ export default function TrayPopover() {
       setTheme(st.theme);
     }
     if (goals) setDailyHours(goals.dailyHours);
-    if (rep) setReport(rep);
+    if (blocks) setPlan({ dayStart: +start, dayEnd: +end, blocks });
+    if (tax) setTagList(tax.tags);
   }, []);
 
   useEffect(() => {
@@ -61,18 +66,28 @@ export default function TrayPopover() {
   useTauriEvent(api.onChanged, () => void load());
   useTauriEvent(api.onSettingsChanged, () => void load());
 
-  const tags = useMemo(() => tagMap(report?.tags ?? []), [report]);
-  const topProjects = useMemo(
-    () =>
-      (report?.projects ?? [])
-        .filter((p) => p.id !== null && p.seconds > 0 && tags.has(p.id))
-        .sort((a, b) => b.seconds - a.seconds)
-        .slice(0, 3),
-    [report, tags],
-  );
+  const tags = useMemo(() => tagMap(tagList), [tagList]);
+  // Yalnızca bugün onaylanıp kaydedilmiş zaman bloklarının (projeli) istatistiği.
+  const { totalSeconds, topProjects } = useMemo(() => {
+    if (!plan) return { totalSeconds: 0, topProjects: [] as { id: string; seconds: number }[] };
+    const byProject = new Map<string, number>();
+    let total = 0;
+    for (const b of plan.blocks) {
+      if (!b.projectId || b.projectId === NO_PROJECT || !tags.has(b.projectId)) continue;
+      const a = Math.max(Date.parse(b.start), plan.dayStart);
+      const z = Math.min(Date.parse(b.end), plan.dayEnd);
+      const secs = Math.max(0, Math.round((z - a) / 1000));
+      if (secs <= 0) continue;
+      total += secs;
+      byProject.set(b.projectId, (byProject.get(b.projectId) ?? 0) + secs);
+    }
+    const top = [...byProject.entries()]
+      .map(([id, seconds]) => ({ id, seconds }))
+      .sort((a, b) => b.seconds - a.seconds)
+      .slice(0, 3);
+    return { totalSeconds: total, topProjects: top };
+  }, [plan, tags]);
   const maxProj = topProjects[0]?.seconds || 1;
-
-  const totalSeconds = tracking?.todaySeconds ?? report?.totalSeconds ?? 0;
   const target = dailyHours * 3600;
   const ratio = target > 0 ? totalSeconds / target : 0;
   const paused = tracking?.paused ?? false;
@@ -210,13 +225,15 @@ export default function TrayPopover() {
         )}
       </div>
 
-      {/* Bugünün en çok çalışılan 3 projesi */}
-      {topProjects.length > 0 && (
+      {/* Bugünün en çok çalışılan 3 projesi (onaylı zaman bloklarından) */}
+      {topProjects.length > 0 ? (
         <div className="mt-2.5 space-y-1.5">
-          <div className="text-[10px] font-medium tracking-wide text-muted-foreground uppercase">Bugünün projeleri</div>
+          <div className="text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
+            Kayıtlı zaman blokları
+          </div>
           <ul className="space-y-1.5">
             {topProjects.map((p) => {
-              const tag = tags.get(p.id!);
+              const tag = tags.get(p.id);
               const color = tagColor(tag);
               return (
                 <li key={p.id} className="space-y-0.5 text-xs">
@@ -238,6 +255,8 @@ export default function TrayPopover() {
             })}
           </ul>
         </div>
+      ) : (
+        <p className="mt-2.5 text-[11px] text-muted-foreground">Bugün kaydedilmiş zaman bloğu yok.</p>
       )}
 
       {/* Alt hızlı eylemler */}
