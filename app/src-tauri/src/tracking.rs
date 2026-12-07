@@ -77,6 +77,11 @@ pub enum Command {
         until: Option<DateTime<Utc>>,
     },
     SetGoals(Goals),
+    /// Devam eden oturuma anında proje atar (henüz diske yazılmadıysa önce yazar).
+    AssignCurrent {
+        project_id: Option<String>,
+        reply: std::sync::mpsc::SyncSender<Result<bool, String>>,
+    },
     Shutdown,
 }
 
@@ -279,6 +284,26 @@ fn run(
                     *tray_cache_at = None;
                     *force = true;
                 }
+                Command::AssignCurrent { project_id, reply } => {
+                    let res = {
+                        let shared = app.state::<Shared>();
+                        let store = shared.store.lock().unwrap_or_else(|e| e.into_inner());
+                        match tracker.flush_current(&store) {
+                            Ok(Some(id)) => store
+                                .set_project_for(&[id], project_id.as_deref())
+                                .map(|_| true)
+                                .map_err(|e| e.to_string()),
+                            Ok(None) => Ok(false),
+                            Err(e) => Err(e.to_string()),
+                        }
+                    };
+                    if res.as_ref().is_ok_and(|&assigned| assigned) {
+                        *force = true;
+                        let _ = app.emit("changed", ());
+                        crate::sync::soon(&app);
+                    }
+                    let _ = reply.send(res);
+                }
                 Command::Shutdown => return false,
             }
             true
@@ -333,7 +358,7 @@ fn run(
         }
 
         // Platform çağrıları kilit dışında: yanıt vermeyen bir uygulama arayüzü kilitlemesin.
-        let observation = tracker.observe();
+        let observation = tracker.observe_with_overlay(tray::popover_focused());
         let obs_idle = observation.idle();
         record_idle(obs_idle);
         let shared = app.state::<Shared>();
@@ -843,8 +868,12 @@ fn current_project(
     now: DateTime<Utc>,
 ) -> Option<CurrentProject> {
     let tags = store.tags().ok()?;
+    let mut session = session.clone();
+    if let Ok(Some(pid)) = store.session_project(session.id) {
+        session.project_id = Some(pid);
+    }
     let id = Classifier::new(&tags, &store.rules().ok()?)
-        .classify(session)
+        .classify(&session)
         .project?;
     let tag = tags.into_iter().find(|t| t.id == id)?;
     // Projesi olmayan oturumlarda bugünün oturumları yeniden sınıflandırılmaz.

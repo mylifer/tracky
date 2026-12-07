@@ -1008,6 +1008,8 @@ export const api = {
   /** Takvim bloğunu projeye atar; bloklar birleşmez: aynı projeye atanan ardışık bloklar ayrı kalır. */
   setBlockProject: (start: string, end: string, projectId: string | null) =>
     invoke<Edited>("set_block_project", { start, end, projectId }),
+  /** Devam eden (anlık) oturumu projeye atar (`NO_PROJECT`: projesiz, `null`: kurallara döner). */
+  assignCurrentProject: (projectId: string | null) => invoke<boolean>("assign_current_project", { projectId }),
   privacy: () => invoke<PrivacySettings>("get_privacy"),
   savePrivacy: (settings: PrivacySettings) => invoke<PrivacySettings>("save_privacy", { settings }),
   defaultExcludedUrls: () => invoke<string[]>("default_excluded_urls"),

@@ -251,6 +251,7 @@ fn refresh_finder_icons() {
 /// Menü çubuğu mini panelini kapatır ve ana pencereyi (isteğe bağlı bir sayfayla) açar.
 #[tauri::command]
 fn open_from_popover(app: AppHandle, target: Option<String>) {
+    tray::set_popover_focused(false);
     if let Some(p) = app.get_webview_window("popover") {
         let _ = p.hide();
     }
@@ -647,6 +648,7 @@ pub fn run() {
             commands::search,
             commands::set_range_project,
             commands::set_block_project,
+            commands::assign_current_project,
             edits::undo,
             edits::label_undo,
             edits::undo_history,
@@ -776,9 +778,14 @@ pub fn run() {
                 let _ = window.hide();
             }
             if window.label() == "popover" {
-                if let WindowEvent::Focused(false) = event {
-                    tray::note_popover_blur();
-                    let _ = window.hide();
+                match event {
+                    WindowEvent::Focused(true) => tray::set_popover_focused(true),
+                    WindowEvent::Focused(false) => {
+                        tray::set_popover_focused(false);
+                        tray::note_popover_blur();
+                        let _ = window.hide();
+                    }
+                    _ => {}
                 }
                 return;
             }

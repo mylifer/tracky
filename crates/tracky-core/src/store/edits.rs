@@ -183,6 +183,19 @@ impl Store {
         Ok(())
     }
 
+    /// Tek bir oturumun elle atanmış proje kimliğini döner (yoksa ya da silindiyse `None`).
+    pub fn session_project(&self, id: Uuid) -> Result<Option<String>> {
+        self.conn
+            .query_row(
+                "SELECT project_id FROM sessions WHERE id = ?1 AND deleted_at IS NULL",
+                params![id.to_string()],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map(Option::flatten)
+            .map_err(Into::into)
+    }
+
     /// Oturumlara elle proje verir (`None`: kurallara döner). Başka bilgisayarda süren oturum da
     /// atanır: atama durum olarak eşitlenir, o bilgisayarın uzattığı satır onu ezmez
     /// ([`crate::sync`]). Değişen satır sayısı.
