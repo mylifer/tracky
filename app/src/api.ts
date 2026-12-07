@@ -736,6 +736,14 @@ export type ClientReport = {
   total: number;
 };
 
+export type AutoLearnedRule = {
+  ruleId: string;
+  undo: number;
+  key: string;
+  pattern: string;
+  projectName: string;
+};
+
 export const api = {
   status: () => invoke<AppStatus>("get_status"),
   requestAccessibility: () => invoke<boolean>("request_accessibility"),
@@ -1046,6 +1054,11 @@ export const api = {
   onNavigate: (cb: (target: string) => void): Promise<UnlistenFn> => listen<string>("navigate", (e) => cb(e.payload)),
   onStatus: (cb: (s: TrackingStatus) => void): Promise<UnlistenFn> =>
     listen<TrackingStatus>("status", (e) => cb(e.payload)),
+  autoLearn: () => invoke<boolean>("get_auto_learn"),
+  setAutoLearn: (enabled: boolean) => invoke<void>("set_auto_learn", { enabled }),
+  autoLearnNow: () => invoke<AutoLearnedRule[]>("auto_learn_now"),
+  onAutoLearnedRule: (cb: (r: AutoLearnedRule) => void): Promise<UnlistenFn> =>
+    listen<AutoLearnedRule>("auto-learned-rule", (e) => cb(e.payload)),
 };
 
 /** Arka uca giden satır: görünümün alanları (kimlik, anahtar, durum) atılır. */

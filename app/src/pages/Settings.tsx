@@ -127,6 +127,8 @@ export default function Settings({
   const [error, setError] = useState<string | null>(null);
   const [exported, setExported] = useState<string | null>(null);
   const [shortcut, setShortcut] = useState<ShortcutStatus | null>(null);
+  const [autoLearn, setAutoLearn] = useState(true);
+  const [learningNow, setLearningNow] = useState(false);
   const [query, setQuery] = useState("");
   const [found, setFound] = useState({ count: 0, hidden: "" });
   const [active, setActive] = useState<string>("genel");
@@ -141,6 +143,7 @@ export default function Settings({
     api.privacy().then(setPrivacy, (e) => setError(friendlyError(e)));
     api.knownApps().then(setApps, () => {});
     api.shortcutStatus().then(setShortcut, () => {});
+    api.autoLearn().then(setAutoLearn, () => {});
   }, []);
   useEffect(() => {
     if (!section) return;
@@ -475,6 +478,54 @@ export default function Settings({
                         Ayarları Aç
                       </Button>
                     )}
+                  </SettingRow>
+                )}
+                <ToggleRow
+                  label="Elle atamalardan otomatik kural öğren"
+                  hint="Aynı tür pencere ya da sohbet başlıklarını (örn. “smart device”) düzenli olarak aynı projeye atadığında kuralı kendiliğinden ekler; sonraki oturumlar otomatik atanır."
+                  checked={autoLearn}
+                  onChange={(on) => {
+                    setAutoLearn(on);
+                    api.setAutoLearn(on).catch((e) => {
+                      setAutoLearn(!on);
+                      setError(friendlyError(e));
+                    });
+                  }}
+                />
+                {autoLearn && (
+                  <SettingRow
+                    sub
+                    label="Son 30 günü şimdi tara"
+                    hint="Geçmişteki elle atamalarından yüksek güvenli kuralları hemen öğrenir."
+                  >
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={learningNow}
+                      onClick={() => {
+                        setLearningNow(true);
+                        api
+                          .autoLearnNow()
+                          .then((added) => {
+                            if (added.length === 0) {
+                              toast("Şu an eklenecek yeni yüksek güvenli kural bulunamadı.");
+                            } else {
+                              const sample = added
+                                .slice(0, 3)
+                                .map((r) => `“${r.pattern}” → ${r.projectName}`)
+                                .join(", ");
+                              toast(`${added.length} otomatik kural öğrenildi.`, {
+                                tone: "success",
+                                detail: added.length > 3 ? `${sample}…` : sample,
+                              });
+                            }
+                          })
+                          .catch((e) => setError(friendlyError(e)))
+                          .finally(() => setLearningNow(false));
+                      }}
+                    >
+                      {learningNow ? "Taranıyor…" : "Geçmişten şimdi öğren"}
+                    </Button>
                   </SettingRow>
                 )}
               </SettingsGroup>

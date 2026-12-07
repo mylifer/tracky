@@ -92,6 +92,15 @@ impl RuleCandidate {
     fn score(&self) -> i64 {
         self.preview.gained_seconds + self.manual_seconds
     }
+
+    /// Otomatik kural olarak eklenebilecek kadar yüksek güvenli mi: başka hiçbir projeden
+    /// veya "Projesiz" işaretinden süre çalmıyor ve alışkanlık eşiklerini geçmiş.
+    pub fn is_high_confidence(&self) -> bool {
+        self.preview.taken_seconds == 0
+            && self.preview.blocked_seconds == 0
+            && (self.days >= MIN_DAYS || self.assignments >= MIN_ASSIGNMENTS)
+            && self.manual_seconds >= MIN_RULE_SECS
+    }
 }
 
 /// Yoksayma anahtarı; desen kuralın karşılaştırma biçimindedir (büyük/küçük harf farkı yok).
@@ -135,6 +144,14 @@ fn patterns_of(s: &Session) -> Vec<(RuleField, String, CandidateSource)> {
     {
         out.push((RuleField::Title, name, CandidateSource::TitleWord));
     }
+    for phrase in title_phrases(&s.title, &s.app_name) {
+        if !out
+            .iter()
+            .any(|(f, q, _)| *f == RuleField::Title && q.eq_ignore_ascii_case(&phrase))
+        {
+            out.push((RuleField::Title, phrase, CandidateSource::TitleWord));
+        }
+    }
     if crate::browser::is_browser(&s.app_id)
         && let Some(address) = s.url.as_deref().and_then(crate::url_util::host_path)
     {
@@ -153,6 +170,154 @@ fn patterns_of(s: &Session) -> Vec<(RuleField, String, CandidateSource)> {
         }
     }
     out
+}
+
+/// Pencere/sohbet başlığından anlamlı 2 sözcüklü ifadeler çıkarır (örn. "Smart Device",
+/// "Design System", "Ödeme Ekranı"). Tarayıcı/uygulama adları ve genel durak sözcükler elenir.
+fn title_phrases(title: &str, app_name: &str) -> Vec<String> {
+    let app_lower = app_name.trim().to_lowercase();
+    let mut out = Vec::new();
+    for segment in title.split(['|', '—', '–', '/', ':', '·', '(', ')', '[', ']', ',', ';']) {
+        let words: Vec<&str> = segment
+            .split_whitespace()
+            .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric() && c != '-'))
+            .filter(|w| !w.is_empty())
+            .collect();
+        for pair in words.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            if !useful_phrase_word(a, &app_lower) || !useful_phrase_word(b, &app_lower) {
+                continue;
+            }
+            let phrase = format!("{a} {b}");
+            if phrase.chars().count() <= 40
+                && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(&phrase))
+            {
+                out.push(phrase);
+            }
+            if out.len() >= 6 {
+                return out;
+            }
+        }
+    }
+    out
+}
+
+fn useful_phrase_word(word: &str, app_lower: &str) -> bool {
+    let len = word.chars().count();
+    if !(2..=24).contains(&len) || !word.chars().any(char::is_alphabetic) {
+        return false;
+    }
+    let low = word.to_lowercase();
+    if low == app_lower {
+        return false;
+    }
+    const STOP: &[&str] = &[
+        // Türkçe genel sözcükler
+        "ve",
+        "ile",
+        "icin",
+        "için",
+        "bir",
+        "bu",
+        "su",
+        "şu",
+        "da",
+        "de",
+        "mi",
+        "mu",
+        "ne",
+        "gibi",
+        "olarak",
+        "daha",
+        "cok",
+        "çok",
+        "en",
+        "yeni",
+        "eski",
+        "tum",
+        "tüm",
+        "anasayfa",
+        "sohbet",
+        "sohbetler",
+        "ayarlar",
+        "dosya",
+        "pencere",
+        "sekme",
+        "sayfa",
+        "arama",
+        "mesaj",
+        "mesajlar",
+        "bildirim",
+        "takvim",
+        "rapor",
+        "ozet",
+        "özet",
+        // İngilizce genel sözcükler
+        "the",
+        "and",
+        "for",
+        "with",
+        "from",
+        "into",
+        "over",
+        "this",
+        "that",
+        "your",
+        "our",
+        "new",
+        "old",
+        "all",
+        "home",
+        "page",
+        "tab",
+        "window",
+        "file",
+        "chat",
+        "chats",
+        "search",
+        "settings",
+        "untitled",
+        "loading",
+        "inbox",
+        "mail",
+        "email",
+        "docs",
+        "doc",
+        "sheet",
+        "sheets",
+        "calendar",
+        "meet",
+        "meeting",
+        "call",
+        // Yaygın uygulama adları
+        "firefox",
+        "mozilla",
+        "chrome",
+        "google",
+        "safari",
+        "brave",
+        "edge",
+        "arc",
+        "claude",
+        "figma",
+        "slack",
+        "teams",
+        "microsoft",
+        "outlook",
+        "zoom",
+        "whatsapp",
+        "discord",
+        "notion",
+        "github",
+        "gitlab",
+        "linear",
+        "jira",
+        "vscode",
+        "code",
+        "cursor",
+        "terminal",
+    ];
+    !STOP.contains(&low.as_str())
 }
 
 /// Kurala girmeye değer yol parçası: kimlik, sayı ya da iş anahtarı (`loy-214`) değil.
@@ -677,5 +842,51 @@ mod tests {
         assert!(!useful_segment("123456"));
         assert!(!useful_segment("a1b2c3d4e5"));
         assert!(!useful_segment(""));
+    }
+
+    #[test]
+    fn learns_two_word_title_phrases_like_smart_device() {
+        let f = Fixture::new();
+        let sessions = vec![
+            manual(
+                s(
+                    "com.figma.Desktop",
+                    "Smart Device UI — Figma",
+                    None,
+                    2,
+                    0,
+                    10,
+                ),
+                "loy",
+            ),
+            manual(
+                s(
+                    "com.anthropic.claudefordesktop",
+                    "Smart Device API — Claude",
+                    None,
+                    1,
+                    0,
+                    10,
+                ),
+                "loy",
+            ),
+            // Henüz atanmamış yeni pencere: kural bunu yakalayacak.
+            s(
+                "org.mozilla.firefox",
+                "Smart Device Specs — Mozilla Firefox",
+                None,
+                0,
+                0,
+                15,
+            ),
+        ];
+        let candidates = f.run(&sessions, Some("loy"));
+        let hit = candidates
+            .iter()
+            .find(|c| c.pattern.eq_ignore_ascii_case("smart device"))
+            .expect("should learn 'smart device' phrase");
+        assert_eq!(hit.field, RuleField::Title);
+        assert!(hit.is_high_confidence());
+        assert_eq!(hit.preview.gained_seconds, 15 * 60);
     }
 }

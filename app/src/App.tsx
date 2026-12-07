@@ -21,7 +21,7 @@ import {
   startOfWeek,
   today,
 } from "./lib/dates";
-import { friendlyError } from "./lib/feedback";
+import { friendlyError, toast } from "./lib/feedback";
 import { activeProjects } from "./lib/tags";
 import { prefetchInsights } from "./lib/insights";
 import { applyPlatform, useTheme, type ThemePref } from "./lib/theme";
@@ -198,6 +198,21 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
   const isMac = status.platform === "macos";
 
   useTauriEvent(api.onStatus, setTracking);
+  useTauriEvent(api.onAutoLearnedRule, (r) => {
+    toast(`Otomatik kural öğrenildi: “${r.pattern}” → ${r.projectName}`, {
+      tone: "success",
+      action: {
+        label: "Geri al",
+        run: () => {
+          void api
+            .undo(r.undo)
+            .then(() => api.dismissRuleSuggestion(r.key))
+            .then(() => toast("Otomatik kural geri alındı"))
+            .catch((e) => toast(friendlyError(e), { tone: "error" }));
+        },
+      },
+    });
+  });
 
   async function togglePause() {
     const paused = !tracking.paused;
