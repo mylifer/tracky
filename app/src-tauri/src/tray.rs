@@ -43,6 +43,8 @@ static TRAY_CACHE: Mutex<Option<BudgetSnap>> = Mutex::new(None);
 /// Popover odağı yitirip gizlendiği an: hemen ardından gelen tray sol tıkında anında tekrar
 /// açılmasını (blur → hide → mouse-up → show) engeller.
 static LAST_POPOVER_BLUR: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+/// Menü çubuğu mini paneli açık ve odaklı mı: açıkken takip aktif oturumu bölmez.
+static POPOVER_FOCUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn set_cache(
     budgets: tracky_core::budget::Budgets,
@@ -54,6 +56,14 @@ pub fn set_cache(
 
 pub fn note_popover_blur() {
     *LAST_POPOVER_BLUR.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+}
+
+pub fn set_popover_focused(focused: bool) {
+    POPOVER_FOCUSED.store(focused, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn popover_focused() -> bool {
+    POPOVER_FOCUSED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 fn cached_budget_and_goal() -> Option<BudgetSnap> {
@@ -191,6 +201,7 @@ fn toggle_popover(app: &AppHandle, rect: tauri::Rect) {
         return;
     };
     if win.is_visible().unwrap_or(false) {
+        set_popover_focused(false);
         let _ = win.hide();
         return;
     }

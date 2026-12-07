@@ -1,17 +1,30 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ClockArrowDown, ExternalLink, FileSpreadsheet, Inbox, Pause, Play, RefreshCw } from "lucide-react";
-import { api, formatDuration, NO_PROJECT, type PlanBlock, type Tag, type TrackingStatus } from "./api";
+import {
+  Check,
+  ChevronDown,
+  ClockArrowDown,
+  ExternalLink,
+  FileSpreadsheet,
+  Inbox,
+  Pause,
+  Play,
+  RefreshCw,
+  Search,
+} from "lucide-react";
+import { api, formatDuration, NO_PROJECT, type Client, type PlanBlock, type Tag, type TrackingStatus } from "./api";
 import { GoalRing } from "./components/Summary";
 import { Button } from "./components/ui/button";
 import { addDays, formatTime, isoDate, today } from "./lib/dates";
 import { useLatest } from "./lib/latest";
-import { tagColor, tagMap } from "./lib/tags";
+import { FILTER_MIN, projectGroups, readRecent, rememberRecent } from "./lib/projectOptions";
+import { activeProjects, tagColor, tagMap } from "./lib/tags";
 import { useTheme, type ThemePref } from "./lib/theme";
 import { useTauriEvent } from "./lib/useTauriEvent";
 
 /**
  * Menü çubuğu ikonuna sol tıklayınca açılan mini panel (320×410):
- * bugünkü onaylı zaman bloklarının özeti ve hedef halkası, anlık takip, tek tıkla duraklatma ve hızlı geçişler.
+ * bugünkü onaylı zaman bloklarının özeti ve hedef halkası, anlık takip ve projeye atama,
+ * tek tıkla duraklatma ve hızlı geçişler.
  */
 export default function TrayPopover() {
   const [tracking, setTracking] = useState<TrackingStatus | null>(null);
@@ -19,9 +32,15 @@ export default function TrayPopover() {
   const [dailyHours, setDailyHours] = useState(8);
   const [plan, setPlan] = useState<{ dayStart: number; dayEnd: number; blocks: PlanBlock[] } | null>(null);
   const [tagList, setTagList] = useState<Tag[]>([]);
+  const [clients, setClients] = useState<Client[]>([]);
+  const [projectClients, setProjectClients] = useState<Record<string, string>>({});
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [filter, setFilter] = useState("");
+  const [recent, setRecent] = useState(readRecent);
   const [syncing, setSyncing] = useState(false);
   const [busy, setBusy] = useState(false);
   const lastDay = useRef(isoDate(today()));
+  const pickerRef = useRef<HTMLDivElement>(null);
   const begin = useLatest();
 
   useTheme(theme);
@@ -48,15 +67,52 @@ export default function TrayPopover() {
     }
     if (goals) setDailyHours(goals.dailyHours);
     if (blocks) setPlan({ dayStart: +start, dayEnd: +end, blocks });
-    if (tax) setTagList(tax.tags);
+    if (tax) {
+      setTagList(tax.tags);
+      setClients(tax.clients);
+      setProjectClients(tax.projectClients);
+    }
   }, []);
 
   useEffect(() => {
     void load();
-    const onFocus = () => void load();
+    const onFocus = () => {
+      setRecent(readRecent());
+      void load();
+    };
+    const onBlur = () => {
+      setPickerOpen(false);
+      setFilter("");
+    };
     window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("blur", onBlur);
+    };
   }, [load]);
+
+  useEffect(() => {
+    if (!pickerOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setPickerOpen(false);
+        setFilter("");
+      }
+    };
+    const onDown = (e: MouseEvent) => {
+      if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
+        setPickerOpen(false);
+        setFilter("");
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("mousedown", onDown);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("mousedown", onDown);
+    };
+  }, [pickerOpen]);
 
   useTauriEvent(api.onStatus, (s) => setTracking(s));
   useTauriEvent(api.onSync, () => {
@@ -67,6 +123,20 @@ export default function TrayPopover() {
   useTauriEvent(api.onSettingsChanged, () => void load());
 
   const tags = useMemo(() => tagMap(tagList), [tagList]);
+  const projects = useMemo(() => activeProjects(tagList), [tagList]);
+  const filterable = projects.length >= FILTER_MIN;
+  const groups = useMemo(
+    () =>
+      projectGroups(projects, {
+        clients,
+        projectClients,
+        recent,
+        filter: filterable ? filter : "",
+      }),
+    [projects, clients, projectClients, recent, filterable, filter],
+  );
+  const firstMatch = useMemo(() => groups.flatMap((g) => g.projects)[0] ?? null, [groups]);
+
   // Yalnızca bugün onaylanıp kaydedilmiş zaman bloklarının (projeli) istatistiği.
   const { totalSeconds, topProjects } = useMemo(() => {
     if (!plan) return { totalSeconds: 0, topProjects: [] as { id: string; seconds: number }[] };
@@ -92,6 +162,23 @@ export default function TrayPopover() {
   const ratio = target > 0 ? totalSeconds / target : 0;
   const paused = tracking?.paused ?? false;
   const cur = paused || tracking?.needsPermission ? null : (tracking?.current ?? null);
+
+  async function assignCurrent(projectId: string | null) {
+    if (busy || !cur) return;
+    setBusy(true);
+    setPickerOpen(false);
+    setFilter("");
+    try {
+      if (projectId && projectId !== NO_PROJECT) {
+        rememberRecent(projectId);
+        setRecent(readRecent());
+      }
+      await api.assignCurrentProject(projectId).catch(() => {});
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function togglePause() {
     if (busy || tracking?.needsPermission) return;
@@ -146,10 +233,10 @@ export default function TrayPopover() {
         {target > 0 && <GoalRing ratio={ratio} target={target} />}
       </div>
 
-      {/* Şu an takip edilen iş + duraklatma */}
-      <div className="space-y-2 rounded-lg border border-border/60 bg-muted/40 p-2.5">
+      {/* Şu an takip edilen iş + projeye atama + duraklatma */}
+      <div ref={pickerRef} className="relative space-y-2 rounded-lg border border-border/60 bg-muted/40 p-2.5">
         <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="text-[10px] font-medium tracking-wide text-muted-foreground uppercase">Şu an</div>
             {tracking?.needsPermission ? (
               <div className="truncate text-xs font-medium text-amber-600 dark:text-amber-400">
@@ -167,17 +254,40 @@ export default function TrayPopover() {
               </div>
             ) : cur ? (
               <>
-                <div className="flex items-center gap-1.5 text-xs font-semibold">
-                  {cur.project ? (
-                    <>
-                      <i
-                        className="size-2 shrink-0 rounded-full"
-                        style={{ background: `var(--c${cur.project.color})` }}
-                      />
-                      <span className="truncate">{cur.project.name}</span>
-                    </>
+                <div className="mt-0.5 flex items-center gap-1.5">
+                  {projects.length > 0 ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        setPickerOpen((o) => !o);
+                        setFilter("");
+                      }}
+                      title={cur.project ? "Projeyi değiştir" : "Şu anki oturumu projeye ata"}
+                      className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-transparent px-1 py-0.5 -ml-1 text-left text-xs font-semibold transition-colors hover:border-border/70 hover:bg-background/80 disabled:opacity-50"
+                    >
+                      {cur.project ? (
+                        <>
+                          <i
+                            className="size-2 shrink-0 rounded-full"
+                            style={{ background: `var(--c${cur.project.color})` }}
+                          />
+                          <span className="truncate">{cur.project.name}</span>
+                        </>
+                      ) : (
+                        <>
+                          <span className="truncate text-muted-foreground">Projesiz</span>
+                          <span className="shrink-0 rounded bg-primary/12 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                            Projeye ata
+                          </span>
+                        </>
+                      )}
+                      <ChevronDown className="size-3 shrink-0 text-muted-foreground" />
+                    </button>
                   ) : (
-                    <span className="truncate text-muted-foreground">Projesiz</span>
+                    <div className="flex items-center gap-1.5 text-xs font-semibold">
+                      <span className="truncate text-muted-foreground">Projesiz</span>
+                    </div>
                   )}
                 </div>
                 <div className="truncate text-[11px] text-muted-foreground">
@@ -221,6 +331,73 @@ export default function TrayPopover() {
             >
               1 saat
             </button>
+          </div>
+        )}
+
+        {/* Anlık oturum için açılır proje seçici (DOM içinde: macOS odağı kaybetmez) */}
+        {pickerOpen && cur && (
+          <div className="absolute inset-x-0 top-full z-20 mt-1.5 flex max-h-[210px] flex-col overflow-hidden rounded-lg border border-border bg-popover p-1 shadow-lg">
+            {filterable && (
+              <div className="relative mb-1 flex items-center">
+                <Search className="pointer-events-none absolute left-2 size-3 text-muted-foreground" />
+                <input
+                  type="search"
+                  autoFocus
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && firstMatch) {
+                      e.preventDefault();
+                      void assignCurrent(firstMatch.id);
+                    }
+                  }}
+                  placeholder="Proje ara…"
+                  className="h-7 w-full rounded-md border border-border/70 bg-background pr-2 pl-6 text-xs outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring [&::-webkit-search-cancel-button]:hidden"
+                />
+              </div>
+            )}
+            <div className="overflow-y-auto">
+              {groups.length === 0 ? (
+                <div className="px-2 py-2 text-center text-[11px] text-muted-foreground">Eşleşen proje yok</div>
+              ) : (
+                groups.map((g, i) => (
+                  <div key={`${i}-${g.label ?? "all"}`} className={i > 0 ? "mt-1" : ""}>
+                    {g.label && (
+                      <div className="px-2 py-0.5 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
+                        {g.label}
+                      </div>
+                    )}
+                    {g.projects.map((p) => {
+                      const selected = cur.project?.id === p.id;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => void assignCurrent(p.id)}
+                          className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-accent"
+                        >
+                          <i className="size-2 shrink-0 rounded-full" style={{ background: tagColor(p) }} />
+                          <span className="min-w-0 flex-1 truncate">{p.name}</span>
+                          {selected && <Check className="size-3 shrink-0 text-primary" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))
+              )}
+              {cur.project && !filter && (
+                <div className="mt-1 border-t border-border/60 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void assignCurrent(NO_PROJECT)}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+                  >
+                    <i className="size-2 shrink-0 rounded-full bg-muted-foreground/40" />
+                    <span>Projesiz</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>

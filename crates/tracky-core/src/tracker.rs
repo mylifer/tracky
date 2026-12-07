@@ -153,12 +153,29 @@ impl<P: ActivityProvider> Tracker<P> {
         self.engine.current()
     }
 
+    /// Devam eden oturumu hemen diske yazar (henüz periyodik kayıt anı gelmemiş olsa bile) ve
+    /// kimliğini döner; süren oturum yoksa `Ok(None)`.
+    pub fn flush_current(&mut self, store: &Store) -> crate::store::Result<Option<Uuid>> {
+        let Some(current) = self.engine.current() else {
+            return Ok(None);
+        };
+        store.upsert_session(current)?;
+        self.flushed = Some(current.id);
+        Ok(Some(current.id))
+    }
+
     pub fn tick(&mut self, store: &Store, now: DateTime<Utc>) -> TickOutcome {
         let observation = self.observe();
         self.record(store, now, observation)
     }
 
     pub fn observe(&mut self) -> Observation {
+        self.observe_with_overlay(false)
+    }
+
+    /// `overlay` doğruysa (ör. Kum menü çubuğu mini paneli açıkken) yeni pencere okumak yerine
+    /// süren oturumun penceresini korur: mini paneli açmak aktif oturumu bölmez.
+    pub fn observe_with_overlay(&mut self, overlay: bool) -> Observation {
         // Duraklatılmışken pencere ve başlık hiç okunmaz (sonuç zaten atılırdı): hem
         // gizlilik beklentisi hem de saniyelik Erişilebilirlik çağrılarının maliyeti.
         if self.privacy.paused {
@@ -174,9 +191,21 @@ impl<P: ActivityProvider> Tracker<P> {
         }
         let privacy = &self.privacy;
         let read_title = |app_id: &str| privacy.reads_title(app_id);
-        let (window, error) = match self.provider.active_window_with(&read_title) {
-            Ok(w) => (w.and_then(|w| self.privacy.apply(w)), None),
-            Err(e) => (None, Some(format!("pencere okunamadı: {e}"))),
+        let (window, error) = if overlay {
+            (
+                self.engine.current().map(|s| ActiveWindow {
+                    app_id: s.app_id.clone(),
+                    app_name: s.app_name.clone(),
+                    title: s.title.clone(),
+                    url: s.url.clone(),
+                }),
+                None,
+            )
+        } else {
+            match self.provider.active_window_with(&read_title) {
+                Ok(w) => (w.and_then(|w| self.privacy.apply(w)), None),
+                Err(e) => (None, Some(format!("pencere okunamadı: {e}"))),
+            }
         };
         let raw = self.provider.idle_seconds().unwrap_or(0);
         let display_awake = raw >= WATCH_CHECK_AFTER_SECS && self.provider.display_kept_awake();
@@ -825,5 +854,52 @@ mod tests {
         }
         let reads: Vec<bool> = tracker.provider.0.iter().map(|(_, r)| *r).collect();
         assert_eq!(reads, [false, false, true]);
+    }
+
+    #[test]
+    fn overlay_keeps_current_session_and_flush_assigns_project() {
+        let store = Store::open_in_memory().unwrap();
+        let proj = crate::classify::Tag {
+            id: "sd-app".into(),
+            kind: crate::classify::TagKind::Project,
+            name: "SD App".into(),
+            color: 1,
+        };
+        store.upsert_tag(&proj, 0).unwrap();
+        let mut tracker = Tracker::new(
+            Script::windows([win("Code"), win("Kum"), win("Code")]),
+            EngineConfig::default(),
+            PrivacySettings::default(),
+        );
+        let t0 = Utc.timestamp_opt(1_700_000_000, 0).unwrap();
+        // İlk saniye: "Code" oturumu başlar (henüz FLUSH_EVERY'ye ulaşmadı).
+        tracker.tick(&store, t0);
+        let first_id = tracker.current().unwrap().id;
+        assert_eq!(tracker.current().unwrap().app_name, "Code");
+
+        // Mini panel (overlay) açıkken gözlem: sağlayıcıdaki "Kum" okunmaz, "Code" bölünmez.
+        let obs = tracker.observe_with_overlay(true);
+        tracker.record(&store, t0 + Duration::seconds(1), obs);
+        assert_eq!(tracker.current().unwrap().id, first_id);
+        assert_eq!(tracker.current().unwrap().app_name, "Code");
+
+        // Anlık oturum hemen diske yazılıp projeye atanır.
+        let flushed = tracker.flush_current(&store).unwrap().unwrap();
+        assert_eq!(flushed, first_id);
+        store.set_project_for(&[flushed], Some(&proj.id)).unwrap();
+        assert_eq!(
+            store.session_project(first_id).unwrap().as_deref(),
+            Some(proj.id.as_str())
+        );
+
+        // Periyodik flush (5. tik) elle atanan projeyi ezmez.
+        for i in 2..=6 {
+            let obs = tracker.observe_with_overlay(true);
+            tracker.record(&store, t0 + Duration::seconds(i), obs);
+        }
+        assert_eq!(
+            store.session_project(first_id).unwrap().as_deref(),
+            Some(proj.id.as_str())
+        );
     }
 }

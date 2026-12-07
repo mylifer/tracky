@@ -978,6 +978,23 @@ pub async fn save_goals(app: AppHandle, goals: Goals) -> CmdResult<()> {
         .map_err(err)
 }
 
+/// Devam eden (anlık) oturumu verilen projeye atar (`None`: kurallara döner, `NO_PROJECT`: projesiz).
+/// Süren oturum varsa `true`, yoksa `false` döner.
+#[tauri::command]
+pub async fn assign_current_project(app: AppHandle, project_id: Option<String>) -> CmdResult<bool> {
+    let (reply, rx) = std::sync::mpsc::sync_channel(1);
+    app.state::<crate::Worker>()
+        .tx
+        .send(Command::AssignCurrent { project_id, reply })
+        .map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .map_err(|e| e.to_string())?
+    })
+    .await
+    .map_err(err)?
+}
+
 /// Tüm kayıtları İndirilenler klasörüne CSV olarak yazar ve dosyayı gösterir.
 #[tauri::command]
 pub async fn export_csv(app: AppHandle) -> CmdResult<String> {
