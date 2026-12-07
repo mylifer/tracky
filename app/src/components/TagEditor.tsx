@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Archive, ArchiveRestore, Check, ChevronDown, Plus, Trash2, X } from "lucide-react";
+import { Archive, ArchiveRestore, Check, ChevronDown, Plus, Sparkles, Trash2, X } from "lucide-react";
 import {
   api,
   formatDuration,
@@ -522,6 +522,19 @@ function RuleList({
   allTags: Tag[];
 }) {
   const [word, setWord] = useState("");
+  const [autoIds, setAutoIds] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    let alive = true;
+    api.autoLearnedRuleIds().then(
+      (ids) => {
+        if (alive) setAutoIds(new Set(ids));
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [rules]);
   const appNames = useMemo(() => new Map(apps.map((a) => [a.key, a.label])), [apps]);
   const mine = rules.filter((r) => r.field === field);
   const shown = mine.filter((r) => !foreignRule(r));
@@ -535,30 +548,42 @@ function RuleList({
         <div className="text-[11px] text-muted-foreground/80">{t.hint}</div>
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
-        {shown.map((r) => (
-          <span
-            key={r.id}
-            className="inline-flex h-7 items-center gap-1 rounded-md border bg-card pr-0.5 pl-2 text-xs"
-            title={r.pattern}
-          >
-            <span className="max-w-56 truncate">
-              {field === "app" ? (appNames.get(r.pattern) ?? r.pattern) : r.pattern}
-            </span>
-            <button
-              type="button"
-              className="grid size-5 place-items-center rounded-sm text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
-              onClick={run(() =>
-                undoable(
-                  api.deleteRule(r.id),
-                  `“${field === "app" ? (appNames.get(r.pattern) ?? r.pattern) : r.pattern}” kuralı kaldırıldı`,
-                ),
+        {shown.map((r) => {
+          const isAuto = autoIds.has(r.id);
+          return (
+            <span
+              key={r.id}
+              className={cn(
+                "inline-flex h-7 items-center gap-1 rounded-md border bg-card pr-0.5 pl-2 text-xs",
+                isAuto && "border-primary/35 bg-primary/5",
               )}
-              aria-label={`${r.pattern} kuralını sil`}
+              title={isAuto ? `${r.pattern} — Kum tarafından otomatik öğrenildi` : r.pattern}
             >
-              <X className="size-3" />
-            </button>
-          </span>
-        ))}
+              {isAuto && <Sparkles className="size-3 shrink-0 text-primary" aria-hidden />}
+              <span className="max-w-56 truncate">
+                {field === "app" ? (appNames.get(r.pattern) ?? r.pattern) : r.pattern}
+              </span>
+              {isAuto && (
+                <span className="rounded bg-primary/15 px-1 py-0.5 text-[9.5px] leading-none font-medium text-primary">
+                  oto
+                </span>
+              )}
+              <button
+                type="button"
+                className="grid size-5 place-items-center rounded-sm text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
+                onClick={run(() =>
+                  undoable(
+                    api.deleteRule(r.id),
+                    `“${field === "app" ? (appNames.get(r.pattern) ?? r.pattern) : r.pattern}” kuralı kaldırıldı`,
+                  ),
+                )}
+                aria-label={`${r.pattern} kuralını sil`}
+              >
+                <X className="size-3" />
+              </button>
+            </span>
+          );
+        })}
         {shown.length === 0 && <span className="text-xs text-muted-foreground">{t.none}</span>}
         {hidden.length > 0 && (
           <span className="text-[11px] text-muted-foreground" title={hidden.map((r) => r.pattern).join("\n")}>

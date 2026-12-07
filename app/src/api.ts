@@ -1057,6 +1057,7 @@ export const api = {
   autoLearn: () => invoke<boolean>("get_auto_learn"),
   setAutoLearn: (enabled: boolean) => invoke<void>("set_auto_learn", { enabled }),
   autoLearnNow: () => invoke<AutoLearnedRule[]>("auto_learn_now"),
+  autoLearnedRuleIds: () => invoke<string[]>("get_auto_learned_rule_ids"),
   onAutoLearnedRule: (cb: (r: AutoLearnedRule) => void): Promise<UnlistenFn> =>
     listen<AutoLearnedRule>("auto-learned-rule", (e) => cb(e.payload)),
 };
