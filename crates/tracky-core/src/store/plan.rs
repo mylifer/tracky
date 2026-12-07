@@ -326,4 +326,42 @@ mod tests {
         );
         assert!(store.plan_between(t(0), t(600)).unwrap().is_empty());
     }
+
+    #[test]
+    fn replace_plan_does_not_bump_updated_at_of_untouched_blocks() {
+        let store = Store::open_in_memory().unwrap();
+        let project = store.accept_project_suggestion("Togg").unwrap();
+        let p = Some(project.id.as_str());
+        store
+            .replace_plan(
+                t(0),
+                t(600),
+                &[block("", 60, 120, p), block("", 180, 240, p)],
+            )
+            .unwrap();
+        let saved = store.plan_between(t(0), t(600)).unwrap();
+        let first_before: i64 = store
+            .conn
+            .query_row(
+                "SELECT updated_at FROM plan_blocks WHERE id = ?1",
+                params![saved[0].id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        // Yalnızca ikinci bloğun notunu değiştir; birinci bloğun updated_at'i artmamalı.
+        let mut second = saved[1].clone();
+        second.note = "Toplantı".into();
+        store
+            .replace_plan(t(0), t(600), &[saved[0].clone(), second])
+            .unwrap();
+        let first_after: i64 = store
+            .conn
+            .query_row(
+                "SELECT updated_at FROM plan_blocks WHERE id = ?1",
+                params![saved[0].id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(first_before, first_after);
+    }
 }

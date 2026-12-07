@@ -188,4 +188,66 @@ mod tests {
         assert_eq!(all[0].project_id.as_deref(), Some(NO_PROJECT));
         assert_eq!(all[1].project_id.as_deref(), Some("diger"));
     }
+
+    #[test]
+    fn session_state_at_updates_are_always_monotonic() {
+        // Tüm depo SQL'lerinde `UPDATE sessions ... state_at =` satırları monoton MAX(...) kullanmalı.
+        let store_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/store");
+        let mut violations = Vec::new();
+        for entry in std::fs::read_dir(&store_dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("rs")
+                || path.file_name().and_then(|n| n.to_str()) == Some("tests.rs")
+            {
+                continue;
+            }
+            let src = std::fs::read_to_string(&path).unwrap();
+            let prod = src.split("#[cfg(test)]").next().unwrap_or(&src);
+            for (idx, line) in prod.lines().enumerate() {
+                if line.contains("state_at =")
+                    && !line.contains("MAX(")
+                    && !line.contains("state_at = updated_at")
+                    && !line
+                        .contains("CASE WHEN sessions.deleted_at IS NULL THEN sessions.state_at")
+                {
+                    violations.push(format!(
+                        "{}:{}: {}",
+                        path.file_name().unwrap().to_string_lossy(),
+                        idx + 1,
+                        line.trim()
+                    ));
+                }
+            }
+        }
+        assert!(
+            violations.is_empty(),
+            "Monoton olmayan state_at ataması bulundu:\n{}",
+            violations.join("\n")
+        );
+
+        // Saat kayması (+60 sn ileride state_at) altında bile prune_details state_at'i ilerletir.
+        let store = Store::open_in_memory().unwrap();
+        project(&store, "portal");
+        rule(&store, "r1", RuleField::Title, "LOY-", "portal");
+        let s = session("code", "LOY-99", None, at(2, 9));
+        store.upsert_session(&s).unwrap();
+        let future_ms = ms(Utc::now()) + 60_000;
+        store
+            .conn
+            .execute(
+                "UPDATE sessions SET state_at = ?2 WHERE id = ?1",
+                params![s.id.to_string(), future_ms],
+            )
+            .unwrap();
+        assert_eq!(store.prune_details(at(10, 0)).unwrap(), 1);
+        let after: i64 = store
+            .conn
+            .query_row(
+                "SELECT state_at FROM sessions WHERE id = ?1",
+                params![s.id.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(after > future_ms, "state_at ileri saat kaymasını aşmalı");
+    }
 }
