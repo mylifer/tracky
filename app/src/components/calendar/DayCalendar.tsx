@@ -332,7 +332,13 @@ export function DayCalendar({
               type="button"
               className="shrink-0 rounded px-1 font-medium text-primary hover:bg-accent"
               title="Kesik çizgili önerilerin hepsi onaylı blok olur ve zaman çizelgesine gider"
-              onClick={() => void plan.save(approveAll(plan), `${plan.drafts.length} öneri onaylandı`)}
+              onClick={() =>
+                void plan.save(
+                  approveAll(plan),
+                  `${plan.drafts.length} öneri onaylandı`,
+                  plan.drafts.map((d) => d.meeting).filter((k): k is string => !!k),
+                )
+              }
             >
               Onayla
             </button>

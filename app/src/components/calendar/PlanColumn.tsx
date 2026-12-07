@@ -25,6 +25,7 @@ import {
   withAssigned,
   PLAN_ASSIGNED,
   PLAN_CHANGED,
+  PLAN_MEETING_ATTENDED,
   type PlanAssigned,
 } from "../../lib/plan";
 import { quickProjects, rememberRecent } from "../../lib/projectOptions";
@@ -128,18 +129,19 @@ export function usePlan(from: Date, windows: WindowSpan[], meetings: CalendarMee
 
   /** Planı kaydeder (iyimser). Plan ham kayda yazmaz (kural 9). */
   const save = useCallback(
-    async (next: Slot[], message: string) => {
+    async (next: Slot[], message: string, dismissedMeetings: string[] = []) => {
       if (!confirmed) return;
       const clipped = next
         .map((b) => ({ ...b, start: Math.max(b.start, dayStart), end: Math.min(b.end, dayEnd) }))
         .filter((b) => b.end > b.start && !b.draft);
       const before = confirmed;
       setConfirmed(clipped);
-      // Onaylanan saatin önerisi bir daha görünmez: blok sonra küçülse ya da silinse de orası
-      // boş kalır (kural 4).
+      // Onaylanan saatin bilgisayar önerisi bir daha görünmez; yalnızca gerçekten onaylanan
+      // takvim etkinliği kapatılır — aynı saate denk gelen başka bir toplantı silinmez.
       setStored(cutOut(stored, clipped));
-      const taken = meetingDrafts.filter((m) => clipped.some((c) => c.start < m.end && m.start < c.end));
-      if (taken.length) setDismissed([...dismissed, ...taken.map((m) => m.meeting!)]);
+      if (dismissedMeetings.length) {
+        setDismissed((prev) => Array.from(new Set([...prev, ...dismissedMeetings])));
+      }
       try {
         await undoable(api.savePlan(iso(dayStart), iso(dayEnd), clipped.map(toApi), []), message);
         load();
@@ -151,7 +153,7 @@ export function usePlan(from: Date, windows: WindowSpan[], meetings: CalendarMee
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [confirmed, dayStart, dayEnd, load, edit, stored, dismissed, meetingDrafts],
+    [confirmed, dayStart, dayEnd, load, edit, stored],
   );
 
   // Kural 3c: atanan aralık o projeyle öneri olur; aynı projedeki yakın önerilerle tek öneri.
@@ -165,11 +167,17 @@ export function usePlan(from: Date, windows: WindowSpan[], meetings: CalendarMee
     const onChanged = () => {
       load();
     };
+    const onAttended = (e: Event) => {
+      const key = (e as CustomEvent<string>).detail;
+      setDismissed((prev) => prev.filter((k) => k !== key));
+    };
     window.addEventListener(PLAN_ASSIGNED, onAssigned);
     window.addEventListener(PLAN_CHANGED, onChanged);
+    window.addEventListener(PLAN_MEETING_ATTENDED, onAttended);
     return () => {
       window.removeEventListener(PLAN_ASSIGNED, onAssigned);
       window.removeEventListener(PLAN_CHANGED, onChanged);
+      window.removeEventListener(PLAN_MEETING_ATTENDED, onAttended);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, dayStart, dayEnd, load]);
@@ -191,7 +199,12 @@ export function usePlan(from: Date, windows: WindowSpan[], meetings: CalendarMee
       const examples = await api.getPlanExamples(HISTORY_DAYS).catch(() => []);
       const model = buildModel(examples);
       const { windows: labeled, guessed, names } = relabel(model, windows);
-      const list = draftSlots(labeled, dayStart, dayEnd, Date.now(), [...confirmed, ...meetingDrafts], {
+      // Boş saatlere denk gelen, daha önce gizlenmiş katılınan/aktif takvim etkinliklerini de geri getir.
+      const freshMeetings = meetingSlots(meetings ?? [], dayStart, dayEnd, confirmed, new Set());
+      const restoredKeys = new Set(freshMeetings.map((m) => m.meeting).filter((k): k is string => !!k));
+      const restoredCount = dismissed.filter((k) => restoredKeys.has(k)).length;
+      if (restoredCount > 0) setDismissed((prev) => prev.filter((k) => !restoredKeys.has(k)));
+      const list = draftSlots(labeled, dayStart, dayEnd, Date.now(), [...confirmed, ...freshMeetings], {
         ...PLAN_DEFAULTS,
         names,
       });
@@ -200,7 +213,9 @@ export function usePlan(from: Date, windows: WindowSpan[], meetings: CalendarMee
       if (list.length > 0) setPrevStored(before);
       toast(
         list.length === 0
-          ? "Önerilecek yeni süre yok"
+          ? restoredCount > 0
+            ? `${restoredCount} toplantı önerisi geri getirildi`
+            : "Önerilecek yeni süre yok"
           : guessed > 0
             ? `${list.length} öneri hazırlandı (geçmişinden öğrenildi)`
             : `${list.length} öneri hazırlandı (henüz öğrenecek geçmiş yok: basit öneriler)`,
@@ -296,55 +311,61 @@ export function PlanColumn({
   }, [splitting]);
   const all = useMemo(() => [...(confirmed ?? []), ...drafts].sort((a, b) => a.start - b.start), [confirmed, drafts]);
 
-  /** Düzenlemeden önce ilgili önerileri onaylı bloğa çevirir: onaylı liste ve yeni kimlikler. */
-  const materialize = (ids: string[]): [Slot[], Map<string, string>] => {
+  /** Düzenlemeden önce ilgili önerileri onaylı bloğa çevirir: onaylı liste, yeni kimlikler ve onaylanan toplantılar. */
+  const materialize = (ids: string[]): [Slot[], Map<string, string>, string[]] => {
     const map = new Map<string, string>();
     const list = (confirmed ?? []).slice();
+    const meetings: string[] = [];
     for (const d of drafts) {
       if (!ids.includes(d.id)) continue;
+      if (d.meeting) meetings.push(d.meeting);
       const c = confirm(d);
       map.set(d.id, c.id);
       list.push(c);
     }
-    return [list, map];
+    return [list, map, meetings];
   };
   const idOf = (map: Map<string, string>, id: string) => map.get(id) ?? id;
 
   const actions: PlanActions = {
     setProject: (b, projectId) => {
-      const [list, map] = materialize([b.id]);
+      const [list, map, meetings] = materialize([b.id]);
       if (projectId && projectId !== NO_PROJECT) rememberRecent(projectId);
-      void save(update(list, idOf(map, b.id), { projectId }), `${projectName(projectId, tags)} olarak kaydedildi`);
+      void save(
+        update(list, idOf(map, b.id), { projectId }),
+        `${projectName(projectId, tags)} olarak kaydedildi`,
+        meetings,
+      );
     },
     setNote: (b, note) => {
-      const [list, map] = materialize([b.id]);
-      void save(update(list, idOf(map, b.id), { note }), "Ad kaydedildi");
+      const [list, map, meetings] = materialize([b.id]);
+      void save(update(list, idOf(map, b.id), { note }), "Ad kaydedildi", meetings);
     },
     approve: (b) => {
-      const [list] = materialize([b.id]);
-      void save(list, "Blok onaylandı");
+      const [list, , meetings] = materialize([b.id]);
+      void save(list, "Blok onaylandı", meetings);
     },
     startSplit: (b) => setSplitting(b.id),
     split: (b, t) => {
       setSplitting(null);
-      const [list, map] = materialize([b.id]);
-      void save(split(list, idOf(map, b.id), snap(t)), `${time(snap(t))}'de bölündü`);
+      const [list, map, meetings] = materialize([b.id]);
+      void save(split(list, idOf(map, b.id), snap(t)), `${time(snap(t))}'de bölündü`, meetings);
     },
     merge: (b, dir) => {
       const i = all.findIndex((x) => x.id === b.id);
       const other = all[dir === "prev" ? i - 1 : i + 1];
       if (!other) return;
-      const [list, map] = materialize([b.id, other.id]);
-      void save(mergeWith(list, idOf(map, b.id), dir), "Bloklar birleşti");
+      const [list, map, meetings] = materialize([b.id, other.id]);
+      void save(mergeWith(list, idOf(map, b.id), dir), "Bloklar birleşti", meetings);
     },
     remove: (b) => {
       if (b.draft) dismiss(b);
       else void save(remove(confirmed ?? [], b.id), "Blok kaldırıldı; yeri boş kalır");
     },
     resize: (b, edge, t) => {
-      const [list, map] = materialize([b.id]);
+      const [list, map, meetings] = materialize([b.id]);
       const next = resize(list, idOf(map, b.id), edge, snap(t), Math.min(Date.now(), dayEnd));
-      void save(next, "Blok değişti");
+      void save(next, "Blok değişti", meetings);
     },
   };
 
