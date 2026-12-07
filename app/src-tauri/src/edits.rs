@@ -109,7 +109,7 @@ impl UndoLog {
     }
 
     /// Kayda arayüzdeki iletisini ekler (kayıt yoksa bir şey yapmaz).
-    fn label(&self, id: u64, label: String) {
+    pub fn label(&self, id: u64, label: String) {
         if let Some(e) = lock(&self.0).list.iter_mut().find(|e| e.id == id) {
             e.label = Some(label);
         }

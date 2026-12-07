@@ -355,6 +355,35 @@ export default function Settings({
                   </SelectContent>
                 </Select>
               </SettingRow>
+              <SettingRow
+                label="URL bağlantıları (kum://)"
+                hint="Apple Kısayollar, Raycast veya Stream Deck’ten Kum’u tek tıkla yönetmek için kopyalayıp kullanabilirsin."
+              >
+                <div className="flex max-w-80 flex-wrap justify-end gap-1.5">
+                  {[
+                    { url: "kum://toggle", label: "Duraklat/Sürdür" },
+                    { url: "kum://pause?minutes=30", label: "30 dk duraklat" },
+                    { url: "kum://assign", label: "Son süreyi ata" },
+                    { url: "kum://timesheet", label: "Zaman çizelgesi" },
+                    { url: "kum://sync", label: "Eşitle" },
+                  ].map((item) => (
+                    <button
+                      key={item.url}
+                      type="button"
+                      title={`${item.url} — kopyalamak için tıkla`}
+                      onClick={() => {
+                        void navigator.clipboard.writeText(item.url).then(
+                          () => toast(`Kopyalandı: ${item.url}`),
+                          () => toast("Panoya kopyalanamadı", { tone: "error" }),
+                        );
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md border bg-card px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                    >
+                      <code className="font-mono text-[10.5px] text-foreground">{item.url}</code>
+                    </button>
+                  ))}
+                </div>
+              </SettingRow>
             </SettingsGroup>
 
             <SettingsGroup id="gorunum" title="Görünüm">

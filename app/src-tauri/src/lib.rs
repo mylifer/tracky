@@ -7,6 +7,7 @@ mod backup;
 mod calendar;
 mod client_report;
 mod commands;
+mod deeplink;
 #[cfg(target_os = "macos")]
 mod dock;
 mod edits;
@@ -540,6 +541,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     if needs_setup || !launched_hidden {
         show_main_window(app.handle());
     }
+    for arg in std::env::args().skip(1) {
+        if arg.starts_with("kum://") {
+            deeplink::handle_url(app.handle(), &arg);
+        }
+    }
     Ok(())
 }
 
@@ -563,8 +569,16 @@ pub fn run() {
     #[cfg(any(target_os = "macos", windows))]
     let builder = builder.plugin(shortcut::plugin());
     let builder = builder
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show_main_window(app);
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            let mut handled = false;
+            for arg in &args {
+                if deeplink::handle_url(app, arg) {
+                    handled = true;
+                }
+            }
+            if !handled {
+                show_main_window(app);
+            }
         }))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
@@ -771,6 +785,13 @@ pub fn run() {
         .expect("Kum başlatılamadı");
 
     app.run(|app, event| {
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        if let RunEvent::Opened { urls } = event {
+            for u in urls {
+                deeplink::handle_url(app, u.as_str());
+            }
+            return;
+        }
         // Pencere kapalıyken Dock simgesine tıklanınca pencereyi göster.
         #[cfg(target_os = "macos")]
         if let RunEvent::Reopen { .. } = event {
