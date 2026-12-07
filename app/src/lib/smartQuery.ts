@@ -63,15 +63,29 @@ export function looksLikeSmartQuery(raw: string): boolean {
     q.includes("fatura") ||
     q.includes("toplanti") ||
     q.includes("en cok") ||
+    q.includes("en az") ||
+    q.includes("verimli") ||
+    q.includes("verimsiz") ||
+    q.includes("derin") ||
+    q.includes("odak") ||
+    q.includes("ritim") ||
+    q.includes("uygulama") ||
+    q.includes("site") ||
+    q.includes("degis") ||
+    q.includes("kiyas") ||
+    q.includes("hangi") ||
     q.includes("bugun") ||
     q.includes("dun") ||
     q.includes("bu hafta") ||
     q.includes("gecen hafta") ||
     q.includes("bu ay") ||
     q.includes("gecen ay") ||
+    q.includes("son 3 ay") ||
     q.includes("bu yil")
   );
 }
+
+const WEEKDAY_NAMES_TR = ["Pazar", "Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi"];
 
 /**
  * ⌘K içinde yerel, sıfır maliyetli Türkçe doğal dil soru-cevap motoru.
@@ -156,7 +170,160 @@ export async function answerSmartQuery(raw: string): Promise<SmartAnswer | null>
     days: daysInMonth(today()),
   };
 
-  // 3. Toplantı sorusu
+  // 3. En verimli / en verimsiz gün analizi ("son 3 ayda en verimli günüm", "en verimsiz gün")
+  if (q.includes("verimli") || q.includes("verimsiz")) {
+    if (q.includes("saat")) {
+      const rhythm = await api.rhythm(period.days).catch(() => null);
+      if (rhythm && rhythm.peakHours.length > 0) {
+        const deepPct = rhythm.totalSeconds > 0 ? Math.round((rhythm.deepSeconds / rhythm.totalSeconds) * 100) : 0;
+        const hrs = rhythm.peakHours
+          .slice(0, 3)
+          .map((h) => `${String(h).padStart(2, "0")}:00`)
+          .join(", ");
+        return {
+          title: `${period.label} en verimli saatlerin`,
+          value: hrs,
+          detail: `Derin odak oranı: %${deepPct} (${formatDuration(rhythm.deepSeconds)})`,
+        };
+      }
+    }
+    const r = await api.report(period.start, period.days, false);
+    const byWd = Array.from({ length: 7 }, () => ({ secs: 0, count: 0 }));
+    for (const d of r.days) {
+      if (d.seconds <= 0) continue;
+      const dt = new Date(d.start);
+      const wd = dt.getDay();
+      byWd[wd].secs += d.seconds;
+      byWd[wd].count += 1;
+    }
+    const ranked = byWd
+      .map((x, wd) => ({ wd, avg: x.count > 0 ? x.secs / x.count : 0, count: x.count }))
+      .filter((x) => x.count > 0)
+      .sort((a, b) => b.avg - a.avg);
+    if (ranked.length > 0) {
+      const wantLeast = q.includes("verimsiz") || q.includes("en az");
+      const pick = wantLeast ? ranked[ranked.length - 1] : ranked[0];
+      const other = wantLeast ? ranked[0] : ranked[ranked.length - 1];
+      return {
+        title: `${period.label} ${wantLeast ? "en düşük tempolu" : "en verimli"} günün`,
+        value: `${WEEKDAY_NAMES_TR[pick.wd]} · ort. ${formatDuration(pick.avg)}`,
+        detail: `${pick.count} günün ortalaması · ${wantLeast ? "En yoğun" : "En sakin"}: ${WEEKDAY_NAMES_TR[other.wd]} (${formatDuration(other.avg)})`,
+      };
+    }
+  }
+
+  // 4. Derin odak / ritim analizi ("derin odak oranım", "odak sürem")
+  if (q.includes("derin") || q.includes("odak") || q.includes("ritim")) {
+    const rhythm = await api.rhythm(period.days).catch(() => null);
+    if (rhythm && rhythm.totalSeconds > 0) {
+      const deepPct = Math.round((rhythm.deepSeconds / rhythm.totalSeconds) * 100);
+      const peak = rhythm.peakHours
+        .slice(0, 2)
+        .map((h) => `${String(h).padStart(2, "0")}:00`)
+        .join("–");
+      return {
+        title: `${period.label} derin çalışma oranı`,
+        value: `%${deepPct} · ${formatDuration(rhythm.deepSeconds)}`,
+        detail: `Toplam ${formatDuration(rhythm.totalSeconds)}${peak ? ` · Zirve saatler: ${peak}` : ""}`,
+      };
+    }
+  }
+
+  // 5. Geçen aya göre değişim / kıyas ("geçen aya göre nasıl", "geçen aya göre değişim")
+  if (
+    (q.includes("gecen ay") && (q.includes("gore") || q.includes("degis") || q.includes("kiyas"))) ||
+    q.includes("aylik degisim")
+  ) {
+    const now = today();
+    const curStart = startOfMonth(now);
+    const prevStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const elapsedDays = Math.max(1, now.getDate());
+    const [curRep, prevRep] = await Promise.all([
+      api.report(isoDate(curStart), elapsedDays, false),
+      api.report(isoDate(prevStart), Math.min(elapsedDays, daysInMonth(prevStart)), false),
+    ]);
+    const diff = curRep.totalSeconds - prevRep.totalSeconds;
+    const pct = prevRep.totalSeconds > 0 ? Math.round((diff / prevRep.totalSeconds) * 100) : null;
+    return {
+      title: `Bu ay vs geçen ay (ilk ${elapsedDays} gün)`,
+      value: `${diff >= 0 ? "+" : "−"}${formatDuration(Math.abs(diff))}${pct !== null ? ` (${pct >= 0 ? "+" : ""}%${pct})` : ""}`,
+      detail: `Bu ay ${formatDuration(curRep.totalSeconds)} · Geçen ay aynı dönem ${formatDuration(prevRep.totalSeconds)}`,
+    };
+  }
+
+  // 6. Hangi müşteri en çok toplantı yiyor
+  if (q.includes("toplanti") && (q.includes("hangi") || q.includes("musteri")) && !matchedClient && !matchedProject) {
+    const [meetings, rep] = await Promise.all([
+      api.meetings(period.start, period.days).catch(() => []),
+      api.report(period.start, period.days, false),
+    ]);
+    const meetByClient = new Map<string, { secs: number; count: number }>();
+    for (const m of meetings.filter((x) => !x.ignored && x.projectId)) {
+      const cid = taxonomy.projectClients[m.projectId!];
+      if (!cid) continue;
+      const d = (Date.parse(m.end) - Date.parse(m.start)) / 1000;
+      if (d <= 0 || d > 8 * 3600) continue;
+      const cur = meetByClient.get(cid) ?? { secs: 0, count: 0 };
+      cur.secs += d;
+      cur.count += 1;
+      meetByClient.set(cid, cur);
+    }
+    const ranked = [...meetByClient.entries()].sort((a, b) => b[1].secs - a[1].secs);
+    if (ranked.length > 0) {
+      const [cid, info] = ranked[0];
+      const cname = taxonomy.clients.find((c) => c.id === cid)?.name ?? "Müşteri";
+      const totalClientSecs = rep.projects
+        .filter((p) => p.id && taxonomy.projectClients[p.id] === cid)
+        .reduce((s, p) => s + p.seconds, 0);
+      const share = totalClientSecs > 0 ? Math.round((info.secs / totalClientSecs) * 100) : null;
+      return {
+        title: `${period.label} en çok toplantı yiyen müşteri`,
+        value: `${cname} · ${formatDuration(info.secs)}`,
+        detail: `${info.count} toplantı${share !== null ? ` · müşteri süresinin %${share}’i` : ""}`,
+      };
+    }
+  }
+
+  // 7. En çok kullanılan uygulama / site
+  if ((q.includes("uygulama") || q.includes("site")) && (q.includes("en cok") || q.includes("hangi"))) {
+    const rep = await api.report(period.start, period.days, q.includes("site"));
+    if (q.includes("site")) {
+      const byDom = new Map<string, number>();
+      for (const w of rep.windows ?? []) {
+        const dom = w.domain?.trim().toLowerCase();
+        if (!dom) continue;
+        const secs = (Date.parse(w.end) - Date.parse(w.start)) / 1000;
+        if (secs > 0) byDom.set(dom, (byDom.get(dom) ?? 0) + secs);
+      }
+      const top = [...byDom.entries()].sort((a, b) => b[1] - a[1]);
+      if (top.length > 0) {
+        const rest = top
+          .slice(1, 3)
+          .map(([d, s]) => `${d} (${formatDuration(s)})`)
+          .join(" · ");
+        return {
+          title: `${period.label} en çok gezilen site`,
+          value: `${top[0][0]} · ${formatDuration(top[0][1])}`,
+          detail: rest ? `Sonrakiler: ${rest}` : undefined,
+        };
+      }
+    } else {
+      const top = rep.apps.filter((a) => a.appId !== "kum.idle").sort((a, b) => b.seconds - a.seconds);
+      if (top.length > 0) {
+        const rest = top
+          .slice(1, 3)
+          .map((a) => `${a.appName} (${formatDuration(a.seconds)})`)
+          .join(" · ");
+        return {
+          title: `${period.label} en çok kullanılan uygulama`,
+          value: `${top[0].appName} · ${formatDuration(top[0].seconds)}`,
+          detail: rest ? `Sonrakiler: ${rest}` : undefined,
+        };
+      }
+    }
+  }
+
+  // 8. Toplantı sorusu
   if (q.includes("toplanti")) {
     const meetings = (await api.meetings(period.start, period.days).catch(() => [])).filter((m) => !m.ignored);
     const filtered = matchedProject

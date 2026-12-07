@@ -931,6 +931,24 @@ pub async fn save_goals(app: AppHandle, goals: Goals) -> CmdResult<()> {
                 })
                 .collect()
         },
+        focus_guard: tracky_core::FocusGuard {
+            enabled: goals.focus_guard.enabled,
+            threshold_minutes: goals.focus_guard.threshold_minutes.clamp(5, 120),
+            work_hours_only: goals.focus_guard.work_hours_only,
+            work_start_hour: goals.focus_guard.work_start_hour.min(23),
+            work_end_hour: goals.focus_guard.work_end_hour.clamp(1, 24),
+            distractors: {
+                let mut seen = std::collections::HashSet::new();
+                goals
+                    .focus_guard
+                    .distractors
+                    .into_iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty() && seen.insert(s.to_lowercase()))
+                    .take(40)
+                    .collect()
+            },
+        },
         ..goals
     };
     lock(&app.state::<Shared>().store)

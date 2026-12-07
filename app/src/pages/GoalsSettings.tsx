@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Plus, X } from "lucide-react";
-import { api, type Goals, type Tag } from "../api";
+import { api, type FocusGuard, type Goals, type Tag } from "../api";
 import { CategorySelect } from "../components/CategorySelect";
 import { ErrorText, SettingRow, SettingsGroup, ToggleRow } from "../components/settings";
 import { Input } from "../components/ui/input";
@@ -180,6 +180,7 @@ export default function GoalsSettings() {
       )}
       <LimitsBlock goals={goals} categories={categories} onChange={save} />
       <ProjectGoalsBlock goals={goals} projects={projects} onChange={save} />
+      <FocusGuardBlock goals={goals} onChange={save} />
       {error && (
         <div className="px-4 py-2">
           <ErrorText>{error}</ErrorText>
@@ -344,5 +345,109 @@ function ProjectGoalsBlock({
         />
       )}
     </div>
+  );
+}
+
+const FOCUS_GUARD_THRESHOLDS = [10, 15, 20, 30, 45, 60];
+const DEFAULT_FOCUS_GUARD: FocusGuard = {
+  enabled: false,
+  thresholdMinutes: 15,
+  workHoursOnly: true,
+  workStartHour: 9,
+  workEndHour: 18,
+  distractors: ["x.com", "twitter.com", "youtube.com", "reddit.com", "instagram.com", "tiktok.com"],
+};
+
+/** Nazik odak koruması: seçili dikkat dağıtıcılarda uzun süre kalınca sessiz bildirim. */
+function FocusGuardBlock({ goals, onChange }: { goals: Goals; onChange: (g: Goals) => void }) {
+  const fg = goals.focusGuard ?? DEFAULT_FOCUS_GUARD;
+  const [draft, setDraft] = useState("");
+  const update = (patch: Partial<FocusGuard>) => onChange({ ...goals, focusGuard: { ...fg, ...patch } });
+
+  function addItem() {
+    const val = draft.trim();
+    if (!val) return;
+    if (fg.distractors.some((d) => d.toLowerCase() === val.toLowerCase())) {
+      setDraft("");
+      return;
+    }
+    update({ distractors: [...fg.distractors, val] });
+    setDraft("");
+  }
+
+  return (
+    <>
+      <ToggleRow
+        label="Nazik odak koruması"
+        hint="Seçtiğin dikkat dağıtıcı uygulama veya sitelerde uzun süre kalınca nazik bir bildirimle hatırlatır."
+        checked={fg.enabled}
+        onChange={(enabled) => update({ enabled })}
+      />
+      {fg.enabled && (
+        <>
+          <SettingRow sub label="Uyarı eşiği" hint="Kesintisiz bu kadar dakika kalınca bildirim gönderilir.">
+            <Select value={String(fg.thresholdMinutes)} onValueChange={(v) => update({ thresholdMinutes: Number(v) })}>
+              <SelectTrigger size="sm" className="w-32" aria-label="Odak koruması eşiği">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent align="end">
+                {FOCUS_GUARD_THRESHOLDS.map((m) => (
+                  <SelectItem key={m} value={String(m)}>
+                    {m} dakika
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </SettingRow>
+          <ToggleRow
+            label="Yalnızca mesai saatlerinde (09:00–18:00)"
+            hint="Akşam ve gece saatlerinde bildirim gösterilmez."
+            checked={fg.workHoursOnly}
+            onChange={(workHoursOnly) => update({ workHoursOnly })}
+          />
+          <div className="space-y-2 px-4 py-2.5 pl-8">
+            <div className="text-xs text-muted-foreground">
+              Dikkat dağıtıcı listesi (uygulama adı, site ya da başlık)
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {fg.distractors.map((d) => (
+                <span
+                  key={d}
+                  className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-muted/50 px-2.5 py-0.5 text-xs"
+                >
+                  <span>{d}</span>
+                  <button
+                    type="button"
+                    aria-label={`${d} kaldır`}
+                    onClick={() => update({ distractors: fg.distractors.filter((x) => x !== d) })}
+                    className="rounded-full p-0.5 text-muted-foreground hover:text-foreground"
+                  >
+                    <X className="size-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+            <div className="flex items-center gap-2">
+              <Input
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    addItem();
+                  }
+                }}
+                placeholder="Örn. youtube.com, x.com, cs2…"
+                className="h-7 max-w-60 text-xs"
+                aria-label="Dikkat dağıtıcı ekle"
+              />
+              <Button type="button" variant="outline" size="sm" className="h-7 px-2.5 text-xs" onClick={addItem}>
+                <Plus className="size-3" /> Ekle
+              </Button>
+            </div>
+          </div>
+        </>
+      )}
+    </>
   );
 }

@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
+import TrayPopover from "./TrayPopover";
 import { ErrorBoundary, installGlobalErrorLogging } from "./components/ErrorBoundary";
 import { TooltipProvider } from "./components/ui/tooltip";
 import "./index.css";
@@ -10,12 +11,12 @@ document.documentElement.classList.toggle("dark", window.matchMedia("(prefers-co
 
 installGlobalErrorLogging();
 
+const isPopover = window.location.hash === "#popover";
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <TooltipProvider>
-      <ErrorBoundary>
-        <App />
-      </ErrorBoundary>
+      <ErrorBoundary>{isPopover ? <TrayPopover /> : <App />}</ErrorBoundary>
     </TooltipProvider>
   </StrictMode>,
 );

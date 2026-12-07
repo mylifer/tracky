@@ -124,6 +124,9 @@ fn apply_theme(app: &AppHandle, theme: &str) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.set_theme(theme);
     }
+    if let Some(popover) = app.get_webview_window("popover") {
+        let _ = popover.set_theme(theme);
+    }
 }
 
 /// Başka cihazdan ayar geldikten sonra: takibin ve pencerenin kullandığı ayarları yeniden
@@ -241,6 +244,19 @@ async fn set_app_icon(app: AppHandle, icon: String) -> Result<(), String> {
 fn refresh_finder_icons() {
     #[cfg(target_os = "macos")]
     dock::refresh_icon_cache(&["Finder", "Dock"]);
+}
+
+/// Menü çubuğu mini panelini kapatır ve ana pencereyi (isteğe bağlı bir sayfayla) açar.
+#[tauri::command]
+fn open_from_popover(app: AppHandle, target: Option<String>) {
+    if let Some(p) = app.get_webview_window("popover") {
+        let _ = p.hide();
+    }
+    if let Some(t) = target {
+        navigate(&app, &t);
+    } else {
+        show_main_window(&app);
+    }
 }
 
 /// macOS'ta sistem izin penceresini gösterir.
@@ -572,6 +588,7 @@ pub fn run() {
             set_theme,
             set_app_icon,
             refresh_finder_icons,
+            open_from_popover,
             commands::get_report,
             commands::list_devices,
             commands::data_health,
@@ -728,6 +745,12 @@ pub fn run() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
+            }
+            if window.label() == "popover" {
+                if let WindowEvent::Focused(false) = event {
+                    let _ = window.hide();
+                }
+                return;
             }
             if let WindowEvent::Focused(true) = event {
                 let app = window.app_handle();

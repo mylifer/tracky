@@ -628,6 +628,16 @@ export type Goals = {
   projectGoals: ProjectGoal[];
   /** Cuma bu saatte aktarılmamış günler hatırlatılır (gece yarısından dakika); `null` = kapalı. */
   exportReminderAt: number | null;
+  /** Nazik odak koruması: seçili dikkat dağıtıcılarda uzun süre kalınca nazik bildirim. */
+  focusGuard?: FocusGuard;
+};
+export type FocusGuard = {
+  enabled: boolean;
+  thresholdMinutes: number;
+  workHoursOnly: boolean;
+  workStartHour: number;
+  workEndHour: number;
+  distractors: string[];
 };
 export type ProjectGoal = { projectId: string; minutes: number };
 export type CategoryLimit = { categoryId: string; minutes: number };
@@ -734,6 +744,7 @@ export const api = {
   setTheme: (theme: "system" | "light" | "dark") => invoke<void>("set_theme", { theme }),
   setAppIcon: (icon: AppIcon) => invoke<void>("set_app_icon", { icon }),
   refreshFinderIcons: () => invoke<void>("refresh_finder_icons"),
+  openFromPopover: (target?: string | null) => invoke<void>("open_from_popover", { target: target ?? null }),
   setPaused: (paused: boolean) => invoke<void>("set_paused", { paused }),
   /** `null`: yarına kadar. */
   pauseFor: (minutes: number | null) => invoke<void>("pause_for", { minutes }),
