@@ -45,6 +45,13 @@ const ADDRESS_MAX_NODES: usize = 300;
 const ADDRESS_MAX_DEPTH: u32 = 14;
 const ADDRESS_BUDGET: Duration = Duration::from_millis(150);
 
+/// Düz uygulama adı döndüren uygulamalarda (Claude, WhatsApp, Slack, Notion…) aktif sohbet/belge
+/// başlığını okumak için erişilebilirlik ağacı sınırları (mesaj gövdesine inilmez).
+const HEADING_MAX_NODES: usize = 160;
+const HEADING_MAX_DEPTH: u32 = 10;
+const HEADING_BUDGET: Duration = Duration::from_millis(25);
+const HEADING_CACHE_TTL: Duration = Duration::from_secs(2);
+
 /// Ekran kilitli / ekran koruyucu açıkken öne gelen sistem süreçleri.
 const IGNORED_BUNDLES: &[&str] = &["com.apple.loginwindow", "com.apple.ScreenSaver.Engine"];
 /// Kısa süreliğine öne gelen sistem panelleri (Denetim Merkezi, Bildirim Merkezi, Dock...).
@@ -145,8 +152,28 @@ const KEEP_AWAKE_TOOLS: &[&str] = &[
 const ON_SCREEN_WINDOWS: u32 = (1 << 0) | (1 << 4);
 
 #[derive(Debug, Default)]
+struct HeadingCache {
+    last: Option<(String, Instant, Option<String>)>,
+}
+
+impl HeadingCache {
+    fn get(&mut self, app_id: &str, read: impl FnOnce() -> Option<String>) -> Option<String> {
+        if let Some((cached_id, at, value)) = &self.last
+            && cached_id == app_id
+            && at.elapsed() < HEADING_CACHE_TTL
+        {
+            return value.clone();
+        }
+        let value = read();
+        self.last = Some((app_id.to_string(), Instant::now(), value.clone()));
+        value
+    }
+}
+
+#[derive(Debug, Default)]
 pub struct SystemProvider {
     addresses: AddressCache,
+    headings: HeadingCache,
     /// Son okunan gerçek pencere; sistem paneli öndeyken bu sürer.
     last: Option<ActiveWindow>,
 }
@@ -164,8 +191,9 @@ impl ActivityProvider for SystemProvider {
         &mut self,
         read_title: &dyn Fn(&str) -> bool,
     ) -> Result<Option<ActiveWindow>, PlatformError> {
-        let observed =
-            objc2::rc::autoreleasepool(|_| active_window(read_title, &mut self.addresses));
+        let observed = objc2::rc::autoreleasepool(|_| {
+            active_window(read_title, &mut self.addresses, &mut self.headings)
+        });
         match observed {
             Ok(Focus::Overlay) => Ok(self.last.clone()),
             Ok(Focus::Window(window)) => {
@@ -439,6 +467,7 @@ enum Focus {
 fn active_window(
     read_title: &dyn Fn(&str) -> bool,
     addresses: &mut AddressCache,
+    headings: &mut HeadingCache,
 ) -> Result<Focus, PlatformError> {
     if !is_trusted() {
         return Err(PlatformError::PermissionDenied);
@@ -473,12 +502,20 @@ fn active_window(
 
     // Başlığı okunmayan uygulamanın (gizlilik) adresi de okunmaz.
     let readable = read_title(&app_id);
-    let title = if readable {
+    let mut title = if readable {
         window_title(&app)?
     } else {
         String::new()
     };
-    let url = if readable && tracky_core::browser::is_browser(&app_id) {
+    let is_browser = tracky_core::browser::is_browser(&app_id);
+    if readable
+        && !is_browser
+        && is_generic_title(&title, &app_name)
+        && let Some(heading) = headings.get(&app_id, || document_heading(&app, &app_name))
+    {
+        title = heading;
+    }
+    let url = if readable && is_browser {
         addresses.get(&app_id, &title, || browser_address(&app))
     } else {
         None
@@ -590,6 +627,136 @@ fn title_of(window: &CFType) -> Result<Option<String>, PlatformError> {
         .and_then(|t| t.downcast::<CFString>())
         .map(|t| t.to_string())
         .filter(|t| !t.is_empty()))
+}
+
+/// Pencere başlığı boşsa ya da yalnızca uygulama adının kendisiyse (örn. "Claude", "WhatsApp")
+/// içerideki aktif sohbet/belge başlığını aramaya değer.
+fn is_generic_title(title: &str, app_name: &str) -> bool {
+    let t = title.trim();
+    t.is_empty() || t.eq_ignore_ascii_case(app_name.trim())
+}
+
+/// UI düğme/menü metinlerini gerçek sohbet/belge başlığından ayırır.
+fn clean_heading_candidate(raw: &str, app_name: &str) -> Option<String> {
+    let s = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let len = s.chars().count();
+    if !(2..=120).contains(&len) {
+        return None;
+    }
+    if s.eq_ignore_ascii_case(app_name.trim()) {
+        return None;
+    }
+    let lower = s.to_lowercase();
+    const NOISE: &[&str] = &[
+        "yeni sohbet",
+        "new chat",
+        "ara",
+        "search",
+        "sohbetler",
+        "chats",
+        "ayarlar",
+        "settings",
+        "ana sayfa",
+        "home",
+        "mesajlar",
+        "messages",
+        "projeler",
+        "projects",
+        "bildirimler",
+        "notifications",
+        "kapat",
+        "close",
+        "geri",
+        "back",
+        "ileri",
+        "forward",
+    ];
+    if NOISE.contains(&lower.as_str()) {
+        return None;
+    }
+    // Yalnızca rakam, saat (14:30) ya da noktalama ise başlık değildir.
+    if !s.chars().any(|c| c.is_alphabetic()) {
+        return None;
+    }
+    Some(s)
+}
+
+fn element_text(element: &CFType) -> Option<String> {
+    for attr in ["AXTitle", "AXValue", "AXDescription"] {
+        if let Some(s) = string_attribute(element, attr) {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Düz başlık veren uygulamalarda (Claude, WhatsApp, Slack, Notion, Notlar…) yalnızca üst
+/// başlık öğelerinden (`AXWebArea.AXTitle`, `AXHeading`, `AXToolbar` başlığı) aktif sohbet
+/// ya da belge adını okur; mesaj gövdelerine (`AXTextArea`) inmez.
+fn document_heading(app: &CFType, app_name: &str) -> Option<String> {
+    let window = ["AXFocusedWindow", "AXMainWindow"]
+        .into_iter()
+        .find_map(|name| attribute(app, name).ok().flatten())?;
+    let started = Instant::now();
+    let mut queue = VecDeque::from([(window, 0u32, false)]);
+    let mut visited = 0;
+    let mut heading_candidate: Option<String> = None;
+    let mut toolbar_candidate: Option<String> = None;
+
+    while let Some((element, depth, in_toolbar)) = queue.pop_front() {
+        visited += 1;
+        if visited > HEADING_MAX_NODES || started.elapsed() > HEADING_BUDGET {
+            break;
+        }
+        let role = string_attribute(&element, "AXRole");
+        match role.as_deref() {
+            Some("AXTextArea" | "AXMenuBar" | "AXMenu") => continue,
+            Some("AXWebArea") => {
+                if let Some(t) = string_attribute(&element, "AXTitle")
+                    && let Some(clean) = clean_heading_candidate(&t, app_name)
+                {
+                    return Some(clean);
+                }
+            }
+            Some("AXHeading") if heading_candidate.is_none() => {
+                if let Some(t) = element_text(&element)
+                    && let Some(clean) = clean_heading_candidate(&t, app_name)
+                {
+                    heading_candidate = Some(clean);
+                    continue;
+                }
+                for child in children(&element).into_iter().take(4) {
+                    if let Some(t) = element_text(&child)
+                        && let Some(clean) = clean_heading_candidate(&t, app_name)
+                    {
+                        heading_candidate = Some(clean);
+                        break;
+                    }
+                }
+                continue;
+            }
+            Some("AXStaticText" | "AXButton") if in_toolbar && toolbar_candidate.is_none() => {
+                if let Some(t) = element_text(&element)
+                    && let Some(clean) = clean_heading_candidate(&t, app_name)
+                {
+                    toolbar_candidate = Some(clean);
+                }
+                continue;
+            }
+            _ => {}
+        }
+        if depth >= HEADING_MAX_DEPTH {
+            continue;
+        }
+        let next_toolbar = in_toolbar || role.as_deref() == Some("AXToolbar");
+        for child in children(&element) {
+            queue.push_back((child, depth + 1, next_toolbar));
+        }
+    }
+    heading_candidate.or(toolbar_candidate)
 }
 
 /// `AXWindows` dizisinin ilk öğesi (öndeki pencere).
@@ -864,4 +1031,31 @@ fn png_of(image: &objc2_app_kit::NSImage, px: u32) -> Option<Vec<u8>> {
         rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
     }?;
     Some(data.to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generic_titles_are_detected() {
+        assert!(is_generic_title("", "Claude"));
+        assert!(is_generic_title("  ", "Claude"));
+        assert!(is_generic_title("Claude", "Claude"));
+        assert!(is_generic_title("claude", "Claude"));
+        assert!(!is_generic_title("Trumore Tasarım — Claude", "Claude"));
+    }
+
+    #[test]
+    fn heading_candidates_filter_ui_chrome_and_keep_real_titles() {
+        assert_eq!(
+            clean_heading_candidate("  Trumore   Sprint Planı  ", "Claude"),
+            Some("Trumore Sprint Planı".into())
+        );
+        assert_eq!(clean_heading_candidate("Claude", "Claude"), None);
+        assert_eq!(clean_heading_candidate("Yeni sohbet", "Claude"), None);
+        assert_eq!(clean_heading_candidate("Search", "WhatsApp"), None);
+        assert_eq!(clean_heading_candidate("14:30", "WhatsApp"), None);
+        assert_eq!(clean_heading_candidate("a", "WhatsApp"), None);
+    }
 }
