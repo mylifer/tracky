@@ -10,7 +10,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { api, type Tag } from "../api";
-import { addDays, parseIsoDate, today } from "../lib/dates";
+import { addDays, parseIsoDate } from "../lib/dates";
 import { friendlyError, notifyChanged, notifyUndone, toast } from "../lib/feedback";
 import { announceAssigned, announcePlanChanged, draw, fromApi, toApi } from "../lib/plan";
 import { fold } from "../lib/search";
@@ -79,7 +79,7 @@ export function CommandPalette({
   const list = useRef<HTMLDivElement>(null);
 
   const smartAction = useMemo(
-    () => (open ? parseSmartAction(query, projects, today(), defaultDay) : null),
+    () => (open ? parseSmartAction(query, projects, new Date(), defaultDay) : null),
     [open, query, projects, defaultDay],
   );
 

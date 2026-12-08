@@ -7,6 +7,7 @@ import {
   ExternalLink,
   FileSpreadsheet,
   Inbox,
+  Laptop,
   Pause,
   Pin,
   Play,
@@ -560,6 +561,33 @@ export default function TrayPopover() {
           </div>
         )}
       </div>
+
+      {/* Başka cihazlarda son birkaç dakikadaki aktif çalışma */}
+      {tracking?.otherDevices && tracking.otherDevices.length > 0 && (
+        <div className="mt-1.5 space-y-1">
+          {tracking.otherDevices.slice(0, 2).map((d) => (
+            <div
+              key={d.deviceId}
+              className="flex items-center gap-1.5 rounded-md border border-border/50 bg-muted/30 px-2 py-1 text-[11px]"
+              title={`${d.deviceName} · ${d.projectName ?? d.appName}`}
+            >
+              <Laptop className="size-3 shrink-0 text-muted-foreground" />
+              <span className="shrink-0 font-medium">{d.deviceName}</span>
+              <span className="text-muted-foreground">·</span>
+              {d.projectName ? (
+                <span className="flex min-w-0 items-center gap-1 truncate">
+                  {d.projectColor !== null && (
+                    <i className="size-1.5 shrink-0 rounded-full" style={{ background: `var(--c${d.projectColor})` }} />
+                  )}
+                  <span className="truncate">{d.projectName}</span>
+                </span>
+              ) : (
+                <span className="min-w-0 truncate text-muted-foreground">{d.appName}</span>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Bugünün en çok çalışılan 3 projesi (onaylı zaman bloklarından) */}
       {topProjects.length > 0 ? (

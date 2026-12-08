@@ -28,6 +28,8 @@ pub struct Status {
     pub sticky_project_id: Option<String>,
     /// Sabit proje oturumunun başlangıç zamanı (menü çubuğundan zaman bloğu kaydetmek için).
     pub sticky_started_at: Option<DateTime<Utc>>,
+    /// Başka cihazlarda son birkaç dakikada etkinliği görülen oturumlar.
+    pub other_devices: Vec<tracky_core::store::RemoteActivity>,
     /// macOS Erişilebilirlik izni eksik ya da geri alınmış.
     pub needs_permission: bool,
     pub error: Option<String>,
@@ -447,6 +449,7 @@ fn run(
         let totals = store.app_totals(day_start, now).unwrap_or_default();
         let day_end = local_midnight(today.checked_add_days(Days::new(1)).unwrap_or(today));
         let plan_seconds = today_plan_seconds(&store, day_start, day_end);
+        let other_devices = store.other_active_devices(now, 5 * 60).unwrap_or_default();
         let project = tracker
             .current()
             .and_then(|s| current_project(&store, s, tracker.sticky_project(), now));
@@ -497,6 +500,7 @@ fn run(
             today_plan_seconds: plan_seconds,
             sticky_project_id: tracker.sticky_project().map(str::to_string),
             sticky_started_at: tracker.sticky_started_at(),
+            other_devices,
             needs_permission: !tracky_platform::permissions().all_granted(),
             error: outcome.error,
             paused_until: pause_until.filter(|_| tracker.privacy().paused),

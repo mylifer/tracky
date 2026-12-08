@@ -72,6 +72,19 @@ pub fn older_version(a: &str, b: &str) -> bool {
     }
 }
 
+/// Başka bir bilgisayarda son birkaç dakikada kaydedilmiş aktif çalışma özeti.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteActivity {
+    pub device_id: String,
+    pub device_name: String,
+    pub model: String,
+    pub app_name: String,
+    pub project_name: Option<String>,
+    pub project_color: Option<u8>,
+    pub last_seen: DateTime<Utc>,
+}
+
 impl Store {
     /// Bu bilgisayarı adıyla kaydeder; zaten kayıtlıysa (adı başka yerden verilmiş olabilir)
     /// adına dokunmaz, yalnızca modelini ve görselini günceller (boş gelen değer kayıtlıyı
@@ -245,6 +258,84 @@ impl Store {
             }
         }
         Ok(out)
+    }
+
+    /// Başka cihazlarda `within_secs` saniye içinde son etkinliği görülen en güncel oturumlar.
+    pub fn other_active_devices(
+        &self,
+        now: DateTime<Utc>,
+        within_secs: i64,
+    ) -> Result<Vec<RemoteActivity>> {
+        let cutoff = super::ms(now - chrono::Duration::seconds(within_secs.max(1)));
+        let own = self.device_id.to_string();
+        let mut stmt = self.conn.prepare(
+            "SELECT device_id, id, app_id, app_name, title, url, domain, started_at, ended_at,
+                    category_id, project_id, passive
+             FROM sessions
+             WHERE deleted_at IS NULL AND device_id != ?1 AND ended_at >= ?2 AND app_id != ?3
+             ORDER BY ended_at DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![own, cutoff, crate::model::IDLE_APP_ID], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    crate::model::Session {
+                        id: uuid::Uuid::parse_str(&r.get::<_, String>(1)?)
+                            .unwrap_or_else(|_| uuid::Uuid::nil()),
+                        app_id: r.get(2)?,
+                        app_name: r.get(3)?,
+                        title: r.get(4)?,
+                        url: r.get(5)?,
+                        domain: r.get(6)?,
+                        started_at: super::from_ms(r.get(7)?),
+                        ended_at: super::from_ms(r.get(8)?),
+                        category_id: r.get(9)?,
+                        project_id: r.get(10)?,
+                        block_from: None,
+                        passive: r.get::<_, i64>(11)? != 0,
+                    },
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut latest: Vec<(String, crate::model::Session)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (dev, s) in rows {
+            if seen.insert(dev.clone()) {
+                latest.push((dev, s));
+            }
+        }
+        let ids: Vec<String> = latest.iter().map(|(d, _)| d.clone()).collect();
+        let names = self.resolve_names(&ids)?;
+        let tags = self.tags()?;
+        let classifier = crate::classify::Classifier::new(&tags, &self.rules()?);
+        let tag_by_id: HashMap<&str, &crate::classify::Tag> =
+            tags.iter().map(|t| (t.id.as_str(), t)).collect();
+
+        Ok(latest
+            .into_iter()
+            .map(|(dev, s)| {
+                let info = names.get(&dev);
+                let proj = classifier
+                    .classify(&s)
+                    .project
+                    .and_then(|pid| tag_by_id.get(pid.as_str()).copied());
+                RemoteActivity {
+                    device_name: info
+                        .map(|i| i.name.clone())
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| "Diğer cihaz".into()),
+                    model: info.map(|i| i.model.clone()).unwrap_or_default(),
+                    device_id: dev,
+                    app_name: s.app_name,
+                    project_name: proj.map(|t| t.name.clone()),
+                    project_color: proj.map(|t| t.color),
+                    last_seen: s.ended_at,
+                }
+            })
+            .collect())
     }
 
     /// [`Store::report`]; `device` verilirse yalnızca o bilgisayarın kaydettiği süre. Aralıkta

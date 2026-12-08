@@ -25,6 +25,15 @@ export type Current = {
   /** Şu anki oturumun projesi (kurala ya da elle atamaya göre) ve bugünkü süresi. */
   project: { id: string; name: string; color: number; secondsToday: number } | null;
 };
+export type RemoteActivity = {
+  deviceId: string;
+  deviceName: string;
+  model: string;
+  appName: string;
+  projectName: string | null;
+  projectColor: number | null;
+  lastSeen: string;
+};
 export type TrackingStatus = {
   paused: boolean;
   current: Current | null;
@@ -35,6 +44,8 @@ export type TrackingStatus = {
   stickyProjectId?: string | null;
   /** Sabit proje oturumunun başlangıç zamanı (ISO). */
   stickyStartedAt?: string | null;
+  /** Başka cihazlarda son birkaç dakikada etkinliği görülen oturumlar. */
+  otherDevices?: RemoteActivity[];
   needsPermission: boolean;
   error: string | null;
   /** Süreli duraklatmanın bitişi. */
