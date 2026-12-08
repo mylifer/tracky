@@ -980,13 +980,22 @@ pub async fn save_goals(app: AppHandle, goals: Goals) -> CmdResult<()> {
 }
 
 /// Devam eden (anlık) oturumu verilen projeye atar (`None`: kurallara döner, `NO_PROJECT`: projesiz).
+/// `retro_minutes` verilirse son o kadar dakikadaki oturumlar da aynı projeye atanır.
 /// Süren oturum varsa `true`, yoksa `false` döner.
 #[tauri::command]
-pub async fn assign_current_project(app: AppHandle, project_id: Option<String>) -> CmdResult<bool> {
+pub async fn assign_current_project(
+    app: AppHandle,
+    project_id: Option<String>,
+    retro_minutes: Option<u32>,
+) -> CmdResult<bool> {
     let (reply, rx) = std::sync::mpsc::sync_channel(1);
     app.state::<crate::Worker>()
         .tx
-        .send(Command::AssignCurrent { project_id, reply })
+        .send(Command::AssignCurrent {
+            project_id,
+            retro_minutes,
+            reply,
+        })
         .map_err(err)?;
     tauri::async_runtime::spawn_blocking(move || {
         rx.recv_timeout(std::time::Duration::from_secs(5))
@@ -994,6 +1003,16 @@ pub async fn assign_current_project(app: AppHandle, project_id: Option<String>) 
     })
     .await
     .map_err(err)?
+}
+
+/// Menü çubuğundan zaman bloğu kaydedilince sonraki bloğun başlangıcını `at`'e taşır.
+#[tauri::command]
+pub fn advance_sticky_start(app: AppHandle, at: String) -> CmdResult<()> {
+    let at = parse_time(&at)?;
+    app.state::<crate::Worker>()
+        .tx
+        .send(Command::AdvanceStickyStart(at))
+        .map_err(err)
 }
 
 /// Tüm kayıtları İndirilenler klasörüne CSV olarak yazar ve dosyayı gösterir.

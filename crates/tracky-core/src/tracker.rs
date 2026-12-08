@@ -69,6 +69,9 @@ pub struct Tracker<P: ActivityProvider> {
     /// Menü çubuğundan elle seçilen proje: duraklatılana, boşta kalınana ya da temizlenene kadar
     /// açılan tüm yeni oturumlara da otomatik atanır.
     sticky_project: Option<String>,
+    /// Sabit proje oturumunun başlangıç anı (geriye dönük ekleme yapılırsa geri çekilir,
+    /// menü çubuğundan zaman bloğu kaydedilince ileri alınır).
+    sticky_started_at: Option<DateTime<Utc>>,
     /// `sticky_project` zaten atanmış olan son oturum (aynı oturuma her flush'ta tekrar yazılmaz).
     sticky_assigned: Option<Uuid>,
 }
@@ -121,6 +124,7 @@ impl<P: ActivityProvider> Tracker<P> {
             watching: Watching::default(),
             calls: CallRecorder::default(),
             sticky_project: None,
+            sticky_started_at: None,
             sticky_assigned: None,
         }
     }
@@ -152,6 +156,7 @@ impl<P: ActivityProvider> Tracker<P> {
         if privacy.paused {
             self.watching = Watching::default();
             self.sticky_project = None;
+            self.sticky_started_at = None;
             self.sticky_assigned = None;
         }
         self.engine.set_max_away(privacy.max_away());
@@ -162,12 +167,42 @@ impl<P: ActivityProvider> Tracker<P> {
         self.sticky_project.as_deref()
     }
 
+    pub fn sticky_started_at(&self) -> Option<DateTime<Utc>> {
+        self.sticky_started_at
+    }
+
     /// Menü çubuğundan seçilen projeyi sabitler (`None` ya da `NO_PROJECT` sabitlemeyi kaldırır).
-    pub fn set_sticky_project(&mut self, project_id: Option<String>) {
+    pub fn set_sticky_project(
+        &mut self,
+        project_id: Option<String>,
+        started_at: Option<DateTime<Utc>>,
+    ) {
         let next = project_id.filter(|id| id != crate::classify::NO_PROJECT);
-        if self.sticky_project != next {
-            self.sticky_project = next;
-            self.sticky_assigned = None;
+        match next {
+            Some(pid) => {
+                if self.sticky_project.as_deref() != Some(pid.as_str()) {
+                    self.sticky_project = Some(pid);
+                    self.sticky_started_at = started_at;
+                    self.sticky_assigned = None;
+                } else if let Some(s) = started_at {
+                    self.sticky_started_at = Some(match self.sticky_started_at {
+                        Some(cur) => cur.min(s),
+                        None => s,
+                    });
+                }
+            }
+            None => {
+                self.sticky_project = None;
+                self.sticky_started_at = None;
+                self.sticky_assigned = None;
+            }
+        }
+    }
+
+    /// Menü çubuğundan zaman bloğu kaydedilince sonraki bloğun başlangıcını `at`'e taşır.
+    pub fn advance_sticky_start(&mut self, at: DateTime<Utc>) {
+        if self.sticky_project.is_some() {
+            self.sticky_started_at = Some(at);
         }
     }
 
@@ -299,6 +334,7 @@ impl<P: ActivityProvider> Tracker<P> {
         if self.privacy.paused || had_away || obs.idle >= self.idle_threshold_secs {
             if self.sticky_project.is_some() {
                 self.sticky_project = None;
+                self.sticky_started_at = None;
                 self.sticky_assigned = None;
                 outcome.changed = true;
             }
@@ -408,6 +444,7 @@ impl<P: ActivityProvider> Tracker<P> {
             Ok(_) => self.sticky_assigned = Some(id),
             Err(crate::store::StoreError::Invalid(_)) => {
                 self.sticky_project = None;
+                self.sticky_started_at = None;
                 self.sticky_assigned = None;
             }
             Err(_) => {}
@@ -1015,9 +1052,17 @@ mod tests {
         // 0..3: Code başlar, proje sabitlenir.
         tracker.tick(&store, t0);
         let code_id = tracker.flush_current(&store).unwrap().unwrap();
-        tracker.set_sticky_project(Some(proj.id.clone()));
+        tracker.set_sticky_project(Some(proj.id.clone()), Some(t0));
         store.set_project_for(&[code_id], Some(&proj.id)).unwrap();
         tracker.mark_sticky_assigned(code_id);
+        assert_eq!(tracker.sticky_started_at(), Some(t0));
+        // Aynı projede geriye dönük ekleme başlangıcı geri çeker.
+        let earlier = t0 - Duration::minutes(15);
+        tracker.set_sticky_project(Some(proj.id.clone()), Some(earlier));
+        assert_eq!(tracker.sticky_started_at(), Some(earlier));
+        // Blok kaydedilince başlangıç ileri alınır.
+        tracker.advance_sticky_start(t0 + Duration::seconds(5));
+        assert_eq!(tracker.sticky_started_at(), Some(t0 + Duration::seconds(5)));
 
         for i in 1..9 {
             tracker.tick(&store, t0 + Duration::seconds(i));
@@ -1036,7 +1081,7 @@ mod tests {
         // 79..82: Notes'ta tekrar sabitle, ardından duraklat -> sabitleme kalkmalı.
         tracker.tick(&store, t0 + Duration::seconds(79));
         let notes_id = tracker.flush_current(&store).unwrap().unwrap();
-        tracker.set_sticky_project(Some(proj.id.clone()));
+        tracker.set_sticky_project(Some(proj.id.clone()), Some(t0 + Duration::seconds(79)));
         store.set_project_for(&[notes_id], Some(&proj.id)).unwrap();
         tracker.mark_sticky_assigned(notes_id);
         tracker.tick(&store, t0 + Duration::seconds(80));

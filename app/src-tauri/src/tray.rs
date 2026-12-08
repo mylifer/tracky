@@ -503,6 +503,7 @@ mod tests {
         s.current = Some(Current {
             app_name: "Visual Studio Code Insiders".into(),
             title: String::new(),
+            started_at: chrono::Utc::now(),
             app_seconds_today: 23 * 60,
             project: None,
         });
@@ -516,6 +517,7 @@ mod tests {
         let mut current = Current {
             app_name: "Code".into(),
             title: "main.rs".into(),
+            started_at: chrono::Utc::now(),
             app_seconds_today: 23 * 60,
             project: Some(CurrentProject {
                 id: "p".into(),
