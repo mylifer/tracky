@@ -709,6 +709,7 @@ pub async fn save_plan(
         to,
         blocks: previous,
     });
+    let _ = app.state::<crate::Worker>().tx.send(Command::Refresh);
     Ok(Edited::new(changed.max(1), record(&app, ops)))
 }
 

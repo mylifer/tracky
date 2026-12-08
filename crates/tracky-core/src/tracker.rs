@@ -66,6 +66,11 @@ pub struct Tracker<P: ActivityProvider> {
     idle_threshold_secs: u64,
     watching: Watching,
     calls: CallRecorder,
+    /// Menü çubuğundan elle seçilen proje: duraklatılana, boşta kalınana ya da temizlenene kadar
+    /// açılan tüm yeni oturumlara da otomatik atanır.
+    sticky_project: Option<String>,
+    /// `sticky_project` zaten atanmış olan son oturum (aynı oturuma her flush'ta tekrar yazılmaz).
+    sticky_assigned: Option<Uuid>,
 }
 
 /// Girdisiz izleme: ekran bir video ya da görüşme için uyanık tutulurken geçen süre etkinlik
@@ -115,6 +120,8 @@ impl<P: ActivityProvider> Tracker<P> {
             idle_threshold_secs,
             watching: Watching::default(),
             calls: CallRecorder::default(),
+            sticky_project: None,
+            sticky_assigned: None,
         }
     }
 
@@ -144,9 +151,29 @@ impl<P: ActivityProvider> Tracker<P> {
     pub fn set_privacy(&mut self, privacy: PrivacySettings) {
         if privacy.paused {
             self.watching = Watching::default();
+            self.sticky_project = None;
+            self.sticky_assigned = None;
         }
         self.engine.set_max_away(privacy.max_away());
         self.privacy = privacy;
+    }
+
+    pub fn sticky_project(&self) -> Option<&str> {
+        self.sticky_project.as_deref()
+    }
+
+    /// Menü çubuğundan seçilen projeyi sabitler (`None` ya da `NO_PROJECT` sabitlemeyi kaldırır).
+    pub fn set_sticky_project(&mut self, project_id: Option<String>) {
+        let next = project_id.filter(|id| id != crate::classify::NO_PROJECT);
+        if self.sticky_project != next {
+            self.sticky_project = next;
+            self.sticky_assigned = None;
+        }
+    }
+
+    /// Sabit projenin mevcut oturuma zaten uygulandığını işaretler (`AssignCurrent` sonrası).
+    pub fn mark_sticky_assigned(&mut self, id: Uuid) {
+        self.sticky_assigned = Some(id);
     }
 
     pub fn current(&self) -> Option<&Session> {
@@ -262,22 +289,32 @@ impl<P: ActivityProvider> Tracker<P> {
             }
             outcome.changed = true;
         }
+        let mut had_away = false;
         if let Some(away) = self.engine.take_away() {
             save(store, &away, &mut outcome);
             outcome.changed = true;
+            had_away = true;
         }
-        // Duraklatılmışken geçen süre boşta sayılmaz.
-        if self.privacy.paused {
-            self.engine.forget_away(now);
+        // Duraklatılmışken ya da boşta/uzakta kalınca sabit proje kendiliğinden biter.
+        if self.privacy.paused || had_away || obs.idle >= self.idle_threshold_secs {
+            if self.sticky_project.is_some() {
+                self.sticky_project = None;
+                self.sticky_assigned = None;
+                outcome.changed = true;
+            }
+            if self.privacy.paused {
+                self.engine.forget_away(now);
+            }
         }
         self.record_calls(store, now, obs.calls, obs.call_idle, &mut outcome);
 
         self.ticks = self.ticks.wrapping_add(1);
         if self.ticks.is_multiple_of(FLUSH_EVERY)
-            && let Some(current) = self.engine.current()
+            && let Some(current) = self.engine.current().cloned()
         {
-            save(store, current, &mut outcome);
+            save(store, &current, &mut outcome);
             self.flushed = Some(current.id);
+            self.apply_sticky(store, current.id);
         }
         outcome
     }
@@ -337,7 +374,10 @@ impl<P: ActivityProvider> Tracker<P> {
     ) {
         let still_running = self.engine.current().map(|s| s.id) == before;
         match closed {
-            Some(closed) => save(store, &closed, outcome),
+            Some(closed) => {
+                save(store, &closed, outcome);
+                self.apply_sticky(store, closed.id);
+            }
             None if !still_running && before.is_some() && self.flushed == before => {
                 if let Some(id) = before
                     && let Err(e) = store.delete_session(&id)
@@ -349,6 +389,28 @@ impl<P: ActivityProvider> Tracker<P> {
         }
         if !still_running {
             self.flushed = None;
+            if self.sticky_assigned == before {
+                self.sticky_assigned = None;
+            }
+        }
+    }
+
+    /// Sabit proje varsa bu oturuma ilk kez diske yazıldığında uygular. Proje silindiyse
+    /// sabitlemeyi sessizce kaldırır.
+    fn apply_sticky(&mut self, store: &Store, id: Uuid) {
+        if self.sticky_assigned == Some(id) {
+            return;
+        }
+        let Some(pid) = self.sticky_project.clone() else {
+            return;
+        };
+        match store.set_project_for(&[id], Some(&pid)) {
+            Ok(_) => self.sticky_assigned = Some(id),
+            Err(crate::store::StoreError::Invalid(_)) => {
+                self.sticky_project = None;
+                self.sticky_assigned = None;
+            }
+            Err(_) => {}
         }
     }
 }
@@ -901,5 +963,111 @@ mod tests {
             store.session_project(first_id).unwrap().as_deref(),
             Some(proj.id.as_str())
         );
+    }
+
+    #[test]
+    fn sticky_project_continues_across_windows_until_idle_or_pause() {
+        let store = Store::open_in_memory().unwrap();
+        let proj = crate::classify::Tag {
+            id: "sd-app".into(),
+            kind: crate::classify::TagKind::Project,
+            name: "SD App".into(),
+            color: 1,
+        };
+        store.upsert_tag(&proj, 0).unwrap();
+
+        let config = EngineConfig {
+            idle_threshold: Duration::seconds(60),
+            min_session: Duration::seconds(2),
+            ..EngineConfig::default()
+        };
+        // 3s Code -> 3s Slack -> 3s Chrome -> idle (65s) -> 3s Mail -> 3s Notes (paused) -> 3s Term
+        let windows = vec![
+            win("Code"),
+            win("Code"),
+            win("Code"),
+            win("Slack"),
+            win("Slack"),
+            win("Slack"),
+            win("Chrome"),
+            win("Chrome"),
+            win("Chrome"),
+            win("Chrome"), // idle tick
+            win("Mail"),
+            win("Mail"),
+            win("Mail"),
+            win("Notes"),
+            win("Notes"),
+            win("Notes"),
+            win("Term"),
+            win("Term"),
+            win("Term"),
+        ];
+        let mut idles = vec![0; windows.len()];
+        idles[9] = 65; // idle >= 60s
+        let mut tracker = Tracker::new(
+            Script(windows.into(), idles.into()),
+            config,
+            PrivacySettings::default(),
+        );
+        let t0 = Utc.timestamp_opt(1_700_000_000, 0).unwrap();
+
+        // 0..3: Code başlar, proje sabitlenir.
+        tracker.tick(&store, t0);
+        let code_id = tracker.flush_current(&store).unwrap().unwrap();
+        tracker.set_sticky_project(Some(proj.id.clone()));
+        store.set_project_for(&[code_id], Some(&proj.id)).unwrap();
+        tracker.mark_sticky_assigned(code_id);
+
+        for i in 1..9 {
+            tracker.tick(&store, t0 + Duration::seconds(i));
+        }
+        assert_eq!(tracker.sticky_project(), Some("sd-app"));
+
+        // 9. saniyede idle -> Chrome (6..10 sn = 4 sn) kapatılıp sd-app ile kaydedilir, sabitleme kalkar.
+        tracker.tick(&store, t0 + Duration::seconds(75));
+        assert_eq!(tracker.sticky_project(), None);
+
+        // 76..79: Mail (idle sonrası -> projesiz kalmalı).
+        for i in 76..79 {
+            tracker.tick(&store, t0 + Duration::seconds(i));
+        }
+
+        // 79..82: Notes'ta tekrar sabitle, ardından duraklat -> sabitleme kalkmalı.
+        tracker.tick(&store, t0 + Duration::seconds(79));
+        let notes_id = tracker.flush_current(&store).unwrap().unwrap();
+        tracker.set_sticky_project(Some(proj.id.clone()));
+        store.set_project_for(&[notes_id], Some(&proj.id)).unwrap();
+        tracker.mark_sticky_assigned(notes_id);
+        tracker.tick(&store, t0 + Duration::seconds(80));
+        tracker.tick(&store, t0 + Duration::seconds(81));
+        tracker.set_privacy(PrivacySettings {
+            paused: true,
+            ..Default::default()
+        });
+        assert_eq!(tracker.sticky_project(), None);
+
+        // Devam ettikten sonra Term projesiz kalmalı.
+        tracker.set_privacy(PrivacySettings::default());
+        for i in 82..85 {
+            tracker.tick(&store, t0 + Duration::seconds(i));
+        }
+        tracker.shutdown(&store, t0 + Duration::seconds(85));
+
+        let sessions = store
+            .sessions_between(t0 - Duration::seconds(10), t0 + Duration::seconds(120))
+            .unwrap();
+        let proj_of = |app: &str| {
+            sessions
+                .iter()
+                .find(|s| s.app_name == app)
+                .and_then(|s| s.project_id.clone())
+        };
+        assert_eq!(proj_of("Code").as_deref(), Some("sd-app"));
+        assert_eq!(proj_of("Slack").as_deref(), Some("sd-app"));
+        assert_eq!(proj_of("Chrome").as_deref(), Some("sd-app"));
+        assert_eq!(proj_of("Mail"), None);
+        assert_eq!(proj_of("Notes").as_deref(), Some("sd-app"));
+        assert_eq!(proj_of("Term"), None);
     }
 }
