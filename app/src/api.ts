@@ -27,6 +27,10 @@ export type TrackingStatus = {
   paused: boolean;
   current: Current | null;
   todaySeconds: number;
+  /** Bugünün onaylanıp kaydedilmiş (projeli) zaman bloklarının toplam süresi (saniye). */
+  todayPlanSeconds?: number;
+  /** Menü çubuğundan sabitlenmiş proje (duraklatılana ya da boşta kalınana kadar sürer). */
+  stickyProjectId?: string | null;
   needsPermission: boolean;
   error: string | null;
   /** Süreli duraklatmanın bitişi. */

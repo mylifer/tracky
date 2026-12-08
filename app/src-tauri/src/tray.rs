@@ -325,15 +325,16 @@ pub fn update(app: &AppHandle, status: &Status) {
     let goal_hours = snap.as_ref().and_then(|(_, _, g)| *g);
     let today_line = match goal_hours {
         Some(gh) => {
-            let focus_pct = ((status.today_seconds as f64 / (gh * 3600.0)) * 100.0).round() as i64;
+            let focus_pct =
+                ((status.today_plan_seconds as f64 / (gh * 3600.0)) * 100.0).round() as i64;
             format!(
                 "Bugün: {} / {}sa (%{})",
-                format_duration(status.today_seconds),
+                format_duration(status.today_plan_seconds),
                 tracky_core::budget::format_days(gh),
                 focus_pct.clamp(0, 999)
             )
         }
-        None => format!("Bugün: {}", format_duration(status.today_seconds)),
+        None => format!("Bugün: {}", format_duration(status.today_plan_seconds)),
     };
 
     // Aktif projenin (veya bağlı müşterisinin) aylık kalan bütçesi — ilgisiz başka bir

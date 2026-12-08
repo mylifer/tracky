@@ -22,6 +22,10 @@ pub struct Status {
     pub paused: bool,
     pub current: Option<Current>,
     pub today_seconds: i64,
+    /// Bugünün onaylanıp kaydedilmiş (projeli) zaman bloklarının toplam süresi (saniye).
+    pub today_plan_seconds: i64,
+    /// Menü çubuğundan sabitlenmiş proje (duraklatılana ya da boşta kalınana kadar sürer).
+    pub sticky_project_id: Option<String>,
     /// macOS Erişilebilirlik izni eksik ya da geri alınmış.
     pub needs_permission: bool,
     pub error: Option<String>,
@@ -77,11 +81,13 @@ pub enum Command {
         until: Option<DateTime<Utc>>,
     },
     SetGoals(Goals),
-    /// Devam eden oturuma anında proje atar (henüz diske yazılmadıysa önce yazar).
+    /// Devam eden oturuma anında proje atar ve duraklatılana ya da boşta kalınana kadar sabitler.
     AssignCurrent {
         project_id: Option<String>,
         reply: std::sync::mpsc::SyncSender<Result<bool, String>>,
     },
+    /// Menü çubuğu ve durum bilgisini hemen yeniler (ör. gün planı kaydedilince).
+    Refresh,
     Shutdown,
 }
 
@@ -291,7 +297,13 @@ fn run(
                         match tracker.flush_current(&store) {
                             Ok(Some(id)) => store
                                 .set_project_for(&[id], project_id.as_deref())
-                                .map(|_| true)
+                                .map(|_| {
+                                    tracker.set_sticky_project(project_id.clone());
+                                    if tracker.sticky_project().is_some() {
+                                        tracker.mark_sticky_assigned(id);
+                                    }
+                                    true
+                                })
                                 .map_err(|e| e.to_string()),
                             Ok(None) => Ok(false),
                             Err(e) => Err(e.to_string()),
@@ -303,6 +315,9 @@ fn run(
                         crate::sync::soon(&app);
                     }
                     let _ = reply.send(res);
+                }
+                Command::Refresh => {
+                    *force = true;
                 }
                 Command::Shutdown => return false,
             }
@@ -392,9 +407,11 @@ fn run(
             tray_cache_at = Some(std::time::Instant::now());
         }
         let totals = store.app_totals(day_start, now).unwrap_or_default();
+        let day_end = local_midnight(today.checked_add_days(Days::new(1)).unwrap_or(today));
+        let plan_seconds = today_plan_seconds(&store, day_start, day_end);
         let project = tracker
             .current()
-            .and_then(|s| current_project(&store, s, now));
+            .and_then(|s| current_project(&store, s, tracker.sticky_project(), now));
         let check_limits =
             !goals.limits.is_empty() && (!limits_primed || ticks.is_multiple_of(LIMITS_EVERY));
         let category_totals =
@@ -438,6 +455,8 @@ fn run(
                 project,
             }),
             today_seconds: totals.iter().map(|t| t.seconds).sum(),
+            today_plan_seconds: plan_seconds,
+            sticky_project_id: tracker.sticky_project().map(str::to_string),
             needs_permission: !tracky_platform::permissions().all_granted(),
             error: outcome.error,
             paused_until: pause_until.filter(|_| tracker.privacy().paused),
@@ -861,16 +880,43 @@ fn week_summary_body(report: &Report, previous_seconds: i64) -> String {
     join_lines(first, second)
 }
 
+/// Bugünün onaylanıp kaydedilmiş (projeli) zaman bloklarının toplam süresi (saniye).
+fn today_plan_seconds(store: &Store, day_start: DateTime<Utc>, day_end: DateTime<Utc>) -> i64 {
+    let Ok(blocks) = store.plan_between(day_start, day_end) else {
+        return 0;
+    };
+    let Ok(tags) = store.tags() else {
+        return 0;
+    };
+    let valid_tags: std::collections::HashSet<&str> = tags.iter().map(|t| t.id.as_str()).collect();
+    blocks
+        .iter()
+        .filter_map(|b| {
+            let pid = b.project_id.as_deref()?;
+            if pid == tracky_core::NO_PROJECT || !valid_tags.contains(pid) {
+                return None;
+            }
+            let a = b.start.max(day_start);
+            let z = b.end.min(day_end);
+            let ms = (z - a).num_milliseconds();
+            (ms > 0).then_some((ms + 500) / 1000)
+        })
+        .sum()
+}
+
 /// Şu anki oturumun projesi ve projenin bugünkü süresi; projeye düşmüyorsa `None`.
 fn current_project(
     store: &Store,
     session: &tracky_core::Session,
+    sticky: Option<&str>,
     now: DateTime<Utc>,
 ) -> Option<CurrentProject> {
     let tags = store.tags().ok()?;
     let mut session = session.clone();
     if let Ok(Some(pid)) = store.session_project(session.id) {
         session.project_id = Some(pid);
+    } else if let Some(pid) = sticky {
+        session.project_id = Some(pid.to_string());
     }
     let id = Classifier::new(&tags, &store.rules().ok()?)
         .classify(&session)

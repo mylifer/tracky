@@ -7,6 +7,7 @@ import {
   FileSpreadsheet,
   Inbox,
   Pause,
+  Pin,
   Play,
   RefreshCw,
   Search,
@@ -162,6 +163,7 @@ export default function TrayPopover() {
   const ratio = target > 0 ? totalSeconds / target : 0;
   const paused = tracking?.paused ?? false;
   const cur = paused || tracking?.needsPermission ? null : (tracking?.current ?? null);
+  const pinned = Boolean(cur?.project && tracking?.stickyProjectId === cur.project.id);
 
   async function assignCurrent(projectId: string | null) {
     if (busy || !cur) return;
@@ -263,7 +265,13 @@ export default function TrayPopover() {
                         setPickerOpen((o) => !o);
                         setFilter("");
                       }}
-                      title={cur.project ? "Projeyi değiştir" : "Şu anki oturumu projeye ata"}
+                      title={
+                        pinned
+                          ? "Duraklatılana ya da boşta kalınana kadar bu projede sürer · değiştirmek için tıkla"
+                          : cur.project
+                            ? "Projeyi değiştir"
+                            : "Şu anki oturumu projeye ata (duraklatılana ya da boşta kalınana kadar sürer)"
+                      }
                       className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-transparent px-1 py-0.5 -ml-1 text-left text-xs font-semibold transition-colors hover:border-border/70 hover:bg-background/80 disabled:opacity-50"
                     >
                       {cur.project ? (
@@ -273,6 +281,7 @@ export default function TrayPopover() {
                             style={{ background: `var(--c${cur.project.color})` }}
                           />
                           <span className="truncate">{cur.project.name}</span>
+                          {pinned && <Pin className="size-2.5 shrink-0 text-primary" />}
                         </>
                       ) : (
                         <>
