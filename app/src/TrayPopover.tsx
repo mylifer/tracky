@@ -40,6 +40,7 @@ export default function TrayPopover() {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [filter, setFilter] = useState("");
   const [retro, setRetro] = useState<0 | 15 | 30>(0);
+  const [blockNote, setBlockNote] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [recent, setRecent] = useState(readRecent);
@@ -204,6 +205,7 @@ export default function TrayPopover() {
     setFilter("");
     const addMin = projectId && projectId !== NO_PROJECT ? (retroMinutes ?? (retro || null)) : null;
     setRetro(0);
+    if (projectId !== cur.project?.id) setBlockNote("");
     try {
       if (projectId && projectId !== NO_PROJECT) {
         rememberRecent(projectId);
@@ -229,7 +231,7 @@ export default function TrayPopover() {
       const a = Math.max(+start, Math.floor(blockStartMs / snap5) * snap5);
       const b = Math.min(+end, Math.max(a + snap5, Math.round(now / snap5) * snap5));
       const existing = (await api.getPlan(start.toISOString(), end.toISOString())).map(fromApi);
-      const next = draw(existing, a, b, cur.project.id, "");
+      const next = draw(existing, a, b, cur.project.id, blockNote.trim());
       if (next.length === existing.length) {
         flash("Bu aralık zaten kayıtlı");
         return;
@@ -238,6 +240,7 @@ export default function TrayPopover() {
         { start: new Date(a).toISOString(), end: new Date(b).toISOString(), projectId: cur.project.id },
       ]);
       await api.advanceStickyStart(new Date(b).toISOString()).catch(() => {});
+      setBlockNote("");
       setNowMs(Date.now());
       await load();
       flash("Zaman bloğu kaydedildi");
@@ -285,7 +288,7 @@ export default function TrayPopover() {
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden rounded-xl border border-border/80 bg-popover/96 p-3 text-popover-foreground shadow-xl backdrop-blur-xl select-none">
       {/* Üst özet: Bugünkü süre + hedef halkası */}
-      <div className="flex items-center justify-between gap-2 pb-2.5">
+      <div className="flex items-center justify-between gap-2 pb-2">
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
             <img src="/icon-kobalt.png" alt="" className="size-4 rounded-[4px]" />
@@ -302,7 +305,7 @@ export default function TrayPopover() {
       </div>
 
       {/* Şu an takip edilen iş + projeye atama + duraklatma */}
-      <div ref={pickerRef} className="relative space-y-2 rounded-lg border border-border/60 bg-muted/40 p-2.5">
+      <div ref={pickerRef} className="relative space-y-1.5 rounded-lg border border-border/60 bg-muted/40 p-2">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0 flex-1">
             <div className="text-[10px] font-medium tracking-wide text-muted-foreground uppercase">Şu an</div>
@@ -388,42 +391,63 @@ export default function TrayPopover() {
           )}
         </div>
         {!paused && !tracking?.needsPermission && cur?.project && (
-          <div className="flex items-center justify-between gap-1.5 text-[11px]">
-            <div className="flex items-center gap-1">
+          <>
+            <input
+              type="text"
+              value={blockNote}
+              maxLength={140}
+              disabled={busy}
+              onChange={(e) => setBlockNote(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && blockSeconds >= 5 * 60) {
+                  e.preventDefault();
+                  void saveCurrentBlock();
+                } else if (e.key === "Escape") {
+                  setBlockNote("");
+                  e.currentTarget.blur();
+                }
+              }}
+              placeholder="Blok notu (isteğe bağlı)…"
+              aria-label="Zaman bloğu notu"
+              className="h-6 w-full rounded-md border border-border/70 bg-background/80 px-2 text-[11px] outline-none placeholder:text-muted-foreground/75 focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+            />
+            <div className="flex items-center justify-between gap-1.5 text-[11px]">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void assignCurrent(cur.project!.id, 15)}
+                  title="Son 15 dakikayı da bu projeye ekle"
+                  className="rounded border border-border/70 bg-background/70 px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+                >
+                  +15 dk
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void assignCurrent(cur.project!.id, 30)}
+                  title="Son 30 dakikayı da bu projeye ekle"
+                  className="rounded border border-border/70 bg-background/70 px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+                >
+                  +30 dk
+                </button>
+              </div>
               <button
                 type="button"
-                disabled={busy}
-                onClick={() => void assignCurrent(cur.project!.id, 15)}
-                title="Son 15 dakikayı da bu projeye ekle"
-                className="rounded border border-border/70 bg-background/70 px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+                disabled={busy || blockSeconds < 5 * 60}
+                onClick={() => void saveCurrentBlock()}
+                title={
+                  blockSeconds < 5 * 60
+                    ? "Zaman bloğu kaydetmek için en az 5 dk gerekli"
+                    : `Bu oturumu (${formatDuration(blockSeconds)}) zaman bloğu olarak kaydet`
+                }
+                className="inline-flex items-center gap-1 rounded border border-primary/40 bg-primary/10 px-1.5 py-0.5 font-medium text-primary hover:bg-primary/15 disabled:border-border/60 disabled:bg-background/40 disabled:text-muted-foreground/60"
               >
-                +15 dk
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void assignCurrent(cur.project!.id, 30)}
-                title="Son 30 dakikayı da bu projeye ekle"
-                className="rounded border border-border/70 bg-background/70 px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
-              >
-                +30 dk
+                <BookmarkPlus className="size-3 shrink-0" />
+                <span>{blockSeconds >= 5 * 60 ? `Blok kaydet · ${formatDuration(blockSeconds)}` : "Blok kaydet"}</span>
               </button>
             </div>
-            <button
-              type="button"
-              disabled={busy || blockSeconds < 5 * 60}
-              onClick={() => void saveCurrentBlock()}
-              title={
-                blockSeconds < 5 * 60
-                  ? "Zaman bloğu kaydetmek için en az 5 dk gerekli"
-                  : `Bu oturumu (${formatDuration(blockSeconds)}) zaman bloğu olarak kaydet`
-              }
-              className="inline-flex items-center gap-1 rounded border border-primary/40 bg-primary/10 px-1.5 py-0.5 font-medium text-primary hover:bg-primary/15 disabled:border-border/60 disabled:bg-background/40 disabled:text-muted-foreground/60"
-            >
-              <BookmarkPlus className="size-3 shrink-0" />
-              <span>{blockSeconds >= 5 * 60 ? `Blok kaydet · ${formatDuration(blockSeconds)}` : "Blok kaydet"}</span>
-            </button>
-          </div>
+          </>
         )}
         {!paused && !tracking?.needsPermission && (
           <div className="flex items-center justify-between gap-1.5 text-[11px]">
@@ -539,11 +563,11 @@ export default function TrayPopover() {
 
       {/* Bugünün en çok çalışılan 3 projesi (onaylı zaman bloklarından) */}
       {topProjects.length > 0 ? (
-        <div className="mt-2.5 space-y-1.5">
+        <div className="mt-2 space-y-1">
           <div className="text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
             Kayıtlı zaman blokları
           </div>
-          <ul className="space-y-1.5">
+          <ul className="space-y-1">
             {topProjects.map((p) => {
               const tag = tags.get(p.id);
               const color = tagColor(tag);
@@ -572,7 +596,7 @@ export default function TrayPopover() {
       )}
 
       {/* Alt hızlı eylemler */}
-      <div className="mt-auto space-y-1.5 pt-2.5">
+      <div className="mt-auto space-y-1.5 pt-2">
         <div className="grid grid-cols-2 gap-1.5">
           <Button
             variant="outline"
