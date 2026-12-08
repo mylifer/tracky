@@ -649,6 +649,7 @@ pub fn run() {
             commands::set_range_project,
             commands::set_block_project,
             commands::assign_current_project,
+            commands::advance_sticky_start,
             edits::undo,
             edits::label_undo,
             edits::undo_history,

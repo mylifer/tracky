@@ -19,6 +19,8 @@ async function invoke<T>(cmd: string, args?: InvokeArgs): Promise<T> {
 export type Current = {
   appName: string;
   title: string;
+  /** Şu anki oturumun başlangıç zamanı (ISO). */
+  startedAt?: string;
   appSecondsToday: number;
   /** Şu anki oturumun projesi (kurala ya da elle atamaya göre) ve bugünkü süresi. */
   project: { id: string; name: string; color: number; secondsToday: number } | null;
@@ -31,6 +33,8 @@ export type TrackingStatus = {
   todayPlanSeconds?: number;
   /** Menü çubuğundan sabitlenmiş proje (duraklatılana ya da boşta kalınana kadar sürer). */
   stickyProjectId?: string | null;
+  /** Sabit proje oturumunun başlangıç zamanı (ISO). */
+  stickyStartedAt?: string | null;
   needsPermission: boolean;
   error: string | null;
   /** Süreli duraklatmanın bitişi. */
@@ -1013,7 +1017,10 @@ export const api = {
   setBlockProject: (start: string, end: string, projectId: string | null) =>
     invoke<Edited>("set_block_project", { start, end, projectId }),
   /** Devam eden (anlık) oturumu projeye atar (`NO_PROJECT`: projesiz, `null`: kurallara döner). */
-  assignCurrentProject: (projectId: string | null) => invoke<boolean>("assign_current_project", { projectId }),
+  assignCurrentProject: (projectId: string | null, retroMinutes?: number | null) =>
+    invoke<boolean>("assign_current_project", { projectId, retroMinutes: retroMinutes ?? null }),
+  /** Menü çubuğundan zaman bloğu kaydedilince sonraki bloğun başlangıcını ileri taşır. */
+  advanceStickyStart: (at: string) => invoke<void>("advance_sticky_start", { at }),
   privacy: () => invoke<PrivacySettings>("get_privacy"),
   savePrivacy: (settings: PrivacySettings) => invoke<PrivacySettings>("save_privacy", { settings }),
   defaultExcludedUrls: () => invoke<string[]>("default_excluded_urls"),

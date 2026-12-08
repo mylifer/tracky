@@ -26,6 +26,8 @@ pub struct Status {
     pub today_plan_seconds: i64,
     /// Menü çubuğundan sabitlenmiş proje (duraklatılana ya da boşta kalınana kadar sürer).
     pub sticky_project_id: Option<String>,
+    /// Sabit proje oturumunun başlangıç zamanı (menü çubuğundan zaman bloğu kaydetmek için).
+    pub sticky_started_at: Option<DateTime<Utc>>,
     /// macOS Erişilebilirlik izni eksik ya da geri alınmış.
     pub needs_permission: bool,
     pub error: Option<String>,
@@ -38,6 +40,8 @@ pub struct Status {
 pub struct Current {
     pub app_name: String,
     pub title: String,
+    /// Şu anki oturumun başlangıç zamanı.
+    pub started_at: DateTime<Utc>,
     /// Bu uygulamada bugün geçen toplam süre.
     pub app_seconds_today: i64,
     /// Şu anki oturumun (kurallara ya da elle atamaya göre) projesi.
@@ -82,10 +86,14 @@ pub enum Command {
     },
     SetGoals(Goals),
     /// Devam eden oturuma anında proje atar ve duraklatılana ya da boşta kalınana kadar sabitler.
+    /// `retro_minutes` verilirse son o kadar dakikadaki oturumlar da aynı projeye atanır.
     AssignCurrent {
         project_id: Option<String>,
+        retro_minutes: Option<u32>,
         reply: std::sync::mpsc::SyncSender<Result<bool, String>>,
     },
+    /// Menü çubuğundan zaman bloğu kaydedilince sonraki bloğun başlangıcını ileri taşır.
+    AdvanceStickyStart(DateTime<Utc>),
     /// Menü çubuğu ve durum bilgisini hemen yeniler (ör. gün planı kaydedilince).
     Refresh,
     Shutdown,
@@ -290,21 +298,47 @@ fn run(
                     *tray_cache_at = None;
                     *force = true;
                 }
-                Command::AssignCurrent { project_id, reply } => {
+                Command::AssignCurrent {
+                    project_id,
+                    retro_minutes,
+                    reply,
+                } => {
                     let res = {
                         let shared = app.state::<Shared>();
                         let store = shared.store.lock().unwrap_or_else(|e| e.into_inner());
+                        let now = Utc::now();
+                        let cur_start = tracker.current().map(|s| s.started_at);
+                        let retro_from = retro_minutes
+                            .filter(|&m| m > 0)
+                            .map(|m| now - chrono::Duration::minutes(i64::from(m.min(180))));
+                        let sticky_start = match (cur_start, retro_from) {
+                            (Some(a), Some(b)) => Some(a.min(b)),
+                            (Some(a), None) => Some(a),
+                            (None, Some(b)) => Some(b),
+                            (None, None) => Some(now),
+                        };
                         match tracker.flush_current(&store) {
-                            Ok(Some(id)) => store
-                                .set_project_for(&[id], project_id.as_deref())
-                                .map(|_| {
-                                    tracker.set_sticky_project(project_id.clone());
-                                    if tracker.sticky_project().is_some() {
-                                        tracker.mark_sticky_assigned(id);
-                                    }
-                                    true
-                                })
-                                .map_err(|e| e.to_string()),
+                            Ok(Some(id)) => {
+                                let assign_res =
+                                    store.set_project_for(&[id], project_id.as_deref());
+                                let retro_res = match (assign_res, retro_from) {
+                                    (Ok(_), Some(from)) => store
+                                        .set_project_between(from, now, project_id.as_deref())
+                                        .map(|_| ()),
+                                    (Ok(_), None) => Ok(()),
+                                    (Err(e), _) => Err(e),
+                                };
+                                retro_res
+                                    .map(|()| {
+                                        tracker
+                                            .set_sticky_project(project_id.clone(), sticky_start);
+                                        if tracker.sticky_project().is_some() {
+                                            tracker.mark_sticky_assigned(id);
+                                        }
+                                        true
+                                    })
+                                    .map_err(|e| e.to_string())
+                            }
                             Ok(None) => Ok(false),
                             Err(e) => Err(e.to_string()),
                         }
@@ -315,6 +349,10 @@ fn run(
                         crate::sync::soon(&app);
                     }
                     let _ = reply.send(res);
+                }
+                Command::AdvanceStickyStart(at) => {
+                    tracker.advance_sticky_start(at);
+                    *force = true;
                 }
                 Command::Refresh => {
                     *force = true;
@@ -451,12 +489,14 @@ fn run(
             current: tracker.current().map(|s| Current {
                 app_name: s.app_name.clone(),
                 title: s.title.clone(),
+                started_at: s.started_at,
                 app_seconds_today: app_seconds(&totals, &s.app_id),
                 project,
             }),
             today_seconds: totals.iter().map(|t| t.seconds).sum(),
             today_plan_seconds: plan_seconds,
             sticky_project_id: tracker.sticky_project().map(str::to_string),
+            sticky_started_at: tracker.sticky_started_at(),
             needs_permission: !tracky_platform::permissions().all_granted(),
             error: outcome.error,
             paused_until: pause_until.filter(|_| tracker.privacy().paused),

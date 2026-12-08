@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  BookmarkPlus,
   Check,
   ChevronDown,
   ClockArrowDown,
@@ -17,6 +18,7 @@ import { GoalRing } from "./components/Summary";
 import { Button } from "./components/ui/button";
 import { addDays, formatTime, isoDate, today } from "./lib/dates";
 import { useLatest } from "./lib/latest";
+import { draw, fromApi, MIN, toApi } from "./lib/plan";
 import { FILTER_MIN, projectGroups, readRecent, rememberRecent } from "./lib/projectOptions";
 import { activeProjects, tagColor, tagMap } from "./lib/tags";
 import { useTheme, type ThemePref } from "./lib/theme";
@@ -37,12 +39,25 @@ export default function TrayPopover() {
   const [projectClients, setProjectClients] = useState<Record<string, string>>({});
   const [pickerOpen, setPickerOpen] = useState(false);
   const [filter, setFilter] = useState("");
+  const [retro, setRetro] = useState<0 | 15 | 30>(0);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [recent, setRecent] = useState(readRecent);
   const [syncing, setSyncing] = useState(false);
   const [busy, setBusy] = useState(false);
   const lastDay = useRef(isoDate(today()));
   const pickerRef = useRef<HTMLDivElement>(null);
+  const noticeTimer = useRef<number | null>(null);
   const begin = useLatest();
+
+  const flash = useCallback((msg: string) => {
+    setNotice(msg);
+    if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
+    noticeTimer.current = window.setTimeout(() => {
+      setNotice(null);
+      noticeTimer.current = null;
+    }, 2500);
+  }, []);
 
   useTheme(theme);
 
@@ -79,15 +94,20 @@ export default function TrayPopover() {
     void load();
     const onFocus = () => {
       setRecent(readRecent());
+      setNowMs(Date.now());
       void load();
     };
     const onBlur = () => {
       setPickerOpen(false);
       setFilter("");
+      setRetro(0);
     };
+    const timer = window.setInterval(() => setNowMs(Date.now()), 15_000);
     window.addEventListener("focus", onFocus);
     window.addEventListener("blur", onBlur);
     return () => {
+      window.clearInterval(timer);
+      if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("blur", onBlur);
     };
@@ -164,19 +184,65 @@ export default function TrayPopover() {
   const paused = tracking?.paused ?? false;
   const cur = paused || tracking?.needsPermission ? null : (tracking?.current ?? null);
   const pinned = Boolean(cur?.project && tracking?.stickyProjectId === cur.project.id);
+  const blockStartMs = useMemo(() => {
+    if (!cur?.project) return null;
+    const raw =
+      pinned && tracking?.stickyStartedAt
+        ? Date.parse(tracking.stickyStartedAt)
+        : cur.startedAt
+          ? Date.parse(cur.startedAt)
+          : NaN;
+    if (!Number.isFinite(raw)) return null;
+    return Math.max(+today(), raw);
+  }, [cur, pinned, tracking?.stickyStartedAt]);
+  const blockSeconds = blockStartMs !== null ? Math.max(0, Math.round((nowMs - blockStartMs) / 1000)) : 0;
 
-  async function assignCurrent(projectId: string | null) {
+  async function assignCurrent(projectId: string | null, retroMinutes: number | null = null) {
     if (busy || !cur) return;
     setBusy(true);
     setPickerOpen(false);
     setFilter("");
+    const addMin = projectId && projectId !== NO_PROJECT ? (retroMinutes ?? (retro || null)) : null;
+    setRetro(0);
     try {
       if (projectId && projectId !== NO_PROJECT) {
         rememberRecent(projectId);
         setRecent(readRecent());
       }
-      await api.assignCurrentProject(projectId).catch(() => {});
+      await api.assignCurrentProject(projectId, addMin).catch(() => {});
+      setNowMs(Date.now());
       await load();
+      if (addMin) flash(`+${addMin} dk eklendi`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveCurrentBlock() {
+    if (busy || !cur?.project || blockStartMs === null || blockSeconds < 5 * 60) return;
+    setBusy(true);
+    try {
+      const start = today();
+      const end = addDays(start, 1);
+      const now = Date.now();
+      const snap5 = 5 * MIN;
+      const a = Math.max(+start, Math.floor(blockStartMs / snap5) * snap5);
+      const b = Math.min(+end, Math.max(a + snap5, Math.round(now / snap5) * snap5));
+      const existing = (await api.getPlan(start.toISOString(), end.toISOString())).map(fromApi);
+      const next = draw(existing, a, b, cur.project.id, "");
+      if (next.length === existing.length) {
+        flash("Bu aralık zaten kayıtlı");
+        return;
+      }
+      await api.savePlan(start.toISOString(), end.toISOString(), next.map(toApi), [
+        { start: new Date(a).toISOString(), end: new Date(b).toISOString(), projectId: cur.project.id },
+      ]);
+      await api.advanceStickyStart(new Date(b).toISOString()).catch(() => {});
+      setNowMs(Date.now());
+      await load();
+      flash("Zaman bloğu kaydedildi");
+    } catch {
+      flash("Kaydedilemedi");
     } finally {
       setBusy(false);
     }
@@ -321,31 +387,91 @@ export default function TrayPopover() {
             </Button>
           )}
         </div>
+        {!paused && !tracking?.needsPermission && cur?.project && (
+          <div className="flex items-center justify-between gap-1.5 text-[11px]">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void assignCurrent(cur.project!.id, 15)}
+                title="Son 15 dakikayı da bu projeye ekle"
+                className="rounded border border-border/70 bg-background/70 px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+              >
+                +15 dk
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void assignCurrent(cur.project!.id, 30)}
+                title="Son 30 dakikayı da bu projeye ekle"
+                className="rounded border border-border/70 bg-background/70 px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+              >
+                +30 dk
+              </button>
+            </div>
+            <button
+              type="button"
+              disabled={busy || blockSeconds < 5 * 60}
+              onClick={() => void saveCurrentBlock()}
+              title={
+                blockSeconds < 5 * 60
+                  ? "Zaman bloğu kaydetmek için en az 5 dk gerekli"
+                  : `Bu oturumu (${formatDuration(blockSeconds)}) zaman bloğu olarak kaydet`
+              }
+              className="inline-flex items-center gap-1 rounded border border-primary/40 bg-primary/10 px-1.5 py-0.5 font-medium text-primary hover:bg-primary/15 disabled:border-border/60 disabled:bg-background/40 disabled:text-muted-foreground/60"
+            >
+              <BookmarkPlus className="size-3 shrink-0" />
+              <span>{blockSeconds >= 5 * 60 ? `Blok kaydet · ${formatDuration(blockSeconds)}` : "Blok kaydet"}</span>
+            </button>
+          </div>
+        )}
         {!paused && !tracking?.needsPermission && (
-          <div className="flex items-center gap-1.5 text-[11px]">
-            <span className="text-muted-foreground">Mola:</span>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => pauseFor(15)}
-              className="rounded border border-border/70 bg-background/70 px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
-            >
-              15 dk
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => pauseFor(60)}
-              className="rounded border border-border/70 bg-background/70 px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
-            >
-              1 saat
-            </button>
+          <div className="flex items-center justify-between gap-1.5 text-[11px]">
+            <div className="flex items-center gap-1.5">
+              <span className="text-muted-foreground">Mola:</span>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => pauseFor(15)}
+                className="rounded border border-border/70 bg-background/70 px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+              >
+                15 dk
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => pauseFor(60)}
+                className="rounded border border-border/70 bg-background/70 px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+              >
+                1 saat
+              </button>
+            </div>
+            {notice && <span className="truncate text-[10px] font-medium text-primary">{notice}</span>}
           </div>
         )}
 
         {/* Anlık oturum için açılır proje seçici (DOM içinde: macOS odağı kaybetmez) */}
         {pickerOpen && cur && (
           <div className="absolute inset-x-0 top-full z-20 mt-1.5 flex max-h-[210px] flex-col overflow-hidden rounded-lg border border-border bg-popover p-1 shadow-lg">
+            <div className="mb-1 flex items-center justify-between gap-1 px-1 text-[10px]">
+              <span className="text-muted-foreground">Geriye ekle:</span>
+              <div className="flex items-center gap-1">
+                {([0, 15, 30] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setRetro(m)}
+                    className={
+                      retro === m
+                        ? "rounded bg-primary/15 px-1.5 py-0.5 font-medium text-primary"
+                        : "rounded px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+                    }
+                  >
+                    {m === 0 ? "Şimdi" : `+${m} dk`}
+                  </button>
+                ))}
+              </div>
+            </div>
             {filterable && (
               <div className="relative mb-1 flex items-center">
                 <Search className="pointer-events-none absolute left-2 size-3 text-muted-foreground" />
