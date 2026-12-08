@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use crate::privacy::PrivacySettings;
 
-pub use devices::{BlockDevice, DEVICE_KEY_PREFIX, DeviceTotal, KnownDevice};
+pub use devices::{BlockDevice, DEVICE_KEY_PREFIX, DeviceTotal, KnownDevice, RemoteActivity};
 pub use edits::EditSnapshot;
 pub use files::BackupInfo;
 pub use health::{DoubleRow, Health, LongCall, Overlap, Repaired};

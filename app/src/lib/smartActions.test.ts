@@ -145,4 +145,36 @@ describe("parseSmartAction", () => {
       note: "inceleme",
     });
   });
+
+  it("parses dot clock ranges, start+duration, and relative 'son X dk ... blok' commands", () => {
+    expect(parseSmartAction("dün 14.00-15.30 Trumore API revizyonu", PROJECTS, NOW)).toMatchObject({
+      kind: "add-plan",
+      dateIso: "2026-12-04",
+      startMin: 14 * 60,
+      endMin: 15 * 60 + 30,
+      note: "API revizyonu",
+    });
+    expect(parseSmartAction("10:00 45dk Trumore toplantı", PROJECTS, NOW)).toMatchObject({
+      kind: "add-plan",
+      dateIso: "2026-12-05",
+      startMin: 10 * 60,
+      endMin: 10 * 60 + 45,
+      note: "toplantı",
+    });
+    expect(parseSmartAction("dün 09.30 1.5 saat Trumore tasarım", PROJECTS, NOW)).toMatchObject({
+      kind: "add-plan",
+      dateIso: "2026-12-04",
+      startMin: 9 * 60 + 30,
+      endMin: 11 * 60,
+      note: "tasarım",
+    });
+    const at1430 = new Date(2026, 11, 5, 14, 30, 0);
+    expect(parseSmartAction("son 45 dk Trumore API revizyonu blok", PROJECTS, at1430)).toMatchObject({
+      kind: "add-plan",
+      dateIso: "2026-12-05",
+      startMin: 13 * 60 + 45,
+      endMin: 14 * 60 + 30,
+      note: "API revizyonu",
+    });
+  });
 });

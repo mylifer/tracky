@@ -17,7 +17,7 @@ import {
   Wallet,
 } from "lucide-react";
 import { api, formatDuration, type Suggestions, type SyncStatus, type TrackingStatus, type UpdateStatus } from "../api";
-import { isoDate, formatTime, startOfWeek, today } from "../lib/dates";
+import { isoDate, formatTime, parseIsoDate, startOfWeek, today } from "../lib/dates";
 import { useChanged } from "../lib/feedback";
 import { useTauriEvent } from "../lib/useTauriEvent";
 import { cn } from "../lib/utils";
@@ -40,6 +40,8 @@ export type SidebarBadges = {
   unassigned: number;
   /** Bu hafta aktarılmamış gün sayısı. */
   pendingDays: number;
+  /** Bu hafta aktarılmamış gün tarihleri (YYYY-MM-DD). */
+  pendingDates: string[];
   /** Sayfa öneri listesini yeniden yükleyince rozeti de günceller. */
   onSuggestions: (s: Suggestions) => void;
 };
@@ -56,7 +58,7 @@ export function useSidebarBadges(_view: View): SidebarBadges {
   );
   // Kenar çubuğu rozetleri: bu haftanın atanmamış süresi ve aktarılmamış günleri.
   const [unassigned, setUnassigned] = useState(0);
-  const [pendingDays, setPendingDays] = useState(0);
+  const [pendingDates, setPendingDates] = useState<string[]>([]);
   const refreshBadges = useCallback(() => {
     api.suggestions().then(onSuggestions, () => {});
     api.unassigned(isoDate(startOfWeek(today())), 7).then(
@@ -64,7 +66,7 @@ export function useSidebarBadges(_view: View): SidebarBadges {
       () => {},
     );
     api.pendingTimesheetDays().then(
-      (d) => setPendingDays(d.length),
+      (d) => setPendingDates(d),
       () => {},
     );
   }, [onSuggestions]);
@@ -75,7 +77,13 @@ export function useSidebarBadges(_view: View): SidebarBadges {
     return () => clearInterval(id);
   }, [refreshBadges]);
   useChanged(refreshBadges);
-  return { suggestions: suggestionCount, unassigned, pendingDays, onSuggestions };
+  return {
+    suggestions: suggestionCount,
+    unassigned,
+    pendingDays: pendingDates.length,
+    pendingDates,
+    onSuggestions,
+  };
 }
 
 /** Ana pencerenin kenar çubuğu: sayfalar, rozetler, güncelleme ve canlı kart. */
@@ -132,8 +140,15 @@ export function Sidebar({
             icon={<FileSpreadsheet />}
             active={view === "timesheet"}
             onClick={() => onView("timesheet")}
-            badge={badges.pendingDays || undefined}
-            badgeTitle="Bu hafta aktarılmamış gün"
+            badge={badges.pendingDays ? `${badges.pendingDays}g` : undefined}
+            badgeTitle={
+              badges.pendingDates.length > 0
+                ? `Bu hafta gönderilmemiş günler: ${badges.pendingDates
+                    .map((d) => parseIsoDate(d).toLocaleDateString("tr-TR", { day: "numeric", month: "short" }))
+                    .join(", ")}`
+                : "Bu hafta aktarılmamış gün"
+            }
+            tone="brand"
           >
             Zaman çizelgesi
           </NavItem>

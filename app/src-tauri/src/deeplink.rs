@@ -5,18 +5,23 @@
 //! - `kum://resume`
 //! - `kum://toggle`
 //! - `kum://assign` (pencere açar) / `kum://assign?project=Togg&minutes=30` (doğrudan atar)
+//! - `kum://pin?project=SD%20App` / `kum://pin?project=SD%20App&minutes=15` (projeyi sabitler)
+//! - `kum://unpin` (sabit projeyi kaldırır)
+//! - `kum://save-block` / `kum://save-block?note=API%20revizyonu` (mevcut oturumu onaylı blok kaydeder)
 //! - `kum://sync`
 //! - `kum://open` / `kum://open?view=timesheet` / `kum://timesheet` / `kum://day` / `kum://trends` …
 
-use chrono::{Duration, Utc};
+use chrono::{Days, Duration, Local, Utc};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
-use tracky_core::{TagKind, search::fold};
+use tracky_core::{NO_PROJECT, Tag, TagKind, search::fold, store::PlanBlock};
 use url::Url;
 
 use crate::edits::{self, UndoLog, UndoOp};
-use crate::tracking::Shared;
-use crate::{lock, navigate, pause_end, pause_inner, set_paused_inner, show_main_window, sync};
+use crate::tracking::{Command, Shared, local_midnight};
+use crate::{
+    Worker, lock, navigate, pause_end, pause_inner, set_paused_inner, show_main_window, sync,
+};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PauseMode {
@@ -31,7 +36,20 @@ pub enum Action {
     Resume,
     Toggle,
     AssignDialog,
-    AssignRecent { project: String, minutes: u32 },
+    AssignRecent {
+        project: String,
+        minutes: u32,
+    },
+    Pin {
+        project: String,
+        minutes: Option<u32>,
+    },
+    Unpin,
+    SaveBlock {
+        note: String,
+        project: Option<String>,
+        minutes: Option<u32>,
+    },
     Sync,
     Navigate(String),
     Open,
@@ -117,6 +135,39 @@ pub fn parse(raw: &str) -> Option<Action> {
                 Some(Action::AssignDialog)
             }
         }
+        "pin" => {
+            let project = query("project")
+                .or_else(|| query("proje"))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())?;
+            let minutes = query("minutes")
+                .or_else(|| query("min"))
+                .or_else(|| query("dk"))
+                .and_then(|s| s.parse::<u32>().ok())
+                .map(|m| m.clamp(1, 180));
+            Some(Action::Pin { project, minutes })
+        }
+        "unpin" => Some(Action::Unpin),
+        "save-block" | "save_block" | "block" => {
+            let note = query("note")
+                .or_else(|| query("not"))
+                .map(|s| s.trim().chars().take(140).collect())
+                .unwrap_or_default();
+            let project = query("project")
+                .or_else(|| query("proje"))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let minutes = query("minutes")
+                .or_else(|| query("min"))
+                .or_else(|| query("dk"))
+                .and_then(|s| s.parse::<u32>().ok())
+                .map(|m| m.clamp(5, 8 * 60));
+            Some(Action::SaveBlock {
+                note,
+                project,
+                minutes,
+            })
+        }
         "sync" => Some(Action::Sync),
         "open" => {
             if let Some(view) = query("view")
@@ -165,6 +216,19 @@ pub fn handle_url(app: &AppHandle, raw: &str) -> bool {
         }
         Action::AssignRecent { project, minutes } => {
             assign_recent_by_name(app, &project, minutes);
+        }
+        Action::Pin { project, minutes } => {
+            pin_project_by_name(app, &project, minutes);
+        }
+        Action::Unpin => {
+            unpin_current(app);
+        }
+        Action::SaveBlock {
+            note,
+            project,
+            minutes,
+        } => {
+            save_block_from_url(app, note, project, minutes);
         }
         Action::Sync => {
             sync::sync_now(app.clone());
@@ -248,6 +312,230 @@ fn assign_recent_by_name(app: &AppHandle, query: &str, minutes: u32) {
     }
 }
 
+fn find_project_by_name(store: &tracky_core::Store, query: &str) -> Option<Tag> {
+    let tags = store.tags().ok()?;
+    let archived = store.archived_projects().unwrap_or_default();
+    let q = fold(query);
+    tags.iter()
+        .filter(|t| t.kind == TagKind::Project && !archived.contains(&t.id))
+        .find(|t| t.id.eq_ignore_ascii_case(query) || fold(&t.name) == q)
+        .or_else(|| {
+            tags.iter()
+                .filter(|t| t.kind == TagKind::Project && !archived.contains(&t.id))
+                .find(|t| fold(&t.name).contains(&q))
+        })
+        .cloned()
+}
+
+fn pin_project_by_name(app: &AppHandle, query: &str, minutes: Option<u32>) {
+    let tag = {
+        let shared = app.state::<Shared>();
+        let store = lock(&shared.store);
+        find_project_by_name(&store, query)
+    };
+    let Some(tag) = tag else {
+        notify(app, "Proje bulunamadı", &format!("“{query}” eşleşmedi."));
+        return;
+    };
+    let (reply, rx) = std::sync::mpsc::sync_channel(1);
+    if app
+        .state::<Worker>()
+        .tx
+        .send(Command::AssignCurrent {
+            project_id: Some(tag.id.clone()),
+            retro_minutes: minutes,
+            reply,
+        })
+        .is_err()
+    {
+        return;
+    }
+    match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+        Ok(Ok(true)) => {
+            let body = match minutes {
+                Some(m) => format!("{} (+{m} dk eklendi)", tag.name),
+                None => tag.name,
+            };
+            notify(app, "Proje sabitlendi", &body);
+        }
+        Ok(Ok(false)) => notify(
+            app,
+            "Aktif oturum yok",
+            "Sabitlenecek aktif çalışma bulunamadı.",
+        ),
+        _ => {}
+    }
+}
+
+fn unpin_current(app: &AppHandle) {
+    let (reply, rx) = std::sync::mpsc::sync_channel(1);
+    if app
+        .state::<Worker>()
+        .tx
+        .send(Command::AssignCurrent {
+            project_id: Some(NO_PROJECT.to_string()),
+            retro_minutes: None,
+            reply,
+        })
+        .is_err()
+    {
+        return;
+    }
+    if rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok() {
+        notify(
+            app,
+            "Sabitleme kaldırıldı",
+            "Anlık oturum projesiz yapıldı.",
+        );
+    }
+}
+
+fn save_block_from_url(
+    app: &AppHandle,
+    note: String,
+    project_query: Option<String>,
+    minutes: Option<u32>,
+) {
+    let now = Utc::now();
+    let today_date = Local::now().date_naive();
+    let day_start = local_midnight(today_date);
+    let day_end = local_midnight(
+        today_date
+            .checked_add_days(Days::new(1))
+            .unwrap_or(today_date),
+    );
+    let shared = app.state::<Shared>();
+    let status = lock(&shared.status).clone();
+    let store = lock(&shared.store);
+
+    let (project_id, project_name, raw_start) = if let Some(q) = project_query.as_deref() {
+        let Some(tag) = find_project_by_name(&store, q) else {
+            drop(store);
+            notify(app, "Proje bulunamadı", &format!("“{q}” eşleşmedi."));
+            return;
+        };
+        let mins = i64::from(minutes.unwrap_or(30));
+        (tag.id, tag.name, now - Duration::minutes(mins))
+    } else if let Some(cur) = status
+        .current
+        .as_ref()
+        .and_then(|c| c.project.as_ref().map(|p| (c, p)))
+    {
+        let start = if let Some(m) = minutes {
+            now - Duration::minutes(i64::from(m))
+        } else if status.sticky_project_id.as_deref() == Some(cur.1.id.as_str()) {
+            status.sticky_started_at.unwrap_or(cur.0.started_at)
+        } else {
+            cur.0.started_at
+        };
+        (cur.1.id.clone(), cur.1.name.clone(), start)
+    } else {
+        drop(store);
+        notify(app, "Blok kaydedilemedi", "Aktif projeli bir oturum yok.");
+        return;
+    };
+
+    let snap_ms = 5 * 60 * 1000i64;
+    let start_ms = raw_start.max(day_start).timestamp_millis();
+    let now_ms = now.timestamp_millis();
+    if now_ms - start_ms < snap_ms {
+        drop(store);
+        notify(
+            app,
+            "Süre çok kısa",
+            "Zaman bloğu için en az 5 dakika gerekli.",
+        );
+        return;
+    }
+    let a_ms = (start_ms / snap_ms * snap_ms).max(day_start.timestamp_millis());
+    let b_ms = (((now_ms + snap_ms / 2) / snap_ms * snap_ms).max(a_ms + snap_ms))
+        .min(day_end.timestamp_millis());
+    let a = chrono::DateTime::from_timestamp_millis(a_ms).unwrap_or(day_start);
+    let b = chrono::DateTime::from_timestamp_millis(b_ms).unwrap_or(now);
+
+    let existing = match store.plan_between(day_start, day_end) {
+        Ok(v) => v,
+        Err(e) => {
+            log_error!("kum://save-block plan okunamadı: {e}");
+            return;
+        }
+    };
+    // Mevcut onaylı bloklara dokunmadan en uzun boş aralığı bul.
+    let mut free = vec![(a, b)];
+    for blk in &existing {
+        let mut next = Vec::new();
+        for (s, e) in free {
+            if blk.end <= s || blk.start >= e {
+                next.push((s, e));
+            } else {
+                if blk.start > s {
+                    next.push((s, blk.start));
+                }
+                if blk.end < e {
+                    next.push((blk.end, e));
+                }
+            }
+        }
+        free = next;
+    }
+    let best = free
+        .into_iter()
+        .max_by_key(|(s, e)| (*e - *s).num_milliseconds());
+    let Some((fa, fb)) = best.filter(|(s, e)| (*e - *s).num_milliseconds() >= snap_ms) else {
+        drop(store);
+        notify(
+            app,
+            "Bu aralık zaten kayıtlı",
+            "Onaylı bloklarla çakışıyor.",
+        );
+        return;
+    };
+
+    let mut updated = existing.clone();
+    updated.push(PlanBlock {
+        id: uuid::Uuid::new_v4().to_string(),
+        start: fa,
+        end: fb,
+        project_id: Some(project_id.clone()),
+        note,
+    });
+    updated.sort_by_key(|x| x.start);
+
+    let previous = match store.replace_plan(day_start, day_end, &updated) {
+        Ok(p) => p,
+        Err(e) => {
+            log_error!("kum://save-block kaydedilemedi: {e}");
+            return;
+        }
+    };
+    let _ = store.set_project_between(fa, fb, Some(&project_id));
+    drop(store);
+
+    let undo = edits::record(
+        app,
+        vec![UndoOp::Plan {
+            from: day_start,
+            to: day_end,
+            blocks: previous,
+        }],
+    );
+    app.state::<UndoLog>()
+        .label(undo, format!("{project_name} blok kaydedildi (kum://)"));
+    let _ = app
+        .state::<Worker>()
+        .tx
+        .send(Command::AdvanceStickyStart(fb));
+    let _ = app.state::<Worker>().tx.send(Command::Refresh);
+    sync::after_command(app, "save_plan");
+    let _ = app.emit("changed", ());
+    let dur_min = (fb - fa).num_minutes();
+    notify(
+        app,
+        "Zaman bloğu kaydedildi",
+        &format!("{project_name} · {dur_min} dk"),
+    );
+}
+
 fn notify(app: &AppHandle, title: &str, body: &str) {
     let _ = app.notification().builder().title(title).body(body).show();
 }
@@ -306,5 +594,41 @@ mod tests {
         );
         assert_eq!(parse("kum://open"), Some(Action::Open));
         assert_eq!(parse("https://example.com"), None);
+    }
+
+    #[test]
+    fn parses_pin_unpin_and_save_block() {
+        assert_eq!(
+            parse("kum://pin?project=SD%20App"),
+            Some(Action::Pin {
+                project: "SD App".into(),
+                minutes: None,
+            })
+        );
+        assert_eq!(
+            parse("kum://pin?proje=SD%20App&dk=15"),
+            Some(Action::Pin {
+                project: "SD App".into(),
+                minutes: Some(15),
+            })
+        );
+        assert_eq!(parse("kum://pin"), None);
+        assert_eq!(parse("kum://unpin"), Some(Action::Unpin));
+        assert_eq!(
+            parse("kum://save-block?note=API%20revizyonu"),
+            Some(Action::SaveBlock {
+                note: "API revizyonu".into(),
+                project: None,
+                minutes: None,
+            })
+        );
+        assert_eq!(
+            parse("kum://save-block?project=SD%20App&minutes=45&not=Sprint"),
+            Some(Action::SaveBlock {
+                note: "Sprint".into(),
+                project: Some("SD App".into()),
+                minutes: Some(45),
+            })
+        );
     }
 }

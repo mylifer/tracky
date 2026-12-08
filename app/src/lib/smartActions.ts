@@ -199,8 +199,8 @@ export function parseSmartAction(
   // 1. Plan bloğu ekleme: saat aralığı + proje (+ isteğe bağlı gün ve açıklama)
   // ISO tarihler ("2026-12-01") içindeki "12-01" saat aralığı sanılmasın.
   const withoutIsoDates = folded.replace(/\b20\d{2}-\d{2}-\d{2}\b/g, "          ");
-  const rangeRe = /\b(\d{1,2})(?::(\d{2}))?\s*(?:-|–|—|\bile\b)\s*(\d{1,2})(?::(\d{2}))?\b/;
-  const rangeExactRe = /^\d{1,2}(?::\d{2})?\s*(?:-|–|—|\bile\b)\s*\d{1,2}(?::\d{2})?$/;
+  const rangeRe = /\b(\d{1,2})(?:[:.](\d{2}))?\s*(?:-|–|—|\bile\b)\s*(\d{1,2})(?:[:.](\d{2}))?\b/;
+  const rangeExactRe = /^\d{1,2}(?:[:.]\d{2})?\s*(?:-|–|—|\bile\b)\s*\d{1,2}(?:[:.]\d{2})?$/;
   const rangeMatch = withoutIsoDates.match(rangeRe);
   if (rangeMatch) {
     const startMin = parseClock(rangeMatch[1], rangeMatch[2]);
@@ -257,12 +257,109 @@ export function parseSmartAction(
     }
   }
 
-  // 2. Son süreyi projeye ata: "son 30 dk Trumore", "son 1 saat Togg"
+  // 1b. Başlangıç saati + süre ile plan bloğu: "10:00 45dk SD App toplantı", "dün 09.30 1.5 saat SD App"
+  const startDurRe = /\b(\d{1,2})[:.](\d{2})\s+(\d+(?:[.,]\d+)?)\s*(dk|dakika|saat|sa)\b/;
+  const startDurExactRe = /^\d{1,2}[:.]\d{2}\s+\d+(?:[.,]\d+)?\s*(?:dk|dakika|saat|sa)$/;
+  const startDurMatch = withoutIsoDates.match(startDurRe);
+  if (startDurMatch) {
+    const startMin = parseClock(startDurMatch[1], startDurMatch[2]);
+    const durMin = parseDurationMinutes(startDurMatch[3], startDurMatch[4]);
+    if (startMin !== null && durMin !== null) {
+      const endMin = Math.min(24 * 60, startMin + durMin);
+      const proj = findProject(folded, projects);
+      if (proj && endMin > startMin) {
+        const nowIso = isoDate(now);
+        const fallbackDay: DayMatch =
+          defaultDayIso && defaultDayIso !== nowIso
+            ? { dateIso: defaultDayIso, label: fmtShortDay(parseIsoDate(defaultDayIso)) }
+            : { dateIso: nowIso, label: "Bugün" };
+        const day = detectDay(folded, now) ?? fallbackDay;
+        const dayExactRe = day.tokenRe ? new RegExp(`^(?:${day.tokenRe.source})$`) : null;
+        const rawTokens = trimmed.split(/\s+/);
+        const projWords = new Set(fold(proj.project.name).split(/\s+/));
+        const kept: string[] = [];
+        for (let i = 0; i < rawTokens.length; i++) {
+          const tok = rawTokens[i];
+          const ft = fold(tok);
+          if (i + 1 < rawTokens.length && startDurExactRe.test(fold(`${rawTokens[i]} ${rawTokens[i + 1]}`))) {
+            i += 1;
+            continue;
+          }
+          if (
+            i + 2 < rawTokens.length &&
+            startDurExactRe.test(fold(`${rawTokens[i]} ${rawTokens[i + 1]} ${rawTokens[i + 2]}`))
+          ) {
+            i += 2;
+            continue;
+          }
+          if (dayExactRe && dayExactRe.test(ft)) continue;
+          if (i + 1 < rawTokens.length && dayExactRe && dayExactRe.test(fold(`${rawTokens[i]} ${rawTokens[i + 1]}`))) {
+            i += 1;
+            continue;
+          }
+          if (projWords.has(ft.replace(/[.,;:!?'"()]+$/g, ""))) continue;
+          if (/^(ekle|planla|plan|blogu|blok|olustur|yaz|kaydet)$/.test(ft)) continue;
+          kept.push(tok);
+        }
+        return {
+          kind: "add-plan",
+          dateIso: day.dateIso,
+          dayLabel: day.label,
+          startMin,
+          endMin,
+          project: proj.project,
+          note: kept.join(" ").trim(),
+        };
+      }
+    }
+  }
+
+  // 2. Son süreyi projeye ata veya doğrudan blok olarak kaydet:
+  // "son 30 dk Trumore" (ata) vs "son 45 dk Trumore API revizyonu blok" (onaylı blok oluştur)
   const recentMatch = folded.match(/\bson\s+(\d+(?:[.,]\d+)?)\s*(dk|dakika|saat|sa|s)\b/);
   if (recentMatch) {
     const minutes = parseDurationMinutes(recentMatch[1], recentMatch[2]);
     const proj = findProject(folded, projects);
     if (minutes && proj) {
+      if (/\b(blok|blogu|plan|planla)\b/.test(folded)) {
+        const curMin = now.getHours() * 60 + now.getMinutes();
+        const endMin = Math.min(24 * 60, Math.max(5, Math.round(curMin / 5) * 5));
+        const dur = Math.max(5, Math.round(minutes / 5) * 5);
+        const startMin = Math.max(0, endMin - dur);
+        if (endMin > startMin) {
+          const rawTokens = trimmed.split(/\s+/);
+          const projWords = new Set(fold(proj.project.name).split(/\s+/));
+          const recentExactRe = /^son\s+\d+(?:[.,]\d+)?\s*(?:dk|dakika|saat|sa|s)$/;
+          const kept: string[] = [];
+          for (let i = 0; i < rawTokens.length; i++) {
+            const tok = rawTokens[i];
+            const ft = fold(tok);
+            if (i + 1 < rawTokens.length && recentExactRe.test(fold(`${rawTokens[i]} ${rawTokens[i + 1]}`))) {
+              i += 1;
+              continue;
+            }
+            if (
+              i + 2 < rawTokens.length &&
+              recentExactRe.test(fold(`${rawTokens[i]} ${rawTokens[i + 1]} ${rawTokens[i + 2]}`))
+            ) {
+              i += 2;
+              continue;
+            }
+            if (projWords.has(ft.replace(/[.,;:!?'"()]+$/g, ""))) continue;
+            if (/^(ekle|planla|plan|blogu|blok|olustur|yaz|kaydet)$/.test(ft)) continue;
+            kept.push(tok);
+          }
+          return {
+            kind: "add-plan",
+            dateIso: isoDate(now),
+            dayLabel: "Bugün",
+            startMin,
+            endMin,
+            project: proj.project,
+            note: kept.join(" ").trim(),
+          };
+        }
+      }
       return {
         kind: "assign-recent",
         minutes: Math.max(5, minutes),
