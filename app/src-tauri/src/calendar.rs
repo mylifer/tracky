@@ -80,7 +80,7 @@ pub enum CalendarCommand {
 
 pub struct CalendarState {
     tx: Mutex<Sender<CalendarCommand>>,
-    calendars: Mutex<Vec<Arc<Calendar>>>,
+    calendars: Mutex<Vec<(String, Arc<Calendar>)>>,
     /// Bellekteki takvimlerin bağlantıları (eşitlemeyle gelen bağlantılarla karşılaştırılır).
     source: Mutex<Vec<String>>,
     last: Mutex<Option<LastFetch>>,
@@ -325,13 +325,13 @@ fn refresh(app: &AppHandle) -> bool {
         let mut cals = Vec::with_capacity(fetched.len());
         let mut total = 0;
         for (i, text, cal) in fetched {
-            if let Some(url) = urls.get(i)
-                && let Some(path) = cache_path_for(app, url)
-            {
-                let _ = std::fs::write(path, &text);
+            if let Some(url) = urls.get(i) {
+                if let Some(path) = cache_path_for(app, url) {
+                    let _ = std::fs::write(path, &text);
+                }
+                total += cal.len();
+                cals.push((url.clone(), Arc::new(cal)));
             }
-            total += cal.len();
-            cals.push(Arc::new(cal));
         }
         cleanup_caches_except(app, &urls);
         *lock(&state.calendars) = cals;
@@ -346,19 +346,30 @@ fn refresh(app: &AppHandle) -> bool {
             message: format!("{total} etkinlik"),
         }
     } else if !fetched.is_empty() {
-        // Kısmi başarı: okunanlar güncellenir, hata bildirilir.
-        let mut prev = lock(&state.calendars).clone();
-        prev.resize_with(urls.len(), || Arc::new(Calendar::parse("")));
+        // Kısmi başarı: okunanlar güncellenir, diğerleri URL anahtarına göre önbellekten korunur.
+        let prev_map: std::collections::HashMap<String, Arc<Calendar>> =
+            lock(&state.calendars).iter().cloned().collect();
+        let mut fetched_map: std::collections::HashMap<String, Arc<Calendar>> =
+            std::collections::HashMap::new();
         for (i, text, cal) in fetched {
-            if let Some(url) = urls.get(i)
-                && let Some(path) = cache_path_for(app, url)
-            {
-                let _ = std::fs::write(path, &text);
+            if let Some(url) = urls.get(i) {
+                if let Some(path) = cache_path_for(app, url) {
+                    let _ = std::fs::write(path, &text);
+                }
+                fetched_map.insert(url.clone(), Arc::new(cal));
             }
-            prev[i] = Arc::new(cal);
         }
-        let total: usize = prev.iter().map(|c| c.len()).sum();
-        *lock(&state.calendars) = prev;
+        let next: Vec<(String, Arc<Calendar>)> = urls
+            .iter()
+            .filter_map(|url| {
+                fetched_map
+                    .remove(url)
+                    .or_else(|| prev_map.get(url).cloned())
+                    .map(|cal| (url.clone(), cal))
+            })
+            .collect();
+        let total: usize = next.iter().map(|(_, c)| c.len()).sum();
+        *lock(&state.calendars) = next;
         *lock(&state.source) = urls;
         *lock(&state.last_ok) = Some(Utc::now());
         if !failing {
@@ -388,7 +399,7 @@ fn refresh(app: &AppHandle) -> bool {
 
 fn status(app: &AppHandle) -> CalendarStatus {
     let state = app.state::<CalendarState>();
-    let events: usize = lock(&state.calendars).iter().map(|c| c.len()).sum();
+    let events: usize = lock(&state.calendars).iter().map(|(_, c)| c.len()).sum();
     let ignored = lock(&app.state::<Shared>().store)
         .meeting_assignments()
         .map(|a| a.values().filter(|p| p.is_none()).count())
@@ -415,8 +426,8 @@ pub fn meetings(app: &AppHandle, from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<
     let mut seen: std::collections::HashMap<(String, DateTime<Utc>, DateTime<Utc>), usize> =
         std::collections::HashMap::new();
     let mut out: Vec<Meeting> = Vec::new();
-    for (i, cal) in calendars.into_iter().enumerate() {
-        let src = sources.get(i);
+    for (url, cal) in calendars {
+        let src = sources.iter().find(|s| s.url == url);
         for mut m in cal.meetings(from, to) {
             if let Some(src) = src {
                 if src.only_accepted && m.is_declined(src.email.as_deref()) {
@@ -451,7 +462,7 @@ pub fn series(app: &AppHandle) -> Vec<Meeting> {
     let calendars = lock(&app.state::<CalendarState>().calendars).clone();
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for cal in calendars {
+    for (_, cal) in calendars {
         for m in cal.series() {
             if seen.insert(m.uid.clone()) {
                 out.push(m);
@@ -477,13 +488,13 @@ fn run(app: AppHandle, rx: Receiver<CalendarCommand>) {
                 && let Ok(text) = std::fs::read_to_string(&path)
             {
                 any_loaded = true;
-                cals.push(Arc::new(Calendar::parse(&text)));
+                cals.push((url.clone(), Arc::new(Calendar::parse(&text))));
                 if let Ok(m) = std::fs::metadata(&path).and_then(|m| m.modified()) {
                     let t = DateTime::<Utc>::from(m);
                     newest = Some(newest.map_or(t, |prev| prev.max(t)));
                 }
             } else {
-                cals.push(Arc::new(Calendar::parse("")));
+                cals.push((url.clone(), Arc::new(Calendar::parse(""))));
             }
         }
         if any_loaded {
@@ -575,7 +586,7 @@ pub async fn set_calendar_url(app: AppHandle, url: Option<String>) -> CmdResult<
                 ok: true,
                 message: format!("{} etkinlik", cal.len()),
             });
-            *lock(&state.calendars) = vec![Arc::new(cal)];
+            *lock(&state.calendars) = vec![(url.clone(), Arc::new(cal))];
             *lock(&state.source) = vec![url];
         }
         None => {
@@ -612,12 +623,13 @@ pub async fn add_calendar_url(app: AppHandle, url: String) -> CmdResult<Calendar
     if let Some(path) = cache_path_for(&app, &url) {
         let _ = std::fs::write(path, &text);
     }
-    sources.push(CalendarSource::from_url(url));
+    sources.push(CalendarSource::from_url(url.clone()));
     let urls: Vec<String> = sources.iter().map(|s| s.url.clone()).collect();
     save_sources(&app, &sources)?;
     let mut cals = lock(&state.calendars);
-    cals.push(Arc::new(cal));
-    let total: usize = cals.iter().map(|c| c.len()).sum();
+    cals.retain(|(u, _)| u != &url);
+    cals.push((url, Arc::new(cal)));
+    let total: usize = cals.iter().map(|(_, c)| c.len()).sum();
     drop(cals);
     *lock(&state.source) = urls;
     *lock(&state.last_ok) = Some(Utc::now());
@@ -648,9 +660,7 @@ pub async fn remove_calendar_url(app: AppHandle, url: String) -> CmdResult<Calen
         } else {
             let urls: Vec<String> = sources.iter().map(|s| s.url.clone()).collect();
             let mut cals = lock(&state.calendars);
-            if i < cals.len() {
-                cals.remove(i);
-            }
+            cals.retain(|(u, _)| u != &url);
             drop(cals);
             *lock(&state.source) = urls.clone();
             cleanup_caches_except(&app, &urls);

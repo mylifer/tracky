@@ -381,7 +381,10 @@ fn unpin_current(app: &AppHandle) {
     {
         return;
     }
-    if rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok() {
+    if matches!(
+        rx.recv_timeout(std::time::Duration::from_secs(5)),
+        Ok(Ok(true))
+    ) {
         notify(
             app,
             "Sabitleme kaldırıldı",
@@ -399,6 +402,14 @@ fn save_block_from_url(
     let now = Utc::now();
     let today_date = Local::now().date_naive();
     let day_start = local_midnight(today_date);
+    if day_start < tracky_core::store::plan_since() {
+        notify(
+            app,
+            "Blok kaydedilemedi",
+            "Bu tarih için plan desteklenmiyor.",
+        );
+        return;
+    }
     let day_end = local_midnight(
         today_date
             .checked_add_days(Days::new(1))
@@ -448,8 +459,16 @@ fn save_block_from_url(
         return;
     }
     let a_ms = (start_ms / snap_ms * snap_ms).max(day_start.timestamp_millis());
-    let b_ms = (((now_ms + snap_ms / 2) / snap_ms * snap_ms).max(a_ms + snap_ms))
-        .min(day_end.timestamp_millis());
+    let b_ms = (now_ms / snap_ms * snap_ms).min(day_end.timestamp_millis());
+    if b_ms - a_ms < snap_ms {
+        drop(store);
+        notify(
+            app,
+            "Süre çok kısa",
+            "Zaman bloğu için en az 5 dakika gerekli.",
+        );
+        return;
+    }
     let a = chrono::DateTime::from_timestamp_millis(a_ms).unwrap_or(day_start);
     let b = chrono::DateTime::from_timestamp_millis(b_ms).unwrap_or(now);
 
@@ -501,30 +520,43 @@ fn save_block_from_url(
     });
     updated.sort_by_key(|x| x.start);
 
-    let previous = match store.replace_plan(day_start, day_end, &updated) {
-        Ok(p) => p,
+    let snap = match store.snapshot_range(fa, fb) {
+        Ok(s) => s,
+        Err(e) => {
+            log_error!("kum://save-block snapshot alınamadı: {e}");
+            return;
+        }
+    };
+    let previous = match store.atomic(|s| {
+        let previous = s.replace_plan(day_start, day_end, &updated)?;
+        s.set_project_between(fa, fb, Some(&project_id))?;
+        Ok(previous)
+    }) {
+        Ok(res) => res,
         Err(e) => {
             log_error!("kum://save-block kaydedilemedi: {e}");
             return;
         }
     };
-    let _ = store.set_project_between(fa, fb, Some(&project_id));
     drop(store);
 
-    let undo = edits::record(
-        app,
-        vec![UndoOp::Plan {
+    let ops = vec![
+        UndoOp::Sessions(snap),
+        UndoOp::Plan {
             from: day_start,
             to: day_end,
             blocks: previous,
-        }],
-    );
+        },
+    ];
+    let undo = edits::record(app, ops);
     app.state::<UndoLog>()
         .label(undo, format!("{project_name} blok kaydedildi (kum://)"));
-    let _ = app
-        .state::<Worker>()
-        .tx
-        .send(Command::AdvanceStickyStart(fb));
+    if status.sticky_project_id.as_deref() == Some(project_id.as_str()) {
+        let _ = app
+            .state::<Worker>()
+            .tx
+            .send(Command::AdvanceStickyStart(fb));
+    }
     let _ = app.state::<Worker>().tx.send(Command::Refresh);
     sync::after_command(app, "save_plan");
     let _ = app.emit("changed", ());

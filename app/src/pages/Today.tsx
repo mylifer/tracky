@@ -92,7 +92,9 @@ export default function Today({ tracking, onTogglePause, onOpenDay, onReview, on
     const day = isoDate(today());
     const now = new Date();
     const yesterday = addDays(parseIsoDate(day), -1);
-    const until = new Date(+yesterday + (+now - +parseIsoDate(day))).toISOString();
+    const yesterdayCut = new Date(yesterday);
+    yesterdayCut.setHours(now.getHours(), now.getMinutes(), now.getSeconds(), now.getMilliseconds());
+    const until = yesterdayCut.toISOString();
     const soft = <T,>(p: Promise<T>) => p.catch(() => null);
     try {
       const [
@@ -606,16 +608,18 @@ function Queue({
 function Ribbon({ report, day: iso, onOpen }: { report: Report; day: string; onOpen: () => void }) {
   const tags = useMemo(() => tagMap(report.tags), [report]);
   const blocks = report.work.blocks;
-  const day = +parseIsoDate(iso);
+  const dayDate = parseIsoDate(iso);
+  const day = +dayDate;
+  const dayEnd = +addDays(dayDate, 1);
   const hour = 3600_000;
   const now = Date.now();
   const starts = blocks.map((b) => +new Date(b.start));
   const ends = blocks.map((b) => +new Date(b.end));
   // En az 08–18; erken başlayan, geç biten ya da hâlâ süren gün şeridi genişletir.
-  const nowIn = now > day && now < day + 24 * hour ? [now] : [];
+  const nowIn = now > day && now < dayEnd ? [now] : [];
   const from = Math.min(day + 8 * hour, ...starts.map((t) => Math.floor((t - day) / hour) * hour + day));
   const to = Math.min(
-    day + 24 * hour,
+    dayEnd,
     Math.max(day + 18 * hour, ...[...ends, ...nowIn].map((t) => Math.ceil((t - day) / hour) * hour + day)),
   );
   const span = to - from;
@@ -623,7 +627,7 @@ function Ribbon({ report, day: iso, onOpen }: { report: Report; day: string; onO
   const hours: number[] = [];
   const stepH = span / hour > 12 ? 3 : 2;
   for (let t = from; t <= to; t += stepH * hour) hours.push(t);
-  const showNow = now > from && now < to && now < day + 24 * hour;
+  const showNow = now > from && now < to && now < dayEnd;
   return (
     <Card className="gap-2 py-3">
       <CardContent>

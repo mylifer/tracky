@@ -34,10 +34,12 @@ export default function Search({
   onChange: (s: SearchState) => void;
   onSelectDay: (iso: string) => void;
 }) {
-  // Sonuç hangi dönemin olduğuyla tutulur: dönem değişince eski sonuç yeni tarihlere çizilmesin.
-  const [found, setFound] = useState<{ days: number; start: Date; result: SearchResult } | null>(null);
-  const result = found?.days === state.days ? found.result : null;
-  const resultStart = found?.days === state.days ? found.start : addDays(today(), 1 - state.days);
+  // Sonuç hangi dönem ve sorgunun olduğuyla tutulur: değişince eski sonuç yeni filtreyle çizilmesin.
+  const [found, setFound] = useState<{ query: string; days: number; start: Date; result: SearchResult } | null>(null);
+  const trimmedQuery = state.query.trim();
+  const result = found?.days === state.days && found.query === trimmedQuery ? found.result : null;
+  const resultStart =
+    found?.days === state.days && found.query === trimmedQuery ? found.start : addDays(today(), 1 - state.days);
   const [error, setError] = useState<string | null>(null);
 
   // Yazarken her tuşta değil, kısa bir duraklamadan sonra ara; geç gelen eski yanıt ezmesin.
@@ -47,6 +49,7 @@ export default function Search({
     const current = begin();
     if (!query) {
       setFound(null);
+      setError(null);
       return;
     }
     const days = state.days;
@@ -55,10 +58,14 @@ export default function Search({
       api.search(query, isoDate(start), days).then(
         (r) => {
           if (!current()) return;
-          setFound({ days, start, result: r });
+          setFound({ query, days, start, result: r });
           setError(null);
         },
-        (e) => current() && setError(friendlyError(e)),
+        (e) => {
+          if (!current()) return;
+          setFound(null);
+          setError(friendlyError(e));
+        },
       );
     }, 250);
     return () => window.clearTimeout(id);
@@ -167,13 +174,14 @@ function Results({
           : `“${projects.find((p) => p.id === projectId)?.name ?? "proje"}” projesine atandı`;
     setAssigning(true);
     try {
-      const edited = await undoable(
-        api.assignSearchResults(query, isoDate(start), days, projectId, windows),
-        windows ? `${windows.length} pencere ${label}` : `“${query}” araması ${label}`,
-      );
+      const edited = await api.assignSearchResults(query, isoDate(start), days, projectId, windows);
       if (edited.changed === 0) {
         toast("Değişecek oturum bulunamadı");
       } else {
+        await undoable(
+          Promise.resolve(edited),
+          windows ? `${windows.length} pencere ${label}` : `“${query}” araması ${label}`,
+        );
         setSelected(new Set());
         notifyChanged();
       }

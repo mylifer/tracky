@@ -112,6 +112,7 @@ const EDIT_COMMANDS: &[&str] = &[
     "save_client",
     "save_client_contract",
     "save_goals",
+    "save_micro_projects",
     "save_plan",
     "save_privacy",
     "save_sheet_row",

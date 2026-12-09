@@ -134,10 +134,16 @@ export default function Review({
   // ekrandaki grubun anahtarını şimdiki aralıkla gönderir.
   const begin = useLatest();
   const shown = useRef("");
+  const periodKey = `${start}/${days}`;
+  const periodKeyRef = useRef(periodKey);
+  periodKeyRef.current = periodKey;
   const load = useCallback(() => {
     const current = begin();
     const key = `${start}/${days}`;
-    if (shown.current !== key) setData(null);
+    if (shown.current !== key) {
+      hidden.current.clear();
+      setData(null);
+    }
     api.unassigned(start, days).then(
       (u) => {
         if (!current()) return;
@@ -188,17 +194,22 @@ export default function Review({
 
   /** Kartı gizleyip işi yapar; hata olursa kart geri gelir. */
   async function settle(key: string, work: () => Promise<unknown>): Promise<boolean> {
+    const startPeriod = periodKeyRef.current;
     hidden.current.set(key, false);
     redraw((x) => x + 1);
     try {
       await work();
-      hidden.current.set(key, true);
-      setDone((d) => d + 1);
+      if (periodKeyRef.current === startPeriod) {
+        hidden.current.set(key, true);
+        setDone((d) => d + 1);
+      }
       notifyChanged();
       return true;
     } catch (e) {
-      hidden.current.delete(key);
-      redraw((x) => x + 1);
+      if (periodKeyRef.current === startPeriod) {
+        hidden.current.delete(key);
+        redraw((x) => x + 1);
+      }
       toast(friendlyError(e), { tone: "error" });
       return false;
     }
@@ -293,9 +304,9 @@ export default function Review({
 
       {error && <p className="px-1 text-xs text-destructive selectable">{error}</p>}
 
-      {!data ? (
+      {!data && !error ? (
         <ReviewSkeleton />
-      ) : (
+      ) : data ? (
         <>
           <Progress left={left} worked={worked} share={share} />
 
@@ -371,7 +382,7 @@ export default function Review({
             />
           )}
         </>
-      )}
+      ) : null}
     </div>
   );
 }

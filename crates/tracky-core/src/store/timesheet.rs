@@ -89,6 +89,8 @@ pub struct DayRows {
 #[derive(Debug, Clone, Default)]
 pub struct TimesheetPieces {
     pub pieces: Vec<Piece>,
+    /// Gün planının uygulandığı bir gün mü (`from >= plan_since()`).
+    pub is_plan_day: bool,
     /// Toplantısı yapılmamış sayılan (çizelgeden silinmiş) satırlar.
     skipped: HashSet<String>,
 }
@@ -577,6 +579,7 @@ impl Store {
                 .collect();
             return Ok(TimesheetPieces {
                 pieces: timesheet::plan_pieces(&blocks, &sessions, &active_meetings),
+                is_plan_day: true,
                 skipped: HashSet::new(),
             });
         }
@@ -638,7 +641,11 @@ impl Store {
             (from, to),
             &sent,
         );
-        Ok(TimesheetPieces { pieces, skipped })
+        Ok(TimesheetPieces {
+            pieces,
+            is_plan_day: false,
+            skipped,
+        })
     }
 
     /// Günün `sheet` çizelgesindeki satırları: kaydedilmiş satırlar (aktarılmışsa bu çizelgeye
@@ -707,8 +714,7 @@ impl Store {
             });
         }
         // Plan günlerindeki onaylı bloklar kendiliğinden uzamaz: bitişi geçmiş blok hemen aktarılabilir.
-        let is_plan_day =
-            !pieces.pieces.is_empty() && pieces.pieces.iter().all(|p| p.block.is_some());
+        let is_plan_day = pieces.is_plan_day;
         rows.extend(live.into_iter().map(|entry| DayRow {
             key: row_key(None, &entry),
             id: None,
@@ -837,6 +843,7 @@ impl Store {
                                 &active_meetings,
                             ),
                             skipped: HashSet::new(),
+                            is_plan_day: true,
                         }
                     } else {
                         let (dismissed, kept): (Vec<&SavedEntry>, Vec<&SavedEntry>) = day_saved
@@ -903,6 +910,7 @@ impl Store {
                                 &all_sent,
                             ),
                             skipped,
+                            is_plan_day: false,
                         }
                     };
 

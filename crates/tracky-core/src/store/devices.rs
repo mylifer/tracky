@@ -254,7 +254,8 @@ impl Store {
         }
         for (id, info) in &mut out {
             if seen[&info.name] > 1 {
-                info.name = format!("{} ({})", info.name, &id[..id.len().min(4)]);
+                let short: String = id.chars().take(4).collect();
+                info.name = format!("{} ({short})", info.name);
             }
         }
         Ok(out)
@@ -267,35 +268,49 @@ impl Store {
         within_secs: i64,
     ) -> Result<Vec<RemoteActivity>> {
         let cutoff = super::ms(now - chrono::Duration::seconds(within_secs.max(1)));
+        let now_ms = super::ms(now);
         let own = self.device_id.to_string();
         let mut stmt = self.conn.prepare(
             "SELECT device_id, id, app_id, app_name, title, url, domain, started_at, ended_at,
                     category_id, project_id, passive
              FROM sessions
-             WHERE deleted_at IS NULL AND device_id != ?1 AND ended_at >= ?2 AND app_id != ?3
+             WHERE deleted_at IS NULL AND device_id != ?1 AND ended_at >= ?2
+               AND started_at <= ?3 AND app_id != ?4
+               AND app_id != ?5 AND app_id NOT LIKE ?6
              ORDER BY ended_at DESC",
         )?;
+        let manual_prefix = format!("{}/%", crate::model::MANUAL_APP_ID);
         let rows = stmt
-            .query_map(params![own, cutoff, crate::model::IDLE_APP_ID], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    crate::model::Session {
-                        id: uuid::Uuid::parse_str(&r.get::<_, String>(1)?)
-                            .unwrap_or_else(|_| uuid::Uuid::nil()),
-                        app_id: r.get(2)?,
-                        app_name: r.get(3)?,
-                        title: r.get(4)?,
-                        url: r.get(5)?,
-                        domain: r.get(6)?,
-                        started_at: super::from_ms(r.get(7)?),
-                        ended_at: super::from_ms(r.get(8)?),
-                        category_id: r.get(9)?,
-                        project_id: r.get(10)?,
-                        block_from: None,
-                        passive: r.get::<_, i64>(11)? != 0,
-                    },
-                ))
-            })?
+            .query_map(
+                params![
+                    own,
+                    cutoff,
+                    now_ms,
+                    crate::model::IDLE_APP_ID,
+                    crate::model::MANUAL_APP_ID,
+                    manual_prefix
+                ],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        crate::model::Session {
+                            id: uuid::Uuid::parse_str(&r.get::<_, String>(1)?)
+                                .unwrap_or_else(|_| uuid::Uuid::nil()),
+                            app_id: r.get(2)?,
+                            app_name: r.get(3)?,
+                            title: r.get(4)?,
+                            url: r.get(5)?,
+                            domain: r.get(6)?,
+                            started_at: super::from_ms(r.get(7)?),
+                            ended_at: super::from_ms(r.get(8)?),
+                            category_id: r.get(9)?,
+                            project_id: r.get(10)?,
+                            block_from: None,
+                            passive: r.get::<_, i64>(11)? != 0,
+                        },
+                    ))
+                },
+            )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         if rows.is_empty() {
             return Ok(Vec::new());

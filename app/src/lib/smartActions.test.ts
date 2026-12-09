@@ -177,4 +177,20 @@ describe("parseSmartAction", () => {
       note: "API revizyonu",
     });
   });
+
+  it("rejects rolled-over invalid ISO dates and never creates future-ending relative blocks", () => {
+    expect(parseSmartAction("2026-02-31", PROJECTS, NOW)).toBeNull();
+    const at1403 = new Date(2026, 11, 5, 14, 3, 0);
+    expect(parseSmartAction("son 30 dk Trumore blok", PROJECTS, at1403)).toMatchObject({
+      kind: "add-plan",
+      startMin: 13 * 60 + 30,
+      endMin: 14 * 60,
+    });
+    const at0003 = new Date(2026, 11, 5, 0, 3, 0);
+    // 00:03'te 5 dakikalık geriye dönük blok oluşamaz; en azından assign-recent'a düşer.
+    expect(parseSmartAction("son 30 dk Trumore blok", PROJECTS, at0003)).toMatchObject({
+      kind: "assign-recent",
+      minutes: 30,
+    });
+  });
 });

@@ -372,19 +372,25 @@ function BlockTimes({ b, tags }: { b: WorkBlock; tags: Map<string, Tag> }) {
     setTo(hhmm(end));
   }, [start, end]);
 
-  /** Bloğun gününde "SS:DD"; bitiş başlangıçtan önceyse ertesi gün. */
+  /** Bloğun gününde "SS:DD"; yalnızca özgün blok gece yarısını aşıyorsa ertesi güne sarar. */
   const at = (v: string, base: number) => {
     const [h, m] = v.split(":").map(Number);
     const d = new Date(base);
     return +new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, m);
   };
+  const crossedMidnight = isoDate(new Date(start)) !== isoDate(new Date(end));
   const newStart = from ? at(from, start) : NaN;
   let newEnd = to ? at(to, start) : NaN;
-  if (newEnd <= newStart) newEnd = +addDays(new Date(newEnd), 1);
+  const endBeforeStart = Number.isFinite(newStart) && Number.isFinite(newEnd) && newEnd <= newStart;
+  if (endBeforeStart && crossedMidnight) newEnd = +addDays(new Date(newEnd), 1);
   const valid = Number.isFinite(newStart) && Number.isFinite(newEnd) && newEnd > newStart;
   const changed = valid && (hhmm(start) !== from || hhmm(end) !== to);
 
   async function save() {
+    if (endBeforeStart && !crossedMidnight) {
+      setError("Bitiş saati başlangıçtan sonra olmalı.");
+      return;
+    }
     if (!changed) return;
     if (newEnd > Date.now()) {
       setError("Bitiş şu andan sonra olamaz.");

@@ -153,6 +153,8 @@ export default function DaySheet({ day, report, tags, projects, onChanged }: Pro
   const [sheets, setSheets] = useState<Sheet[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const dayRef = useRef(day);
+  dayRef.current = day;
 
   const begin = useLatest();
   const load = useCallback(async () => {
@@ -204,14 +206,16 @@ export default function DaySheet({ day, report, tags, projects, onChanged }: Pro
 
   async function send() {
     if (ready.length === 0) return;
+    const targetDay = day;
+    const current = begin();
     setSending(true);
     setError(null);
     try {
       // Düğmeye basınca alandan çıkılır ve düzenleme kaydedilir: yazılan hali gitsin. Hazır satırlar
       // kayıttan sonra yeniden okunur (az önce açıklaması yazılan satır da gider).
       await Promise.allSettled([...inFlight.current]);
-      const fresh = await fetchSheets(day);
-      setSheets(fresh);
+      const fresh = await fetchSheets(targetDay);
+      if (current() && dayRef.current === targetDay) setSheets(fresh);
       const freshEntries = buildLines(fresh, report, planDay).flatMap((l) => (l.kind === "entry" ? [l] : []));
       const bySheet = new Map<string, EntryView[]>();
       for (const l of readyOf(freshEntries, Date.now()))
@@ -235,7 +239,7 @@ export default function DaySheet({ day, report, tags, projects, onChanged }: Pro
         });
       }
     } catch (e) {
-      setError(friendlyError(e));
+      if (dayRef.current === targetDay) setError(friendlyError(e));
     } finally {
       setSending(false);
       await load();

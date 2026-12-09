@@ -272,10 +272,14 @@ impl<P: ActivityProvider> Tracker<P> {
         let raw = self.provider.idle_seconds().unwrap_or(0);
         let display_awake = raw >= WATCH_CHECK_AFTER_SECS && self.provider.display_kept_awake();
         // Kullanıcı zaten boşta eşiğini geçtiyse (AFK iken gelen bildirim/uyandırma),
-        // önceden süren bir izleme yoksa sahte pasif çalışma başlatma.
+        // son izleme de boşta eşiğini aşmışsa sahte pasif çalışma başlatma.
+        let watching_recent = self
+            .watching
+            .seen_at_idle
+            .is_some_and(|seen| raw >= seen && raw - seen < self.idle_threshold_secs);
         let kept_awake = self.privacy.count_watching
             && display_awake
-            && (self.watching.active() || raw < self.idle_threshold_secs);
+            && (watching_recent || raw < self.idle_threshold_secs);
         // Gözlemler saniyede bir: görüşme birkaç gözlemde bir yoklanır.
         let calls = (self.privacy.detect_calls && self.ticks.is_multiple_of(CALL_CHECK_EVERY))
             .then(|| self.provider.call_apps());
@@ -286,10 +290,11 @@ impl<P: ActivityProvider> Tracker<P> {
         } else {
             idle
         };
+        let passive_active = self.watching.active() && idle < self.idle_threshold_secs;
         Observation {
             window,
             idle,
-            passive: self.watching.active().then_some(raw),
+            passive: passive_active.then_some(raw),
             error,
             calls,
             call_idle,
@@ -330,8 +335,9 @@ impl<P: ActivityProvider> Tracker<P> {
             outcome.changed = true;
             had_away = true;
         }
-        // Duraklatılmışken ya da boşta/uzakta kalınca sabit proje kendiliğinden biter.
-        if self.privacy.paused || had_away || obs.idle >= self.idle_threshold_secs {
+        // Duraklatılmışken ya da boşta/uyku bitince sabit proje kendiliğinden biter.
+        let away_ended = self.engine.take_away_ended();
+        if self.privacy.paused || had_away || away_ended || obs.idle >= self.idle_threshold_secs {
             if self.sticky_project.is_some() {
                 self.sticky_project = None;
                 self.sticky_started_at = None;
@@ -440,6 +446,15 @@ impl<P: ActivityProvider> Tracker<P> {
         let Some(pid) = self.sticky_project.clone() else {
             return;
         };
+        if store
+            .archived_projects()
+            .is_ok_and(|archived| archived.contains(&pid))
+        {
+            self.sticky_project = None;
+            self.sticky_started_at = None;
+            self.sticky_assigned = None;
+            return;
+        }
         match store.set_project_for(&[id], Some(&pid)) {
             Ok(_) => self.sticky_assigned = Some(id),
             Err(crate::store::StoreError::Invalid(_)) => {
@@ -1114,5 +1129,114 @@ mod tests {
         assert_eq!(proj_of("Mail"), None);
         assert_eq!(proj_of("Notes").as_deref(), Some("sd-app"));
         assert_eq!(proj_of("Term"), None);
+    }
+
+    #[test]
+    fn sticky_project_clears_after_overnight_sleep_and_when_away_recording_is_off() {
+        let store = Store::open_in_memory().unwrap();
+        let proj = crate::classify::Tag {
+            id: "sd-app".into(),
+            kind: crate::classify::TagKind::Project,
+            name: "SD App".into(),
+            color: 1,
+        };
+        store.upsert_tag(&proj, 0).unwrap();
+
+        let config = EngineConfig {
+            idle_threshold: Duration::seconds(60),
+            min_session: Duration::seconds(1),
+            max_gap: Duration::seconds(120),
+            max_away: Some(Duration::seconds(300)),
+        };
+        let privacy = PrivacySettings {
+            idle_max_minutes: 0,
+            ..PrivacySettings::default()
+        };
+        let windows = vec![
+            win("Code"),
+            win("Code"),
+            win("Code"),
+            win("Mail"),
+            win("Notes"),
+        ];
+        // 3. tikte boşta eşiği aşılır (idle=70s), ardından kullanıcı döner (idle=0);
+        // `idle_max_minutes = 0` olduğu için boşta kaydı (away row) yazılmaz ama sabitleme düşmeli.
+        let idles = vec![0, 0, 70, 0, 0];
+        let mut tracker = Tracker::new(Script(windows.into(), idles.into()), config, privacy);
+        let t0 = Utc.timestamp_opt(1_700_000_000, 0).unwrap();
+
+        tracker.tick(&store, t0);
+        let cid = tracker.flush_current(&store).unwrap().unwrap();
+        tracker.set_sticky_project(Some(proj.id.clone()), Some(t0));
+        store.set_project_for(&[cid], Some(&proj.id)).unwrap();
+        tracker.mark_sticky_assigned(cid);
+        tracker.tick(&store, t0 + Duration::seconds(2));
+        assert_eq!(tracker.sticky_project(), Some("sd-app"));
+
+        // Boşta eşiği aşılıp dönülünce away satırı üretilmese de sabitleme kalkar.
+        tracker.tick(&store, t0 + Duration::seconds(75));
+        assert_eq!(tracker.sticky_project(), None);
+        tracker.tick(&store, t0 + Duration::seconds(80));
+        tracker.tick(&store, t0 + Duration::seconds(85));
+        tracker.shutdown(&store, t0 + Duration::seconds(90));
+
+        let sessions = store
+            .sessions_between(t0 - Duration::seconds(10), t0 + Duration::seconds(120))
+            .unwrap();
+        let mail = sessions.iter().find(|s| s.app_name == "Mail").unwrap();
+        assert_eq!(mail.project_id, None);
+
+        // 8 saatlik uyku (> max_away) durumunda Engine away_ended işaretini set etmeli.
+        let mut engine = Engine::new(EngineConfig {
+            max_gap: Duration::seconds(120),
+            max_away: Some(Duration::seconds(300)),
+            ..EngineConfig::default()
+        });
+        let c0 = crate::engine::Clocks {
+            uptime: Some(std::time::Duration::from_secs(10)),
+            elapsed: Some(std::time::Duration::from_secs(10)),
+        };
+        let c1 = crate::engine::Clocks {
+            uptime: Some(std::time::Duration::from_secs(12)),
+            elapsed: Some(std::time::Duration::from_secs(10 + 8 * 3600)),
+        };
+        engine.tick_with_clocks(t0, c0, win("Code"), 0);
+        engine.tick_with_clocks(t0 + Duration::hours(8), c1, win("Mail"), 0);
+        assert!(engine.take_away_ended(), "uyku sonrası away_ended dönmeli");
+    }
+
+    #[test]
+    fn transient_wake_while_afk_does_not_start_phantom_passive_session() {
+        let store = Store::open_in_memory().unwrap();
+        // 0..10: aktif, 10..400: AFK, 400..420: AFK iken ekran kısa süre uyanık tutuluyor.
+        let n = 420usize;
+        let idles: VecDeque<u64> = (0..n as u64)
+            .map(|i| if i < 10 { 0 } else { i - 9 })
+            .collect();
+        let mut tracker = Tracker::new(
+            Awake(Script(vec![win("Browser"); n].into(), idles), 0, |i| {
+                i >= 400
+            }),
+            EngineConfig {
+                idle_threshold: Duration::seconds(300),
+                ..EngineConfig::default()
+            },
+            PrivacySettings {
+                count_watching: true,
+                ..PrivacySettings::default()
+            },
+        );
+        let t0 = Utc.timestamp_opt(1_700_000_000, 0).unwrap();
+        for i in 0..n {
+            let obs = tracker.observe();
+            if i >= 400 {
+                assert_eq!(
+                    obs.passive, None,
+                    "AFK iken geçici uyandırma pasif sayılmamalı"
+                );
+                assert!(obs.idle >= 300, "AFK iken boşta süresi sıfırlanmamalı");
+            }
+            tracker.record(&store, t0 + Duration::seconds(i as i64), obs);
+        }
     }
 }

@@ -882,7 +882,7 @@ export const api = {
   search: (query: string, start: string, days: number) => invoke<SearchResult>("search", { query, start, days }),
   trends: (weeks: number) => invoke<Trends>("get_trends", { weeks }),
   budgetYearReport: (year: number) => invoke<BudgetYearReport>("get_budget_year_report", { year }),
-  rhythm: (days: number) => invoke<RhythmReport>("rhythm", { days }),
+  rhythm: (days: number, start?: string) => invoke<RhythmReport>("rhythm", { days, start: start ?? null }),
   projectStats: (id: string, start: string, days: number) =>
     invoke<ProjectStats>("get_project_stats", { id, start, days }),
   timesheetConfig: () => invoke<TimesheetConfig>("get_timesheet_config"),

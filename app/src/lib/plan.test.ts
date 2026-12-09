@@ -321,4 +321,10 @@ describe("kurallar", () => {
       { id: "m2", lane: 1, lanes: 2 },
     ]);
   });
+
+  it("withAssigned does not merge across an intervening slot of another project", () => {
+    const stored = [b("a", "09:00", "09:10", "p"), b("mid", "09:10", "09:15", "q")];
+    const next = withAssigned(stored, at("09:15"), at("09:30"), "p", DAY, at("24:00"));
+    expect(show(next)).toEqual(["09:00–09:10 p", "09:10–09:15 q", "09:15–09:30 p"]);
+  });
 });

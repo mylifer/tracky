@@ -191,7 +191,7 @@ export default function ClientsPage({
       )}
       <ErrorText>{error ?? loadError}</ErrorText>
 
-      {!data || !none ? (
+      {!data && !loadError ? (
         <div className="space-y-3">
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             {[0, 1, 2, 3].map((i) => (
@@ -200,7 +200,7 @@ export default function ClientsPage({
           </div>
           <div className="skeleton h-60 rounded-xl" />
         </div>
-      ) : data.clients.length === 0 ? (
+      ) : !data || !none ? null : data.clients.length === 0 ? (
         <div className="flex items-start gap-3 rounded-xl border border-dashed px-4 py-5 text-sm text-muted-foreground">
           <Building2 className="size-5 shrink-0" />
           <p>

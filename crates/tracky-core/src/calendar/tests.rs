@@ -409,3 +409,30 @@ fn malformed_non_ascii_values_do_not_panic() {
     assert_eq!(parse_offset("+0İ00"), None);
     assert_eq!(parse_byday("Öx"), None);
 }
+
+#[test]
+fn tzid_utc_with_rrule_until_uses_utc_not_local_time() {
+    let text = "\
+BEGIN:VCALENDAR\r
+VERSION:2.0\r
+BEGIN:VEVENT\r
+UID:utc-series\r
+SUMMARY:UTC Daily\r
+DTSTART;TZID=UTC:20261201T100000\r
+DTEND;TZID=UTC:20261201T103000\r
+RRULE:FREQ=DAILY;UNTIL=20261203T100000Z\r
+END:VEVENT\r
+END:VCALENDAR\r
+";
+    let cal = Calendar::parse(text);
+    let got = cal.meetings(utc("2026-12-01 00:00"), utc("2026-12-05 00:00"));
+    let starts: Vec<_> = got.iter().map(|m| m.start).collect();
+    assert_eq!(
+        starts,
+        [
+            utc("2026-12-01 10:00"),
+            utc("2026-12-02 10:00"),
+            utc("2026-12-03 10:00"),
+        ]
+    );
+}

@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tracky_core::search::SearchResult;
 use tracky_core::store::{EditScope, KnownDevice, PlanBlock, PlanExample};
 use tracky_core::suggest::Suggestions;
@@ -264,6 +264,10 @@ pub async fn archive_project(app: AppHandle, id: String) -> CmdResult<u64> {
     let snap = lock(&app.state::<Shared>().store)
         .archive_project(&id)
         .map_err(err)?;
+    let _ = app
+        .state::<crate::Worker>()
+        .tx
+        .send(Command::ClearStickyIf(id.clone()));
     Ok(record(
         &app,
         vec![
@@ -376,8 +380,6 @@ pub async fn save_micro_projects(
         all.insert(project_id, clean);
     }
     store.save_setting(MICRO_PROJECTS_KEY, &all).map_err(err)?;
-    drop(store);
-    crate::sync::after_command(&app, "save_micro_projects");
     Ok(all)
 }
 
@@ -791,6 +793,7 @@ pub async fn save_plan(
         blocks: previous,
     });
     let _ = app.state::<crate::Worker>().tx.send(Command::Refresh);
+    let _ = app.emit("changed", ());
     Ok(Edited::new(changed.max(1), record(&app, ops)))
 }
 
@@ -1215,13 +1218,38 @@ pub async fn repair_data(app: AppHandle) -> CmdResult<tracky_core::store::Repair
     .map_err(err)?
 }
 
-/// Son `days` gündeki çalışma ritmi (7×24 ısı haritası) ve proje parçalanma maliyeti.
+/// `start` verilirse `[start, start + days)`, verilmezse son `days` gündeki çalışma ritmi
+/// (7×24 ısı haritası) ve proje parçalanma maliyeti.
 #[tauri::command]
-pub async fn rhythm(app: AppHandle, days: u32) -> CmdResult<tracky_core::rhythm::RhythmReport> {
-    let days = i64::from(days.clamp(7, 180));
+pub async fn rhythm(
+    app: AppHandle,
+    days: u32,
+    start: Option<String>,
+) -> CmdResult<tracky_core::rhythm::RhythmReport> {
+    let parsed_start = start
+        .as_deref()
+        .map(|s| {
+            NaiveDate::parse_from_str(s, "%Y-%m-%d").map_err(|_| format!("geçersiz tarih: {s}"))
+        })
+        .transpose()?;
+    let clamped = i64::from(if parsed_start.is_some() {
+        days.clamp(1, 366)
+    } else {
+        days.clamp(7, 180)
+    });
     tauri::async_runtime::spawn_blocking(move || {
-        let to = chrono::Utc::now();
-        let from = to - chrono::Duration::days(days);
+        let (from, to) = match parsed_start {
+            Some(d) => {
+                let f = local_midnight(d);
+                let t =
+                    local_midnight(d + chrono::Days::new(clamped as u64)).min(chrono::Utc::now());
+                (f, t.max(f))
+            }
+            None => {
+                let t = chrono::Utc::now();
+                (t - chrono::Duration::days(clamped), t)
+            }
+        };
         let shared = app.state::<Shared>();
         lock(&shared.store).rhythm(from, to).map_err(err)
     })

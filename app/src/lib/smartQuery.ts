@@ -141,7 +141,7 @@ export async function answerSmartQuery(raw: string): Promise<SmartAnswer | null>
     for (const c of targetClients) {
       const ct = contracts[c.id];
       if (!ct) continue;
-      const days = ct.totalDays ?? (ct.weeklyDays ? ct.weeklyDays * 4.33 : null);
+      const days = ct.totalDays ?? (ct.weeklyDays ? Math.round(ct.weeklyDays * 4.33 * 10) / 10 : null);
       const base = ct.monthlyInvoice ?? (ct.dailyRate && days ? ct.dailyRate * days : 0);
       const extras = (ct.extraItems ?? []).reduce((s, it) => s + (it.amount || 0), 0);
       const gross = (base + extras) * (1 + (ct.vatRate ?? 20) / 100);
@@ -202,7 +202,7 @@ export async function answerSmartQuery(raw: string): Promise<SmartAnswer | null>
   // 3. En verimli / en verimsiz gün analizi ("son 3 ayda en verimli günüm", "en verimsiz gün")
   if (q.includes("verimli") || q.includes("verimsiz")) {
     if (q.includes("saat")) {
-      const rhythm = await api.rhythm(period.days).catch(() => null);
+      const rhythm = await api.rhythm(period.days, period.start).catch(() => null);
       if (rhythm && rhythm.peakHours.length > 0) {
         const deepPct = rhythm.totalSeconds > 0 ? Math.round((rhythm.deepSeconds / rhythm.totalSeconds) * 100) : 0;
         const hrs = rhythm.peakHours
@@ -249,7 +249,7 @@ export async function answerSmartQuery(raw: string): Promise<SmartAnswer | null>
 
   // 4. Derin odak / ritim analizi ("derin odak oranım", "odak sürem")
   if (q.includes("derin") || q.includes("odak") || q.includes("ritim")) {
-    const rhythm = await api.rhythm(period.days).catch(() => null);
+    const rhythm = await api.rhythm(period.days, period.start).catch(() => null);
     if (rhythm && rhythm.totalSeconds > 0) {
       const deepPct = Math.round((rhythm.deepSeconds / rhythm.totalSeconds) * 100);
       const peak = rhythm.peakHours
@@ -296,11 +296,14 @@ export async function answerSmartQuery(raw: string): Promise<SmartAnswer | null>
       api.meetings(period.start, period.days).catch(() => []),
       api.report(period.start, period.days, false),
     ]);
+    const nowMs = Date.now();
     const meetByClient = new Map<string, { secs: number; count: number }>();
-    for (const m of meetings.filter((x) => !x.ignored && x.projectId)) {
+    for (const m of meetings.filter((x) => !x.ignored && x.attendance?.status !== "skipped" && x.projectId)) {
       const cid = taxonomy.projectClients[m.projectId!];
       if (!cid) continue;
-      const d = (Date.parse(m.end) - Date.parse(m.start)) / 1000;
+      const startMs = Date.parse(m.start);
+      const endMs = Math.min(Date.parse(m.end), nowMs);
+      const d = (endMs - startMs) / 1000;
       if (d <= 0 || d > 8 * 3600) continue;
       const cur = meetByClient.get(cid) ?? { secs: 0, count: 0 };
       cur.secs += d;
@@ -371,14 +374,19 @@ export async function answerSmartQuery(raw: string): Promise<SmartAnswer | null>
 
   // 8. Toplantı sorusu
   if (q.includes("toplanti")) {
-    const meetings = (await api.meetings(period.start, period.days).catch(() => [])).filter((m) => !m.ignored);
+    const nowMs = Date.now();
+    const meetings = (await api.meetings(period.start, period.days).catch(() => [])).filter(
+      (m) => !m.ignored && m.attendance?.status !== "skipped",
+    );
     const filtered = matchedProject
       ? meetings.filter((m) => m.projectId === matchedProject.id)
       : matchedClient
         ? meetings.filter((m) => m.projectId && taxonomy.projectClients[m.projectId] === matchedClient.id)
         : meetings;
     const secs = filtered.reduce((s, m) => {
-      const d = (Date.parse(m.end) - Date.parse(m.start)) / 1000;
+      const startMs = Date.parse(m.start);
+      const endMs = Math.min(Date.parse(m.end), nowMs);
+      const d = (endMs - startMs) / 1000;
       return s + (d > 0 && d <= 8 * 3600 ? d : 0);
     }, 0);
     return {

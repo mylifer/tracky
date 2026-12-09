@@ -321,7 +321,12 @@ export function prefetchInsights(period: Period = "month"): void {
   if (cached && cached.version === insightsVersion && Date.now() - cached.at < FRESH_MS) return;
   const fetchVersion = insightsVersion;
   fetchInsights(period).then(
-    (next) => insightsCache.set(key, { data: next, version: fetchVersion, at: Date.now() }),
+    (next) => {
+      const cur = insightsCache.get(key);
+      if (fetchVersion === insightsVersion && (!cur || fetchVersion >= cur.version)) {
+        insightsCache.set(key, { data: next, version: fetchVersion, at: Date.now() });
+      }
+    },
     () => {},
   );
 }
@@ -329,7 +334,10 @@ export function prefetchInsights(period: Period = "month"): void {
 /** Müşteriler ve Projeler sayfalarının verisi; önbellekten anında açılır, değişince arka planda yenilenir. */
 export function useInsights(period: Period) {
   const key = periodKey(period);
-  const [data, setData] = useState<Insights | null>(() => insightsCache.get(key)?.data ?? null);
+  const [loaded, setLoaded] = useState<{ key: string; data: Insights } | null>(() => {
+    const c = insightsCache.get(key);
+    return c ? { key, data: c.data } : null;
+  });
   const [error, setError] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
   const reload = useCallback(() => {
@@ -340,7 +348,7 @@ export function useInsights(period: Period) {
 
   useEffect(() => {
     const cached = insightsCache.get(key);
-    if (cached) setData(cached.data);
+    if (cached) setLoaded({ key, data: cached.data });
     // Veri değişmediyse ve son 30 sn içinde yüklendiyse gereksiz tekrar sorgulama yapma.
     if (cached && cached.version === insightsVersion && Date.now() - cached.at < FRESH_MS) return;
 
@@ -351,7 +359,7 @@ export function useInsights(period: Period) {
       (next) => {
         if (!live) return;
         insightsCache.set(key, { data: next, version: fetchVersion, at: Date.now() });
-        setData(next);
+        setLoaded({ key, data: next });
         setError(null);
       },
       (e) => live && setError(friendlyError(e)),
@@ -361,5 +369,6 @@ export function useInsights(period: Period) {
     };
   }, [key, period, version]);
 
+  const data = loaded?.key === key ? loaded.data : null;
   return { data, error, reload };
 }

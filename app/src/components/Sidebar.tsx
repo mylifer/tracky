@@ -66,7 +66,10 @@ export function useSidebarBadges(_view: View): SidebarBadges {
       () => {},
     );
     api.pendingTimesheetDays().then(
-      (d) => setPendingDates(d),
+      (d) => {
+        const todayIso = isoDate(today());
+        setPendingDates(d.filter((day) => day < todayIso));
+      },
       () => {},
     );
   }, [onSuggestions]);

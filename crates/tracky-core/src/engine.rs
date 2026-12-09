@@ -39,6 +39,8 @@ pub struct Engine {
     away_since: Option<DateTime<Utc>>,
     /// Kullanıcı dönünce kapanan, henüz alınmamış boşta kaydı.
     away: Option<Session>,
+    /// Boşta/uyku dönemi bitti (kayıt üretilmese bile, ör. gece uykusu veya boşta kaydı kapalıyken).
+    away_ended: bool,
     /// Boşluk bundan önce başlamış sayılmaz (duraklatma bitince süren boşluk duraklatılan
     /// süreye taşmasın).
     away_floor: Option<DateTime<Utc>>,
@@ -119,6 +121,7 @@ impl Engine {
             current: None,
             away_since: None,
             away: None,
+            away_ended: false,
             away_floor: None,
             last_tick: None,
             last_uptime: None,
@@ -144,6 +147,11 @@ impl Engine {
     /// Kullanıcı dönünce kapanan boşta kaydını alır (her kayıt bir kez döner).
     pub fn take_away(&mut self) -> Option<Session> {
         self.away.take()
+    }
+
+    /// Herhangi bir uyku ya da boşta dönemi sona erdiyse (boşta kaydı üretilmese bile) `true` döner.
+    pub fn take_away_ended(&mut self) -> bool {
+        std::mem::replace(&mut self.away_ended, false)
     }
 
     /// Daha önce kapanıp döndürülmüş, boşta eşiği dolunca son girdide kesilen oturumları alır
@@ -226,6 +234,7 @@ impl Engine {
             // uzakta. Açık oturum olmasa da (hariç tutulan uygulama, pencere yok) son
             // gözleme bakılır.
             Gap::Slept(last) => {
+                self.away_ended = true;
                 self.mark_away(last);
                 self.close_at(None)
             }
@@ -405,6 +414,7 @@ impl Engine {
         let Some(since) = self.away_since.take() else {
             return;
         };
+        self.away_ended = true;
         let length = at - since;
         if let Some(max) = self.config.max_away
             && length >= self.config.idle_threshold
