@@ -274,6 +274,7 @@ export default function Trends({
         <WeeklyTempoCard
           periods={data.periods}
           series={shownKind === "projects" ? data.projects : data.categories}
+          projectSeries={data.projects}
           tags={tags}
           asHours={shownKind === "projects" && sheet}
         />

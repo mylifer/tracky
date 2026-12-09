@@ -3,11 +3,22 @@ import { formatHours } from "./insights";
 
 export type TempoStatus = "ahead" | "steady" | "behind";
 
+export type ProjectDelta = {
+  id: string;
+  name: string;
+  color: number;
+  currentSeconds: number;
+  expectedSeconds: number;
+  deltaSeconds: number;
+};
+
 export type WeeklyTempo = {
   /** Hafta başları (eskiden yeniye, son eleman süren hafta). */
   periods: string[];
   /** Her haftanın toplam süresi (saniye). */
   totals: number[];
+  /** Kıyasın yapıldığı gün adı ("Çarşamba", "Hafta sonu" vb.). */
+  dayLabel: string;
   /** Süren haftanın şu ana kadarki toplamı (saniye). */
   currentSeconds: number;
   /** Önceki tamamlanmış haftanın toplamı (saniye). */
@@ -31,11 +42,15 @@ export type WeeklyTempo = {
   headline: string;
   /** Ek akıllı içgörü maddeleri. */
   insights: string[];
+  /** Farkı oluşturan projeler (en büyük mutlak farktan küçüğe, en çok 5). */
+  projectDeltas: ProjectDelta[];
   /** Bu hafta ortalamasına göre en çok artan proje (varsa). */
   topRiser: { name: string; color: number; deltaSeconds: number } | null;
   /** Bu hafta son N haftanın rekorunu geçti mi? */
   isRecord: boolean;
 };
+
+const WEEKDAY_TR = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"];
 
 /**
  * 5 günlük iş haftasında (Pzt–Cum) `now` anına kadar geçen oransal ilerleme (0.15..1.0).
@@ -100,7 +115,8 @@ export function computeWeeklyTempo(
     status = "behind";
   }
 
-  // En çok artan proje (tamamlanmış haftalardaki kendi ortalamasının şu anki payına göre).
+  // Farkı oluşturan projeler (tamamlanmış haftalardaki kendi ortalamasının şu anki payına göre).
+  const allProjectDeltas: ProjectDelta[] = [];
   let topRiser: WeeklyTempo["topRiser"] = null;
   for (const s of projectSeries) {
     if (!s.id) continue;
@@ -109,12 +125,29 @@ export function computeWeeklyTempo(
     const past = s.seconds.slice(firstActive, -1);
     if (past.length === 0) continue;
     const avg = past.reduce((a, b) => a + b, 0) / past.length;
-    const cur = s.seconds[n - 1] ?? 0;
-    const diff = Math.round(cur - avg * progress);
+    const expectedSeconds = Math.round(avg * progress);
+    const currentSecondsProj = s.seconds[n - 1] ?? 0;
+    const diff = currentSecondsProj - expectedSeconds;
+    if (currentSecondsProj > 0 || expectedSeconds > 0) {
+      allProjectDeltas.push({
+        id: tag.id,
+        name: tag.name,
+        color: tag.color,
+        currentSeconds: currentSecondsProj,
+        expectedSeconds,
+        deltaSeconds: diff,
+      });
+    }
     if (diff >= 30 * 60 && (!topRiser || diff > topRiser.deltaSeconds)) {
       topRiser = { name: tag.name, color: tag.color, deltaSeconds: diff };
     }
   }
+  allProjectDeltas.sort((a, b) => Math.abs(b.deltaSeconds) - Math.abs(a.deltaSeconds));
+  const significant = allProjectDeltas.filter((p) => Math.abs(p.deltaSeconds) >= 15 * 60);
+  const projectDeltas = (significant.length > 0 ? significant : allProjectDeltas).slice(0, 5);
+
+  const dow = (now.getDay() + 6) % 7;
+  const dayLabel = WEEKDAY_TR[dow] ?? "Bugün";
 
   const maxCompleted = Math.max(...completed);
   const isRecord = completed.length >= 3 && currentSeconds > maxCompleted && currentSeconds > 0;
@@ -144,6 +177,7 @@ export function computeWeeklyTempo(
   return {
     periods,
     totals,
+    dayLabel,
     currentSeconds,
     previousSeconds,
     averageSeconds,
@@ -156,6 +190,7 @@ export function computeWeeklyTempo(
     status,
     headline,
     insights,
+    projectDeltas,
     topRiser,
     isRecord,
   };
