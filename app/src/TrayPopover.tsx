@@ -290,7 +290,7 @@ export default function TrayPopover() {
     <div className="h-screen w-screen bg-transparent p-1 select-none">
       <div className="flex h-full w-full flex-col overflow-hidden rounded-xl border border-border/80 bg-popover/96 p-3 text-popover-foreground shadow-[0_4px_12px_rgba(0,0,0,0.18)] backdrop-blur-xl">
         {/* Üst özet: Bugünkü süre + hedef halkası */}
-        <div className="flex items-center justify-between gap-2 pb-2">
+        <div className="flex shrink-0 items-center justify-between gap-2 pb-2">
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
               <img src="/icon-kobalt.png" alt="" className="size-4 rounded-[4px]" />
@@ -307,7 +307,10 @@ export default function TrayPopover() {
         </div>
 
         {/* Şu an takip edilen iş + projeye atama + duraklatma */}
-        <div ref={pickerRef} className="relative space-y-1.5 rounded-lg border border-border/60 bg-muted/40 p-2">
+        <div
+          ref={pickerRef}
+          className="relative shrink-0 space-y-1.5 rounded-lg border border-border/60 bg-muted/40 p-2"
+        >
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0 flex-1">
               <div className="text-[10px] font-medium tracking-wide text-muted-foreground uppercase">Şu an</div>
@@ -565,72 +568,75 @@ export default function TrayPopover() {
           )}
         </div>
 
-        {/* Başka cihazlarda son birkaç dakikadaki aktif çalışma */}
-        {tracking?.otherDevices && tracking.otherDevices.length > 0 && (
-          <div className="mt-1.5 space-y-1">
-            {tracking.otherDevices.slice(0, 2).map((d) => (
-              <div
-                key={d.deviceId}
-                className="flex items-center gap-1.5 rounded-md border border-border/50 bg-muted/30 px-2 py-1 text-[11px]"
-                title={`${d.deviceName} · ${d.projectName ?? d.appName}`}
-              >
-                <Laptop className="size-3 shrink-0 text-muted-foreground" />
-                <span className="shrink-0 font-medium">{d.deviceName}</span>
-                <span className="text-muted-foreground">·</span>
-                {d.projectName ? (
-                  <span className="flex min-w-0 items-center gap-1 truncate">
-                    {d.projectColor !== null && (
-                      <i
-                        className="size-1.5 shrink-0 rounded-full"
-                        style={{ background: `var(--c${d.projectColor})` }}
-                      />
-                    )}
-                    <span className="truncate">{d.projectName}</span>
-                  </span>
-                ) : (
-                  <span className="min-w-0 truncate text-muted-foreground">{d.appName}</span>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* Bugünün en çok çalışılan 3 projesi (onaylı zaman bloklarından) */}
-        {topProjects.length > 0 ? (
-          <div className="mt-2 space-y-1">
-            <div className="text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
-              Kayıtlı zaman blokları
+        {/* Orta bölüm: diğer cihazlar + kayıtlı bloklar (taşarsa yalnızca bu alan kayar, alt düğmeler kesilmez) */}
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          {/* Başka cihazlarda son birkaç dakikadaki aktif çalışma */}
+          {tracking?.otherDevices && tracking.otherDevices.length > 0 && (
+            <div className="mt-1.5 space-y-1">
+              {tracking.otherDevices.slice(0, 2).map((d) => (
+                <div
+                  key={d.deviceId}
+                  className="flex items-center gap-1.5 rounded-md border border-border/50 bg-muted/30 px-2 py-1 text-[11px]"
+                  title={`${d.deviceName} · ${d.projectName ?? d.appName}`}
+                >
+                  <Laptop className="size-3 shrink-0 text-muted-foreground" />
+                  <span className="shrink-0 font-medium">{d.deviceName}</span>
+                  <span className="text-muted-foreground">·</span>
+                  {d.projectName ? (
+                    <span className="flex min-w-0 items-center gap-1 truncate">
+                      {d.projectColor !== null && (
+                        <i
+                          className="size-1.5 shrink-0 rounded-full"
+                          style={{ background: `var(--c${d.projectColor})` }}
+                        />
+                      )}
+                      <span className="truncate">{d.projectName}</span>
+                    </span>
+                  ) : (
+                    <span className="min-w-0 truncate text-muted-foreground">{d.appName}</span>
+                  )}
+                </div>
+              ))}
             </div>
-            <ul className="space-y-1">
-              {topProjects.map((p) => {
-                const tag = tags.get(p.id);
-                const color = tagColor(tag);
-                return (
-                  <li key={p.id} className="space-y-0.5 text-xs">
-                    <div className="flex items-center gap-1.5">
-                      <i className="size-2 shrink-0 rounded-full" style={{ background: color }} />
-                      <span className="min-w-0 flex-1 truncate font-medium">{tag?.name}</span>
-                      <span className="shrink-0 text-[11px] text-muted-foreground tabular">
-                        {formatDuration(p.seconds)}
-                      </span>
-                    </div>
-                    <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
-                      <div
-                        className="h-full rounded-full"
-                        style={{ width: `${Math.max(4, (p.seconds / maxProj) * 100)}%`, background: color }}
-                      />
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
-        ) : (
-          <p className="mt-2.5 text-[11px] text-muted-foreground">Bugün kaydedilmiş zaman bloğu yok.</p>
-        )}
+          )}
+
+          {/* Bugünün en çok çalışılan 3 projesi (onaylı zaman bloklarından) */}
+          {topProjects.length > 0 ? (
+            <div className="mt-2 space-y-1">
+              <div className="text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
+                Kayıtlı zaman blokları
+              </div>
+              <ul className="space-y-1">
+                {topProjects.map((p) => {
+                  const tag = tags.get(p.id);
+                  const color = tagColor(tag);
+                  return (
+                    <li key={p.id} className="space-y-0.5 text-xs">
+                      <div className="flex items-center gap-1.5">
+                        <i className="size-2 shrink-0 rounded-full" style={{ background: color }} />
+                        <span className="min-w-0 flex-1 truncate font-medium">{tag?.name}</span>
+                        <span className="shrink-0 text-[11px] text-muted-foreground tabular">
+                          {formatDuration(p.seconds)}
+                        </span>
+                      </div>
+                      <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
+                        <div
+                          className="h-full rounded-full"
+                          style={{ width: `${Math.max(4, (p.seconds / maxProj) * 100)}%`, background: color }}
+                        />
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ) : (
+            <p className="mt-2.5 text-[11px] text-muted-foreground">Bugün kaydedilmiş zaman bloğu yok.</p>
+          )}
+        </div>
 
         {/* Alt hızlı eylemler */}
-        <div className="mt-auto space-y-1.5 pt-2">
+        <div className="shrink-0 space-y-1.5 pt-2">
           <div className="grid grid-cols-2 gap-1.5">
             <Button
               variant="outline"
