@@ -1,4 +1,5 @@
-import type { MicroProject, PlanBlock } from "../api";
+import type { MicroProject, PlanBlock, TimesheetEntry } from "../api";
+import { isoDate, parseIsoDate } from "./dates";
 import { fold } from "./search";
 
 export type MatchedBlock = {
@@ -30,6 +31,7 @@ export type MicroProjectReport = {
 
 export type MicroSuggestion = {
   name: string;
+  keywords: string[];
   seconds: number;
   blockCount: number;
 };
@@ -99,9 +101,54 @@ function clipBlocks(blocks: PlanBlock[], projectId: string, fromMs: number, toMs
   return out.sort((a, b) => b.start - a.start);
 }
 
+function timesheetEntryToBlock(e: TimesheetEntry, idx: number, fromMs: number, toMs: number): MatchedBlock | null {
+  const secs = Math.round(e.hours * 3600);
+  if (secs <= 0) return null;
+  const day = parseIsoDate(e.date);
+  let h = 9;
+  let m = 0;
+  if (e.start) {
+    const match = e.start.match(/^(\d{1,2}):(\d{2})/);
+    if (match) {
+      h = Number(match[1]);
+      m = Number(match[2]);
+    }
+  }
+  const start = +new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, m, 0);
+  if (start < fromMs || start >= toMs) return null;
+  return {
+    id: `ts-${e.date}-${idx}`,
+    start,
+    end: start + secs * 1000,
+    seconds: secs,
+    note: (e.details ?? "").trim(),
+  };
+}
+
+function mergeBlocks(
+  blocks: PlanBlock[],
+  tsEntries: TimesheetEntry[],
+  projectId: string,
+  fromMs: number,
+  toMs: number,
+): MatchedBlock[] {
+  const plan = clipBlocks(blocks, projectId, fromMs, toMs);
+  if (tsEntries.length === 0) return plan;
+  const planDates = new Set(plan.map((b) => isoDate(new Date(b.start))));
+  const extra: MatchedBlock[] = [];
+  for (let i = 0; i < tsEntries.length; i++) {
+    const e = tsEntries[i];
+    if (e.projectId !== projectId || planDates.has(e.date)) continue;
+    const b = timesheetEntryToBlock(e, i, fromMs, toMs);
+    if (b) extra.push(b);
+  }
+  return [...plan, ...extra].sort((a, b) => b.start - a.start);
+}
+
 /**
  * Seçilen dönemdeki (ve kıyas için önceki dönemdeki) onaylı zaman bloklarını
- * ana projenin mikro projelerine göre otomatik gruplar.
+ * (ve onaylı blok olmayan günlerde zaman çizelgesi satırlarını) ana projenin
+ * mikro projelerine göre otomatik gruplar.
  */
 export function aggregateMicroProjects(
   curBlocks: PlanBlock[],
@@ -112,9 +159,11 @@ export function aggregateMicroProjects(
   curToMs: number,
   prevFromMs: number,
   prevToMs: number,
+  curTimesheet: TimesheetEntry[] = [],
+  prevTimesheet: TimesheetEntry[] = [],
 ): MicroProjectReport {
-  const cur = clipBlocks(curBlocks, projectId, curFromMs, curToMs);
-  const prev = clipBlocks(prevBlocks, projectId, prevFromMs, prevToMs);
+  const cur = mergeBlocks(curBlocks, curTimesheet, projectId, curFromMs, curToMs);
+  const prev = mergeBlocks(prevBlocks, prevTimesheet, projectId, prevFromMs, prevToMs);
 
   const byId = new Map<string, { micro: MicroProject; seconds: number; prevSeconds: number; blocks: MatchedBlock[] }>();
   for (const mp of microProjects) {
@@ -167,39 +216,46 @@ export function aggregateMicroProjects(
   };
 }
 
+/** Sık geçen genel görev son eklerini atıp gerçek alt proje / ürün adını çıkarır. */
+function normalizeCandidate(rawNote: string): string {
+  let s = rawNote
+    .split(/\s*(?:\/\/|[-–—:|·])\s*/)[0]
+    .trim()
+    .replace(/^["'([{\s]+|["')\]}\s.,;!?]+$/g, "");
+  // Sondaki genel tasarım/toplantı/faz eklerini temizle ("Trumore Charging UI/UX" -> "Trumore Charging")
+  s = s
+    .replace(
+      /\s+(?:ui\/ux|ui|ux|design|tasarim|tasarım|sync|review|intro|debrief|alignment|finalization|final|working|narrative|prep|faz\s*\d+|phase\s*\d+|subpages?|page|demo\s*mode|ana\s*ekran|int\s*sync)$/i,
+      "",
+    )
+    .replace(/\s+(?:ui\/ux|ui|ux|design|subpages?|page)$/i, "")
+    .trim();
+  return s;
+}
+
 /**
- * Eşleşmeyen zaman bloğu notlarından tekrar eden konu başlıklarını çıkarıp
+ * Eşleşmeyen zaman bloğu ve zaman çizelgesi notlarından tekrar eden konu başlıklarını çıkarıp
  * tek tıkla eklenebilecek mikro proje önerileri üretir.
  */
 export function suggestMicroProjects(
   blocks: PlanBlock[],
   projectId: string,
   existing: MicroProject[],
+  tsEntries: TimesheetEntry[] = [],
 ): MicroSuggestion[] {
   const existingNames = new Set(existing.map((m) => fold(m.name)));
   const buckets = new Map<string, { name: string; seconds: number; blockCount: number }>();
 
-  for (const b of blocks) {
-    if (b.projectId !== projectId) continue;
-    const note = (b.note ?? "").trim();
-    if (!note) continue;
-    if (matchMicroProject(note, existing)) continue;
-
-    const secs = Math.max(0, Math.round((Date.parse(b.end) - Date.parse(b.start)) / 1000));
-    if (secs <= 0) continue;
-
-    // "SD App - Ana ekran", "Pitchdeck: slayt 4", "Trumore Charging · akış" → baştaki konu adı
-    const head = note
-      .split(/\s*(?:[-–—:|/·])\s*/)[0]
-      .trim()
-      .replace(/^["'([{\s]+|["')\]}\s.,;!?]+$/g, "");
-    if (head.length < 2 || head.length > 40) continue;
-    const words = head.split(/\s+/);
-    if (words.length > 4) continue;
-
+  const planDates = new Set<string>();
+  const feed = (note: string, secs: number) => {
+    const trimmed = note.trim();
+    if (!trimmed || secs <= 0) return;
+    if (matchMicroProject(trimmed, existing)) return;
+    const head = normalizeCandidate(trimmed);
+    if (head.length < 2 || head.length > 40) return;
+    if (head.split(/\s+/).length > 4) return;
     const key = fold(head);
-    if (GENERIC_NOTES.has(key) || existingNames.has(key)) continue;
-
+    if (GENERIC_NOTES.has(key) || existingNames.has(key)) return;
     const prev = buckets.get(key);
     if (prev) {
       prev.seconds += secs;
@@ -207,10 +263,25 @@ export function suggestMicroProjects(
     } else {
       buckets.set(key, { name: head, seconds: secs, blockCount: 1 });
     }
+  };
+
+  for (const b of blocks) {
+    if (b.projectId !== projectId) continue;
+    const startMs = Date.parse(b.start);
+    const secs = Math.max(0, Math.round((Date.parse(b.end) - startMs) / 1000));
+    if (secs > 0) {
+      planDates.add(isoDate(new Date(startMs)));
+      feed(b.note ?? "", secs);
+    }
+  }
+  for (const e of tsEntries) {
+    if (e.projectId !== projectId || planDates.has(e.date)) continue;
+    feed(e.details ?? "", Math.round(e.hours * 3600));
   }
 
   return [...buckets.values()]
-    .filter((x) => x.blockCount >= 2 || x.seconds >= 30 * 60)
+    .filter((x) => x.blockCount >= 2 || x.seconds >= 60 * 60)
     .sort((a, b) => b.seconds - a.seconds || b.blockCount - a.blockCount)
-    .slice(0, 6);
+    .slice(0, 8)
+    .map((x) => ({ ...x, keywords: [] }));
 }
