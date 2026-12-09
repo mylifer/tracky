@@ -2383,7 +2383,7 @@ dependencies = [
 
 [[package]]
 name = "kum"
-version = "0.9.176"
+version = "0.9.177"
 dependencies = [
  "base64 0.23.1",
  "chrono",
