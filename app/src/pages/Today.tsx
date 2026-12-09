@@ -21,13 +21,16 @@ import {
   type ProjectGoal,
   type Report,
   type Suggestions,
+  type Tag,
   type TrackingStatus,
+  type Trends,
   type Unassigned,
 } from "../api";
 import Toolbar from "../components/Toolbar";
 import { AppIcon, SiteIcon } from "../components/AppIcon";
 import { DeviceIcon } from "../components/DeviceIcon";
 import { GoalRing } from "../components/Summary";
+import { WeeklyTempoCard } from "../components/WeeklyTempoCard";
 import { HATCH } from "../components/Calendar";
 import { Button } from "../components/ui/button";
 import { Card, CardContent } from "../components/ui/card";
@@ -60,6 +63,8 @@ type Data = {
   suggestions: Suggestions | null;
   budgets: Budgets | null;
   clients: { id: string; name: string }[];
+  tags: Tag[];
+  trends: Trends | null;
   dailyHours: number;
   projectGoals: ProjectGoal[];
 };
@@ -90,21 +95,34 @@ export default function Today({ tracking, onTogglePause, onOpenDay, onReview, on
     const until = new Date(+yesterday + (+now - +parseIsoDate(day))).toISOString();
     const soft = <T,>(p: Promise<T>) => p.catch(() => null);
     try {
-      const [report, prev, prevFull, meetings, week, unassigned, pending, suggestions, budgets, goals, taxonomy] =
-        await Promise.all([
-          // Şerit için çalışma blokları gerekir (zaman çizelgesiyle gelir).
-          api.report(day, 1, true),
-          soft(api.report(isoDate(yesterday), 1, false, until)),
-          soft(api.report(isoDate(yesterday), 1, true)),
-          soft(api.meetings(day, 1)),
-          soft(api.report(isoDate(startOfWeek(today())), 7, false)),
-          soft(api.unassigned(day, 1)),
-          soft(api.pendingTimesheetDays()),
-          soft(api.suggestions()),
-          soft(api.budgets()),
-          soft(api.goals()),
-          soft(api.taxonomy()),
-        ]);
+      const [
+        report,
+        prev,
+        prevFull,
+        meetings,
+        week,
+        unassigned,
+        pending,
+        suggestions,
+        budgets,
+        goals,
+        taxonomy,
+        trends,
+      ] = await Promise.all([
+        // Şerit için çalışma blokları gerekir (zaman çizelgesiyle gelir).
+        api.report(day, 1, true),
+        soft(api.report(isoDate(yesterday), 1, false, until)),
+        soft(api.report(isoDate(yesterday), 1, true)),
+        soft(api.meetings(day, 1)),
+        soft(api.report(isoDate(startOfWeek(today())), 7, false)),
+        soft(api.unassigned(day, 1)),
+        soft(api.pendingTimesheetDays()),
+        soft(api.suggestions()),
+        soft(api.budgets()),
+        soft(api.goals()),
+        soft(api.taxonomy()),
+        soft(api.trends(8)),
+      ]);
       if (!current()) return;
       setData({
         report,
@@ -117,6 +135,8 @@ export default function Today({ tracking, onTogglePause, onOpenDay, onReview, on
         suggestions,
         budgets,
         clients: taxonomy?.clients ?? [],
+        tags: taxonomy?.tags ?? [],
+        trends,
         dailyHours: goals?.dailyHours ?? 8,
         projectGoals: goals?.projectGoals ?? [],
       });
@@ -164,6 +184,15 @@ export default function Today({ tracking, onTogglePause, onOpenDay, onReview, on
               <Hero data={data} tracking={tracking} />
               <Now tracking={tracking} onToggle={onTogglePause} />
             </div>
+            {data.trends && (
+              <WeeklyTempoCard
+                periods={data.trends.periods}
+                series={data.trends.categories}
+                projectSeries={data.trends.projects}
+                tags={tagMap(data.tags)}
+                compact
+              />
+            )}
             <Queue data={data} todayIso={todayIso} onReview={onReview} onNavigate={onNavigate} />
             <Ribbon report={data.report} day={todayIso} onOpen={() => onOpenDay(todayIso)} />
             <Projects data={data} />

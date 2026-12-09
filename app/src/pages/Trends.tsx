@@ -13,6 +13,7 @@ import {
   type Trends as TrendsData,
 } from "../api";
 import { RhythmPanel } from "../components/RhythmPanel";
+import { WeeklyTempoCard } from "../components/WeeklyTempoCard";
 import { ErrorText, Page } from "../components/settings";
 import { Button } from "../components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
@@ -269,6 +270,14 @@ export default function Trends({
       </div>
       <ErrorText>{error}</ErrorText>
       <LocalAnalystBar />
+      {data && shownKind !== "rhythm" && (
+        <WeeklyTempoCard
+          periods={data.periods}
+          series={shownKind === "projects" ? data.projects : data.categories}
+          tags={tags}
+          asHours={shownKind === "projects" && sheet}
+        />
+      )}
       {shownKind === "rhythm" ? (
         <RhythmPanel
           rhythm={rhythm}
