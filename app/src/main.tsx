@@ -12,6 +12,7 @@ document.documentElement.classList.toggle("dark", window.matchMedia("(prefers-co
 installGlobalErrorLogging();
 
 const isPopover = window.location.hash === "#popover";
+if (isPopover) document.documentElement.dataset.popover = "1";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

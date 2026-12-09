@@ -180,9 +180,12 @@
     font-feature-settings: "tnum" 0;
   }
 
-  /* Yerel malzeme varken pencere arka planı saydam; içerik kendi zeminini çizer. */
+  /* Yerel malzeme varken veya menü çubuğu mini panelinde pencere arka planı saydam. */
   html[data-effect="vibrancy"] body,
-  html[data-effect="mica"] body {
+  html[data-effect="mica"] body,
+  html[data-popover="1"],
+  html[data-popover="1"] body,
+  html[data-popover="1"] #root {
     background: transparent;
   }
 

@@ -248,8 +248,8 @@ fn toggle_popover(app: &AppHandle, rect: tauri::Rect) {
         .as_ref()
         .map(|m| m.scale_factor())
         .unwrap_or(fallback_scale);
-    let win_w = (320.0 * scale).round() as i32;
-    let win_h = (410.0 * scale).round() as i32;
+    let win_w = (328.0 * scale).round() as i32;
+    let win_h = (420.0 * scale).round() as i32;
     let (rx, ry) = raw_pos(scale);
     let (rw, rh) = raw_size(scale);
     let mut x = (rx + rw / 2.0 - win_w as f64 / 2.0).round() as i32;
