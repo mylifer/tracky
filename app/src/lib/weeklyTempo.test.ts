@@ -36,6 +36,8 @@ describe("weeklyTempo", () => {
     expect(tempo!.deltaSeconds).toBe(4 * H);
     expect(tempo!.projectedSeconds).toBe(38 * H);
     expect(tempo!.topRiser).toMatchObject({ name: "SD App", deltaSeconds: 4 * H });
+    expect(tempo!.dayLabel).toBe("Çarşamba");
+    expect(tempo!.projectDeltas[0]).toMatchObject({ name: "SD App", deltaSeconds: 4 * H });
     expect(tempo!.headline).toContain("+4sa");
     expect(tempo!.insights.some((i) => i.includes("38sa"))).toBe(true);
     expect(tempo!.insights.some((i) => i.includes("SD App"))).toBe(true);
