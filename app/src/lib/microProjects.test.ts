@@ -45,15 +45,58 @@ describe("microProjects", () => {
     expect(rep.other.seconds).toBe(1800);
   });
 
-  it("suggests recurring micro-projects from unmatched time block notes", () => {
+  it("suggests recurring micro-projects from unmatched time block notes and strips UI/UX suffixes", () => {
     const blocks = [
-      blk("1", "2026-12-08T09:00:00Z", "2026-12-08T10:00:00Z", "Tulpara Checkout - harita"),
+      blk("1", "2026-12-08T09:00:00Z", "2026-12-08T10:00:00Z", "Tulpara Checkout UI/UX"),
       blk("2", "2026-12-08T10:00:00Z", "2026-12-08T11:00:00Z", "Tulpara Checkout: ödeme"),
-      blk("3", "2026-12-08T11:00:00Z", "2026-12-08T11:45:00Z", "Pitchdeck"),
+      blk("3", "2026-12-08T11:00:00Z", "2026-12-08T12:15:00Z", "Pitchdeck"),
       blk("4", "2026-12-08T12:00:00Z", "2026-12-08T13:00:00Z", "Toplantı"),
     ];
     const suggestions = suggestMicroProjects(blocks, "tulpara", []);
     expect(suggestions.map((s) => s.name)).toEqual(["Tulpara Checkout", "Pitchdeck"]);
     expect(suggestions[0]).toMatchObject({ seconds: 7200, blockCount: 2 });
+  });
+
+  it("includes timesheet entries on days without plan blocks without double counting", () => {
+    const cur = [blk("1", "2026-12-08T09:00:00Z", "2026-12-08T10:00:00Z", "SD App")];
+    const ts = [
+      // Aynı gün (2026-12-08): plan bloğu zaten var -> çift sayılmamalı
+      {
+        date: "2026-12-08",
+        start: "09:00",
+        hours: 1,
+        kind: "Online" as const,
+        details: "SD App",
+        party: "",
+        projectId: "tulpara",
+        division: "",
+      },
+      // Önceki gün (2026-10-15): plan bloğu yok -> dahil edilmeli
+      {
+        date: "2026-10-15",
+        start: "10:00",
+        hours: 2,
+        kind: "Online" as const,
+        details: "Tulpara Checkout UI/UX",
+        party: "",
+        projectId: "tulpara",
+        division: "",
+      },
+    ];
+    const rep = aggregateMicroProjects(
+      cur,
+      [],
+      "tulpara",
+      MICRO,
+      Date.parse("2026-10-01T00:00:00Z"),
+      Date.parse("2026-12-15T00:00:00Z"),
+      Date.parse("2026-07-01T00:00:00Z"),
+      Date.parse("2026-10-01T00:00:00Z"),
+      ts,
+      [],
+    );
+    expect(rep.totalSeconds).toBe(3 * 3600);
+    expect(rep.rows.find((r) => r.micro.id === "m3")?.seconds).toBe(2 * 3600);
+    expect(rep.rows.find((r) => r.micro.id === "m2")?.seconds).toBe(1 * 3600);
   });
 });

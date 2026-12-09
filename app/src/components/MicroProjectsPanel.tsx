@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, Layers, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
-import { api, formatDuration, type MicroProject, type PlanBlock, type Tag } from "../api";
+import { api, formatDuration, type MicroProject, type PlanBlock, type Tag, type TimesheetEntry } from "../api";
 import { addDays, formatDate, formatTime, today } from "../lib/dates";
 import { friendlyError, notifyChanged, useChanged } from "../lib/feedback";
-import { periodRanges, periodWord, type Period } from "../lib/insights";
+import { periodRanges, periodWord, timesheetRows, type Period } from "../lib/insights";
 import { aggregateMicroProjects, suggestMicroProjects, type MatchedBlock } from "../lib/microProjects";
 import { cn } from "../lib/utils";
 import { ErrorText } from "./settings";
@@ -30,7 +30,10 @@ function useMicroProjectData(projectId: string, period: Period, includeSuggestio
   const [items, setItems] = useState<MicroProject[]>([]);
   const [curBlocks, setCurBlocks] = useState<PlanBlock[]>([]);
   const [prevBlocks, setPrevBlocks] = useState<PlanBlock[]>([]);
+  const [curTs, setCurTs] = useState<TimesheetEntry[]>([]);
+  const [prevTs, setPrevTs] = useState<TimesheetEntry[]>([]);
   const [recentBlocks, setRecentBlocks] = useState<PlanBlock[]>([]);
+  const [recentTs, setRecentTs] = useState<TimesheetEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
@@ -43,27 +46,36 @@ function useMicroProjectData(projectId: string, period: Period, includeSuggestio
     const curEnd = addDays(cur.start, cur.days);
     const prevStart = prev.start;
     const prevEnd = prev.until ?? addDays(prev.start, prev.days);
-    return { curStart, curEnd, prevStart, prevEnd, versus };
+    return { curStart, curEnd, curDays: cur.days, prevStart, prevEnd, prevDays: prev.days, versus };
   }, [period]);
 
   useEffect(() => {
     let live = true;
-    const start90 = addDays(today(), -90);
+    const start180 = addDays(today(), -180);
     const endTomorrow = addDays(today(), 1);
+    const soft = <T,>(p: Promise<T>, fb: T) => p.catch(() => fb);
     Promise.all([
       api.microProjects(),
       api.getPlan(ranges.curStart.toISOString(), ranges.curEnd.toISOString()),
       api.getPlan(ranges.prevStart.toISOString(), ranges.prevEnd.toISOString()),
+      soft(timesheetRows(ranges.curStart, ranges.curDays), [] as TimesheetEntry[]),
+      soft(timesheetRows(ranges.prevStart, ranges.prevDays), [] as TimesheetEntry[]),
       includeSuggestions
-        ? api.getPlan(start90.toISOString(), endTomorrow.toISOString())
+        ? api.getPlan(start180.toISOString(), endTomorrow.toISOString())
         : Promise.resolve([] as PlanBlock[]),
+      includeSuggestions
+        ? soft(timesheetRows(start180, 181), [] as TimesheetEntry[])
+        : Promise.resolve([] as TimesheetEntry[]),
     ]).then(
-      ([all, cur, prev, rec]) => {
+      ([all, cur, prev, cTs, pTs, rec, recTs]) => {
         if (!live) return;
         setItems(all[projectId] ?? []);
         setCurBlocks(cur);
         setPrevBlocks(prev);
+        setCurTs(cTs);
+        setPrevTs(pTs);
         setRecentBlocks(rec);
+        setRecentTs(recTs);
         setLoading(false);
         setError(null);
       },
@@ -89,13 +101,15 @@ function useMicroProjectData(projectId: string, period: Period, includeSuggestio
         +ranges.curEnd,
         +ranges.prevStart,
         +ranges.prevEnd,
+        curTs,
+        prevTs,
       ),
-    [curBlocks, prevBlocks, projectId, items, ranges],
+    [curBlocks, prevBlocks, curTs, prevTs, projectId, items, ranges],
   );
 
   const suggestions = useMemo(
-    () => (includeSuggestions ? suggestMicroProjects(recentBlocks, projectId, items) : []),
-    [includeSuggestions, recentBlocks, projectId, items],
+    () => (includeSuggestions ? suggestMicroProjects(recentBlocks, projectId, items, recentTs) : []),
+    [includeSuggestions, recentBlocks, recentTs, projectId, items],
   );
 
   const save = useCallback(
@@ -248,6 +262,26 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
     }
   }
 
+  async function addAllSuggestions() {
+    if (saving || suggestions.length === 0) return;
+    setSaving(true);
+    try {
+      const next = [...items];
+      for (const s of suggestions) {
+        next.push({
+          id: crypto.randomUUID(),
+          name: s.name,
+          keywords: s.keywords,
+          color: nextMicroColor(next),
+          budgetHours: null,
+        });
+      }
+      await save(next);
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function remove(id: string) {
     if (saving) return;
     setSaving(true);
@@ -326,9 +360,23 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
       {/* Zaman bloklarından otomatik önerilen mikro projeler */}
       {suggestions.length > 0 && (
         <div className="space-y-2 rounded-xl border border-dashed bg-muted/25 p-3.5">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-            <Sparkles className="size-3.5 text-brand" />
-            <span>Son 90 günün zaman bloklarından otomatik öneriler</span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+              <Sparkles className="size-3.5 text-brand" />
+              <span>Zaman bloklarından ve çizelgeden otomatik öneriler</span>
+            </div>
+            {suggestions.length >= 2 && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={saving}
+                className="h-6 px-2 text-[11px]"
+                onClick={() => void addAllSuggestions()}
+              >
+                <Plus className="size-3" /> Tümünü ekle ({suggestions.length})
+              </Button>
+            )}
           </div>
           <div className="flex flex-wrap gap-1.5">
             {suggestions.map((s) => (
