@@ -635,6 +635,8 @@ pub fn run() {
             commands::set_client_budget,
             commands::get_client_contracts,
             commands::save_client_contract,
+            commands::get_micro_projects,
+            commands::save_micro_projects,
             commands::get_budgets,
             commands::get_budget_year_report,
             commands::add_rule,
