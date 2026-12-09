@@ -145,6 +145,14 @@ export type BudgetYearReport = {
   duplicateRows?: DuplicateSheetRow[];
 };
 export type ContractExtraItem = { label: string; amount: number };
+export type MicroProject = {
+  id: string;
+  name: string;
+  /** Zaman bloğu notundan otomatik eşleştirme için anahtar sözcükler (boşsa kendi adı kullanılır). */
+  keywords: string[];
+  color: number;
+  budgetHours?: number | null;
+};
 export type ClientContract = {
   /** Bütçe dönemi: "monthly" (aylık) veya "total" (tüm zamanlar). */
   period?: BudgetPeriod;
@@ -806,6 +814,9 @@ export const api = {
   clientContracts: () => invoke<Record<string, ClientContract>>("get_client_contracts"),
   saveClientContract: (clientId: string, contract: ClientContract | null) =>
     invoke<Record<string, ClientContract>>("save_client_contract", { clientId, contract }),
+  microProjects: () => invoke<Record<string, MicroProject[]>>("get_micro_projects"),
+  saveMicroProjects: (projectId: string, items: MicroProject[]) =>
+    invoke<Record<string, MicroProject[]>>("save_micro_projects", { projectId, items }),
   budgets: () => invoke<Budgets>("get_budgets"),
   /** Geri alma numarasını döndürür. */
   deleteTag: (id: string) => invoke<number>("delete_tag", { id }),

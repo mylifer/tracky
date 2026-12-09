@@ -1,0 +1,216 @@
+import type { MicroProject, PlanBlock } from "../api";
+import { fold } from "./search";
+
+export type MatchedBlock = {
+  id: string;
+  start: number;
+  end: number;
+  seconds: number;
+  note: string;
+};
+
+export type MicroProjectSummary = {
+  micro: MicroProject;
+  seconds: number;
+  prevSeconds: number;
+  share: number;
+  blocks: MatchedBlock[];
+};
+
+export type MicroProjectReport = {
+  totalSeconds: number;
+  rows: MicroProjectSummary[];
+  other: {
+    seconds: number;
+    prevSeconds: number;
+    share: number;
+    blocks: MatchedBlock[];
+  };
+};
+
+export type MicroSuggestion = {
+  name: string;
+  seconds: number;
+  blockCount: number;
+};
+
+const GENERIC_NOTES = new Set([
+  "toplanti",
+  "meeting",
+  "sync",
+  "standup",
+  "daily",
+  "haftalik",
+  "genel",
+  "calisma",
+  "destek",
+  "inceleme",
+  "review",
+  "planlama",
+  "mola",
+]);
+
+function hasBoundary(haystack: string, idx: number, len: number): boolean {
+  const before = idx === 0 ? " " : haystack[idx - 1];
+  const after = idx + len >= haystack.length ? " " : haystack[idx + len];
+  return !/[a-z0-9]/.test(before) && !/[a-z0-9]/.test(after);
+}
+
+/**
+ * Zaman bloğu notunu en uygun mikro projeyle eşleştirir (Türkçe karakter duyarsız).
+ * En uzun anahtar sözcük (ve tam sözcük sınırı) kazanır.
+ */
+export function matchMicroProject(note: string, microProjects: MicroProject[]): MicroProject | null {
+  const hay = fold(note.trim());
+  if (!hay || microProjects.length === 0) return null;
+
+  let best: { mp: MicroProject; score: number } | null = null;
+  for (const mp of microProjects) {
+    const needles = [mp.name, ...mp.keywords].map((k) => fold(k.trim())).filter((k) => k.length >= 2);
+    for (const needle of needles) {
+      let from = 0;
+      while (from <= hay.length - needle.length) {
+        const idx = hay.indexOf(needle, from);
+        if (idx < 0) break;
+        from = idx + 1;
+        const exact = hasBoundary(hay, idx, needle.length);
+        // 2 karakterlik kısa anahtarlarda (örn. "SD") tam sözcük sınırı zorunlu.
+        if (needle.length < 3 && !exact) continue;
+        const score = needle.length * 10 + (exact ? 5 : 0);
+        if (!best || score > best.score) {
+          best = { mp, score };
+        }
+      }
+    }
+  }
+  return best?.mp ?? null;
+}
+
+function clipBlocks(blocks: PlanBlock[], projectId: string, fromMs: number, toMs: number): MatchedBlock[] {
+  const out: MatchedBlock[] = [];
+  for (const b of blocks) {
+    if (b.projectId !== projectId) continue;
+    const a = Math.max(Date.parse(b.start), fromMs);
+    const z = Math.min(Date.parse(b.end), toMs);
+    const secs = Math.max(0, Math.round((z - a) / 1000));
+    if (secs <= 0) continue;
+    out.push({ id: b.id, start: a, end: z, seconds: secs, note: (b.note ?? "").trim() });
+  }
+  return out.sort((a, b) => b.start - a.start);
+}
+
+/**
+ * Seçilen dönemdeki (ve kıyas için önceki dönemdeki) onaylı zaman bloklarını
+ * ana projenin mikro projelerine göre otomatik gruplar.
+ */
+export function aggregateMicroProjects(
+  curBlocks: PlanBlock[],
+  prevBlocks: PlanBlock[],
+  projectId: string,
+  microProjects: MicroProject[],
+  curFromMs: number,
+  curToMs: number,
+  prevFromMs: number,
+  prevToMs: number,
+): MicroProjectReport {
+  const cur = clipBlocks(curBlocks, projectId, curFromMs, curToMs);
+  const prev = clipBlocks(prevBlocks, projectId, prevFromMs, prevToMs);
+
+  const byId = new Map<string, { micro: MicroProject; seconds: number; prevSeconds: number; blocks: MatchedBlock[] }>();
+  for (const mp of microProjects) {
+    byId.set(mp.id, { micro: mp, seconds: 0, prevSeconds: 0, blocks: [] });
+  }
+
+  let totalSeconds = 0;
+  const otherBlocks: MatchedBlock[] = [];
+  let otherSeconds = 0;
+  let otherPrevSeconds = 0;
+
+  for (const b of cur) {
+    totalSeconds += b.seconds;
+    const hit = matchMicroProject(b.note, microProjects);
+    if (hit) {
+      const entry = byId.get(hit.id)!;
+      entry.seconds += b.seconds;
+      entry.blocks.push(b);
+    } else {
+      otherSeconds += b.seconds;
+      otherBlocks.push(b);
+    }
+  }
+
+  for (const b of prev) {
+    const hit = matchMicroProject(b.note, microProjects);
+    if (hit) {
+      byId.get(hit.id)!.prevSeconds += b.seconds;
+    } else {
+      otherPrevSeconds += b.seconds;
+    }
+  }
+
+  const rows: MicroProjectSummary[] = [...byId.values()]
+    .map((x) => ({
+      ...x,
+      share: totalSeconds > 0 ? x.seconds / totalSeconds : 0,
+    }))
+    .sort((a, b) => b.seconds - a.seconds || a.micro.name.localeCompare(b.micro.name, "tr"));
+
+  return {
+    totalSeconds,
+    rows,
+    other: {
+      seconds: otherSeconds,
+      prevSeconds: otherPrevSeconds,
+      share: totalSeconds > 0 ? otherSeconds / totalSeconds : 0,
+      blocks: otherBlocks,
+    },
+  };
+}
+
+/**
+ * Eşleşmeyen zaman bloğu notlarından tekrar eden konu başlıklarını çıkarıp
+ * tek tıkla eklenebilecek mikro proje önerileri üretir.
+ */
+export function suggestMicroProjects(
+  blocks: PlanBlock[],
+  projectId: string,
+  existing: MicroProject[],
+): MicroSuggestion[] {
+  const existingNames = new Set(existing.map((m) => fold(m.name)));
+  const buckets = new Map<string, { name: string; seconds: number; blockCount: number }>();
+
+  for (const b of blocks) {
+    if (b.projectId !== projectId) continue;
+    const note = (b.note ?? "").trim();
+    if (!note) continue;
+    if (matchMicroProject(note, existing)) continue;
+
+    const secs = Math.max(0, Math.round((Date.parse(b.end) - Date.parse(b.start)) / 1000));
+    if (secs <= 0) continue;
+
+    // "SD App - Ana ekran", "Pitchdeck: slayt 4", "Trumore Charging · akış" → baştaki konu adı
+    const head = note
+      .split(/\s*(?:[-–—:|/·])\s*/)[0]
+      .trim()
+      .replace(/^["'([{\s]+|["')\]}\s.,;!?]+$/g, "");
+    if (head.length < 2 || head.length > 40) continue;
+    const words = head.split(/\s+/);
+    if (words.length > 4) continue;
+
+    const key = fold(head);
+    if (GENERIC_NOTES.has(key) || existingNames.has(key)) continue;
+
+    const prev = buckets.get(key);
+    if (prev) {
+      prev.seconds += secs;
+      prev.blockCount += 1;
+    } else {
+      buckets.set(key, { name: head, seconds: secs, blockCount: 1 });
+    }
+  }
+
+  return [...buckets.values()]
+    .filter((x) => x.blockCount >= 2 || x.seconds >= 30 * 60)
+    .sort((a, b) => b.seconds - a.seconds || b.blockCount - a.blockCount)
+    .slice(0, 6);
+}

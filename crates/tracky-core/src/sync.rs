@@ -95,6 +95,7 @@ pub const SYNCED_SETTINGS: &[&str] = &[
     "client_contracts",
     "auto_learn_rules",
     "auto_learned_rule_ids",
+    "micro_projects",
 ];
 
 /// Parça parça şekle ([`table_fingerprints`]) geçilmeden önce eklenmiş tablo ve ayarlar:
@@ -108,6 +109,7 @@ const AFTER_LEGACY_SETTINGS: &[&str] = &[
     "client_contracts",
     "auto_learn_rules",
     "auto_learned_rule_ids",
+    "micro_projects",
 ];
 /// Parça parça şekle geçildikten sonra eklenen sütunlar: [`legacy_fingerprint`] bunlarsız.
 const AFTER_LEGACY_COLUMNS: &[&str] = &["passive"];

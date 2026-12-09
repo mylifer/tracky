@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ChevronLeft } from "lucide-react";
 import { api, formatDuration, type ProjectStats, type Tag, type UsageTotal } from "../../api";
 import { BurnChart, ChartCard, Heatmap, HourBars, PeriodTabs, RankList, Stat, Versus } from "../../components/charts";
+import { MicroProjectsPanel, MicroProjectsSummary } from "../../components/MicroProjectsPanel";
 import { ProjectBlocks } from "../../components/ProjectBlocks";
 import { TagEditor, type Run } from "../../components/TagEditor";
 import { ErrorText } from "../../components/settings";
@@ -14,7 +15,7 @@ import TrendCard from "../../components/TrendCard";
 import { formatMain, periodWord, WEEKS, type Insights, type Period } from "../../lib/insights";
 import { NO_CLIENT, tagColor, UNCATEGORIZED } from "../../lib/tags";
 
-export type DetailTab = "overview" | "blocks" | "settings";
+export type DetailTab = "overview" | "micro" | "blocks" | "settings";
 
 /** Proje profilinin kapsadığı gün sayısı (ısı haritası: 26 tam hafta, bu hafta dahil). */
 const DAYS = WEEKS * 7;
@@ -65,12 +66,15 @@ export default function ProjectDetail({
           </span>
         </h1>
         <div className="flex-1" />
-        {tab === "overview" && <PeriodTabs value={period} onChange={onPeriod} />}
+        {(tab === "overview" || tab === "micro") && <PeriodTabs value={period} onChange={onPeriod} />}
       </div>
       <Tabs value={tab} onValueChange={(v) => onTab(v as DetailTab)}>
         <TabsList aria-label="Bölüm">
           <TabsTrigger value="overview" className="px-3">
             Genel bakış
+          </TabsTrigger>
+          <TabsTrigger value="micro" className="px-3">
+            Mikro projeler
           </TabsTrigger>
           <TabsTrigger value="blocks" className="px-3">
             Zaman blokları
@@ -82,7 +86,9 @@ export default function ProjectDetail({
       </Tabs>
       <ErrorText>{error}</ErrorText>
       {tab === "overview" ? (
-        <Overview project={project} data={data} period={period} color={color} />
+        <Overview project={project} data={data} period={period} color={color} onOpenMicro={() => onTab("micro")} />
+      ) : tab === "micro" ? (
+        <MicroProjectsPanel project={project} period={period} />
       ) : tab === "blocks" ? (
         <ProjectBlocks projectIds={[project.id]} />
       ) : (
@@ -105,7 +111,19 @@ export default function ProjectDetail({
   );
 }
 
-function Overview({ project, data, period, color }: { project: Tag; data: Insights; period: Period; color: string }) {
+function Overview({
+  project,
+  data,
+  period,
+  color,
+  onOpenMicro,
+}: {
+  project: Tag;
+  data: Insights;
+  period: Period;
+  color: string;
+  onOpenMicro: () => void;
+}) {
   const [stats, setStats] = useState<ProjectStats | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
@@ -171,6 +189,8 @@ function Overview({ project, data, period, color }: { project: Tag; data: Insigh
           }
         />
       </div>
+
+      <MicroProjectsSummary project={project} period={period} onOpenTab={onOpenMicro} />
 
       <ChartCard title="Gün gün" note="Son 26 hafta · Pazartesi–Pazar">
         {stats ? (

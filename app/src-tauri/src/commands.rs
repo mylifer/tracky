@@ -299,6 +299,87 @@ pub async fn set_client_budget(app: AppHandle, id: String, days: Option<f64>) ->
 }
 
 const CLIENT_CONTRACTS_KEY: &str = "client_contracts";
+const MICRO_PROJECTS_KEY: &str = "micro_projects";
+
+/// Bir ana projenin (örn. Trumore) altındaki mikro proje tanımı (örn. Pitchdeck, SD App).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MicroProject {
+    pub id: String,
+    pub name: String,
+    /// Zaman bloğu notundan otomatik eşleştirme için anahtar sözcükler (boşsa kendi adı kullanılır).
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    /// Renk yuvası (1..=8).
+    #[serde(default = "default_micro_color")]
+    pub color: u8,
+    /// İsteğe bağlı hedef/bütçe (saat).
+    #[serde(default)]
+    pub budget_hours: Option<f64>,
+}
+
+fn default_micro_color() -> u8 {
+    1
+}
+
+/// Tüm projelerin altındaki mikro projeler (proje kimliği → mikro projeler).
+#[tauri::command]
+pub async fn get_micro_projects(
+    app: AppHandle,
+) -> CmdResult<std::collections::HashMap<String, Vec<MicroProject>>> {
+    let shared = app.state::<Shared>();
+    let store = lock(&shared.store);
+    Ok(store
+        .setting::<std::collections::HashMap<String, Vec<MicroProject>>>(MICRO_PROJECTS_KEY)
+        .map_err(err)?
+        .unwrap_or_default())
+}
+
+/// Verilen ana projenin mikro proje listesini kaydeder (cihazlar arasında eşitlenir).
+#[tauri::command]
+pub async fn save_micro_projects(
+    app: AppHandle,
+    project_id: String,
+    items: Vec<MicroProject>,
+) -> CmdResult<std::collections::HashMap<String, Vec<MicroProject>>> {
+    let clean: Vec<MicroProject> = items
+        .into_iter()
+        .filter_map(|mut m| {
+            let name = m.name.trim().to_string();
+            if name.is_empty() {
+                return None;
+            }
+            m.name = name;
+            if m.id.trim().is_empty() {
+                m.id = uuid::Uuid::new_v4().to_string();
+            }
+            m.color = m.color.clamp(1, 8);
+            m.keywords = m
+                .keywords
+                .into_iter()
+                .map(|k| k.trim().to_string())
+                .filter(|k| !k.is_empty())
+                .collect();
+            m.budget_hours = m.budget_hours.filter(|h| h.is_finite() && *h > 0.0);
+            Some(m)
+        })
+        .collect();
+    let shared = app.state::<Shared>();
+    let store = lock(&shared.store);
+    let mut all = store
+        .setting::<std::collections::HashMap<String, Vec<MicroProject>>>(MICRO_PROJECTS_KEY)
+        .map_err(err)?
+        .unwrap_or_default();
+    if clean.is_empty() {
+        all.remove(&project_id);
+    } else {
+        all.insert(project_id, clean);
+    }
+    store.save_setting(MICRO_PROJECTS_KEY, &all).map_err(err)?;
+    drop(store);
+    crate::sync::after_command(&app, "save_micro_projects");
+    Ok(all)
+}
 
 /// Müşteri bazlı detaylı sözleşme/fatura bütçeleri (müşteri kimliği → sözleşme).
 #[tauri::command]
