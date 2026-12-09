@@ -502,18 +502,26 @@ export function withAssigned(
       .map(([x, y]) => ({ ...d, start: x, end: y })),
   );
   if (!projectId || projectId === NO_PROJECT_ID) return sorted(rest);
+  const sortedRest = sorted(rest);
   let slot: Slot = { id: newId(), start: a, end: b, projectId, note: "", draft: true };
   const keep: Slot[] = [];
-  for (const d of sorted(rest)) {
+  for (const d of sortedRest) {
     const near = d.projectId === projectId && d.start - slot.end < ASSIGN_JOIN && slot.start - d.end < ASSIGN_JOIN;
-    if (near)
-      slot = {
-        ...slot,
-        start: Math.min(slot.start, d.start),
-        end: Math.max(slot.end, d.end),
-        note: slot.note || d.note,
-      };
-    else keep.push(d);
+    if (near) {
+      const lo = Math.min(slot.start, d.start);
+      const hi = Math.max(slot.end, d.end);
+      const blocked = sortedRest.some((other) => other.projectId !== projectId && other.start < hi && lo < other.end);
+      if (!blocked) {
+        slot = {
+          ...slot,
+          start: lo,
+          end: hi,
+          note: slot.note || d.note,
+        };
+        continue;
+      }
+    }
+    keep.push(d);
   }
   return sorted([...keep, slot]);
 }

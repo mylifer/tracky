@@ -362,7 +362,7 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
         <div className="space-y-2 rounded-xl border border-dashed bg-muted/25 p-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-              <Sparkles className="size-3.5 text-brand" />
+              <Sparkles className="size-3.5 text-brand-2" />
               <span>Zaman bloklarından ve çizelgeden otomatik öneriler</span>
             </div>
             {suggestions.length >= 2 && (

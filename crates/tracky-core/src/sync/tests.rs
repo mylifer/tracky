@@ -1543,3 +1543,37 @@ fn deleting_part_of_a_session_the_other_device_is_tracking_stays_deleted() {
     assert_eq!(pieces(&a), [(300, 660, None)]);
     assert_eq!(pieces(&b), [(300, 660, None)]);
 }
+
+#[test]
+fn auto_learned_rule_ids_merges_set_union_across_devices() {
+    let a = Mutex::new(Store::open_in_memory().unwrap());
+    let b = Mutex::new(Store::open_in_memory().unwrap());
+    let mut remote = FakeRemote::default();
+
+    lock(&a)
+        .save_setting("auto_learned_rule_ids", &vec!["r-a".to_string()])
+        .unwrap();
+    pause();
+    lock(&b)
+        .save_setting("auto_learned_rule_ids", &vec!["r-b".to_string()])
+        .unwrap();
+
+    // İki cihaz sırayla eşitleyince ikisinde de {r-a, r-b} birleşimi oluşmalı.
+    for _ in 0..3 {
+        run(&a, &mut remote, "u1").unwrap();
+        run(&b, &mut remote, "u1").unwrap();
+    }
+
+    let mut ids_a: Vec<String> = lock(&a)
+        .setting("auto_learned_rule_ids")
+        .unwrap()
+        .unwrap_or_default();
+    let mut ids_b: Vec<String> = lock(&b)
+        .setting("auto_learned_rule_ids")
+        .unwrap()
+        .unwrap_or_default();
+    ids_a.sort();
+    ids_b.sort();
+    assert_eq!(ids_a, vec!["r-a".to_string(), "r-b".to_string()]);
+    assert_eq!(ids_b, vec!["r-a".to_string(), "r-b".to_string()]);
+}

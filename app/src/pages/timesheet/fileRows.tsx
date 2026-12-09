@@ -14,7 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { parseIsoDate } from "../../lib/dates";
 import { Popover, PopoverContent, PopoverTrigger } from "../../components/ui/popover";
 import { cn } from "../../lib/utils";
-import { friendlyError, toast } from "../../lib/feedback";
+import { CHANGED, friendlyError, toast } from "../../lib/feedback";
 import { sameFileRow } from "../../lib/timesheet";
 import { KINDS, dayFmt, FIX_LINK, ROW_GRID, type Run } from "./shared";
 
@@ -32,6 +32,16 @@ export const FILE_FRESH_MS = 2 * 60_000;
 const FILE_CACHE_KEY = "kum.timesheet.file";
 /** Okunan dosya satırları (çizelge, dosya ve aya göre); uygulama yeniden açılınca da durur. */
 let fileCache: Record<string, { at: number; data: SheetRows }> | null = null;
+if (typeof window !== "undefined") {
+  window.addEventListener(CHANGED, () => {
+    fileCache = {};
+    try {
+      localStorage.removeItem(FILE_CACHE_KEY);
+    } catch {
+      // Depolama kapalıysa bellek temizliği yeter.
+    }
+  });
+}
 
 export function readFileCache(of: string) {
   if (!fileCache) {

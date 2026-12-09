@@ -27,7 +27,7 @@ import { ErrorText } from "../components/settings";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { monthlyPace } from "../lib/budget";
-import { CHANGED, friendlyError, toast, useChanged } from "../lib/feedback";
+import { CHANGED, friendlyError, notifyChanged, toast, useChanged } from "../lib/feedback";
 import { clientColor, tagColor } from "../lib/tags";
 import { cn } from "../lib/utils";
 
@@ -142,6 +142,8 @@ export default function BudgetsPage({
   const [taxonomy, setTaxonomy] = useState<Taxonomy | null>(() => initial?.taxonomy ?? null);
   const [contracts, setContracts] = useState<Record<string, ClientContract>>(() => initial?.contracts ?? {});
   const [report, setReport] = useState<BudgetYearReport | null>(() => initial?.report ?? null);
+  const [reportYear, setReportYear] = useState<number>(() => (initial ? year : 0));
+  const activeReport = reportYear === year ? report : null;
   const [loading, setLoading] = useState(() => !initial);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
@@ -157,6 +159,7 @@ export default function BudgetsPage({
       setTaxonomy(cached.taxonomy);
       setContracts(cached.contracts);
       setReport(cached.report);
+      setReportYear(year);
       setLoading(false);
       if (cached.version === budgetsVersion && Date.now() - cached.at < BUDGETS_FRESH_MS) return;
     } else {
@@ -172,6 +175,7 @@ export default function BudgetsPage({
         setTaxonomy(t);
         setContracts(c);
         setReport(r);
+        setReportYear(year);
         setError(null);
         setLoading(false);
       },
@@ -186,14 +190,14 @@ export default function BudgetsPage({
     };
   }, [year, tick]);
 
-  const dayHours = report?.dayHours ?? 8;
+  const dayHours = activeReport?.dayHours ?? 8;
   const daySeconds = dayHours * 3600;
   const endMonth = year < currentYear ? 11 : year > currentYear ? -1 : currentMonth;
-  const globalStartMonth = monthOfIso(report?.earliestDate) ?? (endMonth >= 0 ? endMonth : 0);
-  const hasSheetSource = report ? Object.keys(report.sheetClients).length > 0 : false;
+  const globalStartMonth = monthOfIso(activeReport?.earliestDate) ?? (endMonth >= 0 ? endMonth : 0);
+  const hasSheetSource = activeReport ? Object.keys(activeReport.sheetClients).length > 0 : false;
 
   const rows = useMemo(() => {
-    if (!taxonomy || !report || endMonth < 0) return [];
+    if (!taxonomy || !activeReport || endMonth < 0) return [];
     const { clients, tags, projectClients } = taxonomy;
     const projects = tags.filter((t) => t.kind === "project");
 
@@ -202,17 +206,17 @@ export default function BudgetsPage({
         const contract = contracts[client.id];
         const monthlyBudget = client.budgetDays ?? contract?.totalDays ?? 0;
         const linked = projects.filter((p) => projectClients[p.id] === client.id);
-        const sheetArr = report.sheetClients[client.id];
+        const sheetArr = activeReport.sheetClients[client.id];
 
         const monthlyUsed = Array.from({ length: 12 }, (_, m) => {
           if (sheetArr) return (sheetArr[m] ?? 0) / daySeconds;
-          const map = report.monthlyProjects[m] ?? {};
+          const map = activeReport.monthlyProjects[m] ?? {};
           return linked.reduce((s, p) => s + (map[p.id] ?? 0), 0) / daySeconds;
         });
 
         const firstActiveMonth = monthlyUsed.findIndex((v) => v > 0.04);
         const clientStartMonth =
-          monthOfIso(report.clientStartDates[client.id]) ??
+          monthOfIso(activeReport.clientStartDates[client.id]) ??
           (firstActiveMonth >= 0 ? firstActiveMonth : globalStartMonth);
 
         const start = Math.min(clientStartMonth, endMonth);
@@ -228,7 +232,7 @@ export default function BudgetsPage({
           const pMonthly =
             sheetArr && linked.length === 1
               ? monthlyUsed
-              : Array.from({ length: 12 }, (_, m) => (report.monthlyProjects[m]?.[p.id] ?? 0) / daySeconds);
+              : Array.from({ length: 12 }, (_, m) => (activeReport.monthlyProjects[m]?.[p.id] ?? 0) / daySeconds);
           const pUsed = activeMonths.reduce((s, m) => s + pMonthly[m], 0);
           return {
             project: p,
@@ -244,7 +248,7 @@ export default function BudgetsPage({
           monthlyBudget,
           monthlyUsed,
           activeMonths,
-          startDateIso: report.clientStartDates[client.id] ?? null,
+          startDateIso: activeReport.clientStartDates[client.id] ?? null,
           periodUsed,
           periodBudget,
           gross,
@@ -254,7 +258,7 @@ export default function BudgetsPage({
       })
       .filter((r) => r.monthlyBudget > 0 || r.periodUsed > 0.04 || r.gross > 0)
       .sort((a, b) => b.monthlyBudget - a.monthlyBudget || b.periodUsed - a.periodUsed);
-  }, [taxonomy, contracts, report, daySeconds, endMonth, globalStartMonth]);
+  }, [taxonomy, contracts, activeReport, daySeconds, endMonth, globalStartMonth]);
 
   const summary = useMemo(() => {
     const budgeted = rows.filter((r) => r.monthlyBudget > 0);
@@ -306,6 +310,7 @@ export default function BudgetsPage({
       await api.fixInvalidSheetHours(inv.timesheetId, inv.row, inv.date, hours);
       toast(`${inv.company} · Satır ${inv.row} düzeltildi (${fmtNum(hours)} sa)`, { tone: "success" });
       budgetsCache.delete(year);
+      notifyChanged();
       reload();
     } catch (e) {
       toast(friendlyError(e), { tone: "error" });
@@ -315,7 +320,7 @@ export default function BudgetsPage({
   }
 
   async function handleFixAllInvalidRows() {
-    const list = report?.invalidRows ?? [];
+    const list = activeReport?.invalidRows ?? [];
     const fixes: { timesheetId: string; row: number; date: string; hours: number }[] = [];
     for (const inv of list) {
       const hours = parseHoursDraft(invalidDraftOf(inv));
@@ -332,6 +337,7 @@ export default function BudgetsPage({
       const count = await api.fixAllInvalidSheetHours(fixes);
       toast(`${count} satır tek seferde düzeltildi`, { tone: "success" });
       budgetsCache.delete(year);
+      notifyChanged();
       reload();
     } catch (e) {
       toast(friendlyError(e), { tone: "error" });
@@ -349,6 +355,7 @@ export default function BudgetsPage({
       );
       toast(count === 1 ? `Satır ${dups[0].row} silindi` : `${count} çift satır silindi`, { tone: "success" });
       budgetsCache.delete(year);
+      notifyChanged();
       reload();
     } catch (e) {
       toast(friendlyError(e), { tone: "error" });
@@ -395,9 +402,10 @@ export default function BudgetsPage({
             <ChevronRight className="size-4" />
           </Button>
         </div>
-        {report?.earliestDate && (
+        {activeReport?.earliestDate && (
           <span className="text-xs text-muted-foreground">
-            Başlangıç: <strong className="font-medium text-foreground">{fmtIsoDateTr(report.earliestDate)}</strong>
+            Başlangıç:{" "}
+            <strong className="font-medium text-foreground">{fmtIsoDateTr(activeReport.earliestDate)}</strong>
             {hasSheetSource ? " · Google Sheet" : " · Takip kayıtları"}
           </span>
         )}
@@ -405,10 +413,12 @@ export default function BudgetsPage({
 
       <ErrorText>{error}</ErrorText>
 
-      {report?.invalidRows &&
-        report.invalidRows.length > 0 &&
+      {activeReport?.invalidRows &&
+        activeReport.invalidRows.length > 0 &&
         (() => {
-          const fixableCount = report.invalidRows.filter((inv) => parseHoursDraft(invalidDraftOf(inv)) != null).length;
+          const fixableCount = activeReport.invalidRows.filter(
+            (inv) => parseHoursDraft(invalidDraftOf(inv)) != null,
+          ).length;
           const fixingAll = fixingKey === "__all__";
           return (
             <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs">
@@ -420,12 +430,12 @@ export default function BudgetsPage({
                 >
                   <AlertTriangle className="size-3.5 shrink-0" />
                   <span>
-                    Google Sheet'te {report.invalidRows.length} satırda saat hücresi geçersiz veya tarih formatında —
-                    tıkla ve düzelt
+                    Google Sheet'te {activeReport.invalidRows.length} satırda saat hücresi geçersiz veya tarih
+                    formatında — tıkla ve düzelt
                   </span>
                   <ChevronDown className={cn("size-3.5 shrink-0 transition-transform", !showInvalid && "-rotate-90")} />
                 </button>
-                {report.invalidRows.length > 1 && (
+                {activeReport.invalidRows.length > 1 && (
                   <Button
                     type="button"
                     size="sm"
@@ -441,7 +451,7 @@ export default function BudgetsPage({
               </div>
               {showInvalid && (
                 <ul className="mt-2 max-h-60 space-y-1.5 overflow-y-auto border-t border-amber-500/20 pt-2 text-[11px] text-amber-900/85 dark:text-amber-200/90">
-                  {report.invalidRows.map((inv, idx) => {
+                  {activeReport.invalidRows.map((inv, idx) => {
                     const key = invalidRowKey(inv);
                     const draft = invalidDraftOf(inv);
                     const parsed = parseHoursDraft(draft);
@@ -495,7 +505,7 @@ export default function BudgetsPage({
           );
         })()}
 
-      {report?.duplicateRows && report.duplicateRows.length > 0 && (
+      {activeReport?.duplicateRows && activeReport.duplicateRows.length > 0 && (
         <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <button
@@ -505,17 +515,18 @@ export default function BudgetsPage({
             >
               <Copy className="size-3.5 shrink-0" />
               <span>
-                Google Sheet'te {report.duplicateRows.length} çift (tekrarlı) satır bulundu — toplamı şişiriyor olabilir
+                Google Sheet'te {activeReport.duplicateRows.length} çift (tekrarlı) satır bulundu — toplamı şişiriyor
+                olabilir
               </span>
               <ChevronDown className={cn("size-3.5 shrink-0 transition-transform", !showDuplicates && "-rotate-90")} />
             </button>
-            {report.duplicateRows.length > 1 && (
+            {activeReport.duplicateRows.length > 1 && (
               <Button
                 type="button"
                 size="sm"
                 variant="secondary"
                 disabled={deletingDupKey !== null}
-                onClick={() => void handleDeleteDuplicates(report.duplicateRows ?? [], "__all__")}
+                onClick={() => void handleDeleteDuplicates(activeReport.duplicateRows ?? [], "__all__")}
                 className="h-6 shrink-0 gap-1 px-2.5 text-[11px] text-destructive hover:text-destructive"
               >
                 {deletingDupKey === "__all__" ? (
@@ -523,13 +534,13 @@ export default function BudgetsPage({
                 ) : (
                   <Trash2 className="size-3" />
                 )}
-                Tüm çiftleri sil ({report.duplicateRows.length})
+                Tüm çiftleri sil ({activeReport.duplicateRows.length})
               </Button>
             )}
           </div>
           {showDuplicates && (
             <ul className="mt-2 max-h-60 space-y-1.5 overflow-y-auto border-t border-rose-500/20 pt-2 text-[11px] text-rose-950/85 dark:text-rose-200/90">
-              {report.duplicateRows.map((dup, idx) => {
+              {activeReport.duplicateRows.map((dup, idx) => {
                 const key = `${dup.timesheetId}:${dup.row}:${dup.date}`;
                 const busy = deletingDupKey === key || deletingDupKey === "__all__";
                 return (
@@ -566,7 +577,7 @@ export default function BudgetsPage({
         </div>
       )}
 
-      {!loading && taxonomy && rows.length === 0 ? (
+      {!loading && taxonomy && activeReport && rows.length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-3 rounded-xl border bg-card px-6 py-12 text-center shadow-xs">
           <Wallet className="size-8 text-muted-foreground/60" />
           <div className="space-y-1">

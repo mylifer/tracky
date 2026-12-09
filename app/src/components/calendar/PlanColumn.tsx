@@ -3,7 +3,7 @@ import { Check, Combine, Scissors, Trash2 } from "lucide-react";
 import type { CalendarMeeting, Tag, WindowSpan } from "../../api";
 import { api, formatDuration, NO_PROJECT } from "../../api";
 import { addDays, formatTime, fromWallMs, isoDate } from "../../lib/dates";
-import { friendlyError, toast, undoable, UNDONE, useChanged } from "../../lib/feedback";
+import { CHANGED, friendlyError, toast, undoable, UNDONE, useChanged } from "../../lib/feedback";
 import { useLatest } from "../../lib/latest";
 import { buildModel, relabel } from "../../lib/learn";
 import {
@@ -468,7 +468,8 @@ export function PlanColumn({
     },
     resize: (b, edge, t) => {
       const [list, map, meetings] = materialize([b.id]);
-      const next = resize(list, idOf(map, b.id), edge, snap(t), Math.min(Math.max(Date.now(), b.end), dayEnd));
+      const clampedT = Math.max(dayStart, Math.min(dayEnd, snap(t)));
+      const next = resize(list, idOf(map, b.id), edge, clampedT, Math.min(Math.max(Date.now(), b.end), dayEnd));
       if (next === list) return;
       void save(next, "Blok değişti", meetings);
     },
@@ -485,6 +486,7 @@ export function PlanColumn({
         range={range}
         className={className}
         onRange={(a, b, x, y) => {
+          if (!confirmed) return;
           onDrag?.();
           const start = fromWallMs(a, dayStart);
           const end = Math.min(fromWallMs(b, dayStart), Date.now());
@@ -505,6 +507,8 @@ export function PlanColumn({
             windows={windows}
             top={top}
             hourPx={range.px}
+            dayStart={dayStart}
+            dayEnd={dayEnd}
             actions={actions}
             neighbors={neighbors(b)}
             splitting={splitting === b.id}
@@ -521,9 +525,10 @@ export function PlanColumn({
           onPick={(projectId, note) => {
             const { a, b } = paintSel;
             setPaintSel(null);
+            if (!confirmed) return;
             const end = Math.min(b, Date.now());
             if (projectId && projectId !== NO_PROJECT) rememberRecent(projectId);
-            const next = draw(confirmed ?? [], a, end, projectId, note ?? "");
+            const next = draw(confirmed, a, end, projectId, note ?? "");
             if (next === confirmed) return toast("Burada boş yer yok: yeni blok yalnızca boş alana çizilir");
             void save(next, `${projectName(projectId, tags)} bloğu eklendi`);
           }}
@@ -533,8 +538,13 @@ export function PlanColumn({
   );
 }
 
-/** Daha önce zaman çizelgesine yazılan açıklamalar (blok adı önerileri); açılışta bir kez okunur. */
+/** Daha önce zaman çizelgesine yazılan açıklamalar (blok adı önerileri); veri değişince tazelenir. */
 let pastNames: Promise<string[]> | null = null;
+if (typeof window !== "undefined") {
+  window.addEventListener(CHANGED, () => {
+    pastNames = null;
+  });
+}
 
 function usePastNames(): string[] {
   const [names, setNames] = useState<string[]>([]);
@@ -585,6 +595,8 @@ function PlanBlockView({
   windows,
   top,
   hourPx,
+  dayStart,
+  dayEnd,
   actions,
   neighbors,
   splitting,
@@ -597,6 +609,8 @@ function PlanBlockView({
   windows: WindowSpan[];
   top: (t: number) => number;
   hourPx: number;
+  dayStart: number;
+  dayEnd: number;
   actions: PlanActions;
   neighbors: { prev: boolean; next: boolean };
   /** "Böl" seçildi: bloğa tıklanan yer bölme yeridir. */
@@ -641,7 +655,10 @@ function PlanBlockView({
         const base = drag.edge === "start" ? b.start : b.end;
         const dy = e.clientY - drag.y0;
         const at = Math.abs(dy) < DRAG_MIN_PX ? base : snap(base + (dy / hourPx) * HOUR_MS);
-        const clamped = drag.edge === "start" ? Math.min(at, b.end - 5 * 60_000) : Math.max(at, b.start + 5 * 60_000);
+        const clamped =
+          drag.edge === "start"
+            ? Math.max(dayStart, Math.min(at, b.end - 5 * 60_000))
+            : Math.min(dayEnd, Math.max(at, b.start + 5 * 60_000));
         const capped = drag.edge === "start" ? clamped : Math.min(clamped, Math.max(Date.now(), b.end));
         if (capped !== drag.at) setDrag({ ...drag, at: capped });
       }}
@@ -784,6 +801,7 @@ function PlanDetails({
   neighbors: { prev: boolean; next: boolean };
   onDone: () => void;
 }) {
+  const containerRef = useRef<HTMLDivElement>(null);
   const [note, setNote] = useState(b.note);
   useEffect(() => setNote(b.note), [b.note]);
   const [quick] = useState(() => quickProjects(projects));
@@ -805,7 +823,7 @@ function PlanDetails({
     f();
   };
   return (
-    <div className="space-y-3">
+    <div ref={containerRef} className="space-y-3">
       <div>
         <div className="flex items-center justify-between gap-3">
           <strong className="truncate text-sm">{titleOf(b, tags, windows)}</strong>
@@ -828,7 +846,10 @@ function PlanDetails({
           onKeyDown={(e) => {
             if (e.key === "Enter") e.currentTarget.blur();
           }}
-          onBlur={() => note.trim() !== b.note && actions.setNote(b, note.trim())}
+          onBlur={(e) => {
+            if (e.relatedTarget && containerRef.current?.contains(e.relatedTarget as Node)) return;
+            if (note.trim() !== b.note) actions.setNote(b, note.trim());
+          }}
         />
         {suggestions.length > 0 && (
           <div className="flex flex-wrap gap-1 pt-0.5">

@@ -250,7 +250,15 @@ function BreakdownCard({ report, tags }: { report: Report; tags: Map<string, Tag
   // Müşteriler raporda yok; projelerin müşterisi buradan alınır, süre müşteriye göre toplanır.
   const [taxonomy, setTaxonomy] = useState<Taxonomy | null>(null);
   useEffect(() => {
-    if (tab === "clients") api.taxonomy().then(setTaxonomy, () => {});
+    if (tab !== "clients") return;
+    let live = true;
+    api.taxonomy().then(
+      (t) => live && setTaxonomy(t),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
   }, [tab, report]);
   const items =
     tab === "clients"
@@ -404,7 +412,7 @@ function Metrics({ parts }: { parts: { label: string; secs: number; color: strin
 function ProjectGoalsCard({ report, tags, goals }: { report: Report; tags: Map<string, Tag>; goals: ProjectGoal[] }) {
   const rows = goals.flatMap((g) => {
     const tag = tags.get(g.projectId);
-    if (!tag) return [];
+    if (!tag || g.minutes <= 0) return [];
     const used = report.projects.find((p) => p.id === g.projectId)?.seconds ?? 0;
     return [{ tag, used, target: g.minutes * 60 }];
   });
@@ -445,7 +453,7 @@ function ProjectGoalsCard({ report, tags, goals }: { report: Report; tags: Map<s
 function LimitsCard({ report, tags, limits }: { report: Report; tags: Map<string, Tag>; limits: CategoryLimit[] }) {
   const rows = limits.flatMap((l) => {
     const tag = tags.get(l.categoryId);
-    if (!tag) return [];
+    if (!tag || l.minutes <= 0) return [];
     const used = report.categories.find((c) => c.id === l.categoryId)?.seconds ?? 0;
     return [{ tag, used, limit: l.minutes * 60 }];
   });

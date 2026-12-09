@@ -1,5 +1,5 @@
 import type { Tag } from "../api";
-import { addDays, isoDate, parseIsoDate, today } from "./dates";
+import { addDays, isoDate, parseIsoDate } from "./dates";
 import { fold } from "./search";
 
 export type SmartAction =
@@ -129,7 +129,7 @@ function detectDay(folded: string, now: Date): DayMatch | null {
   const isoMatch = folded.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
   if (isoMatch) {
     const d = new Date(`${isoMatch[1]}T00:00:00`);
-    if (!Number.isNaN(+d)) {
+    if (!Number.isNaN(+d) && isoDate(d) === isoMatch[1]) {
       return {
         dateIso: isoMatch[1],
         label: fmtShortDay(d),
@@ -189,7 +189,7 @@ function parseDurationMinutes(amountStr: string, unit: string): number | null {
 export function parseSmartAction(
   raw: string,
   projects: Tag[],
-  now: Date = today(),
+  now: Date = new Date(),
   defaultDayIso?: string,
 ): SmartAction | null {
   const trimmed = raw.trim();
@@ -323,10 +323,10 @@ export function parseSmartAction(
     if (minutes && proj) {
       if (/\b(blok|blogu|plan|planla)\b/.test(folded)) {
         const curMin = now.getHours() * 60 + now.getMinutes();
-        const endMin = Math.min(24 * 60, Math.max(5, Math.round(curMin / 5) * 5));
+        const endMin = Math.min(24 * 60, Math.floor(curMin / 5) * 5);
         const dur = Math.max(5, Math.round(minutes / 5) * 5);
         const startMin = Math.max(0, endMin - dur);
-        if (endMin > startMin) {
+        if (endMin >= 5 && endMin > startMin) {
           const rawTokens = trimmed.split(/\s+/);
           const projWords = new Set(fold(proj.project.name).split(/\s+/));
           const recentExactRe = /^son\s+\d+(?:[.,]\d+)?\s*(?:dk|dakika|saat|sa|s)$/;

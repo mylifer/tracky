@@ -42,19 +42,25 @@ export function WeeklyTempoCard({
       ? "text-emerald-600 dark:text-emerald-400"
       : tempo.status === "behind"
         ? "text-amber-600 dark:text-amber-400"
-        : "text-brand";
+        : "text-brand-ink dark:text-brand-1";
+  const toneIcon =
+    tempo.status === "ahead"
+      ? "text-emerald-600 dark:text-emerald-400"
+      : tempo.status === "behind"
+        ? "text-amber-600 dark:text-amber-400"
+        : "text-brand-2";
   const toneBadge =
     tempo.status === "ahead"
       ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
       : tempo.status === "behind"
         ? "bg-amber-500/12 text-amber-700 dark:text-amber-300"
-        : "bg-brand/12 text-brand";
+        : "bg-brand-soft text-brand-ink dark:text-brand-1";
   const toneCard =
     tempo.status === "ahead"
       ? "border-emerald-500/40 bg-emerald-500/8"
       : tempo.status === "behind"
         ? "border-amber-500/40 bg-amber-500/8"
-        : "border-brand/40 bg-brand/8";
+        : "border-brand-2/35 bg-brand-soft";
 
   const statusWord = tempo.status === "ahead" ? "önde" : tempo.status === "behind" ? "sakin" : "dengede";
 
@@ -98,7 +104,7 @@ export function WeeklyTempoCard({
     <section className="space-y-4 rounded-xl border bg-card p-4 shadow-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-          <Icon className={cn("size-4", toneText)} />
+          <Icon className={cn("size-4", toneIcon)} />
           <span>Haftalık Tempo</span>
           <span className="font-normal text-muted-foreground">
             · Son {tempo.completedWeeks} hafta ortalamasına göre
@@ -117,8 +123,10 @@ export function WeeklyTempoCard({
           <div className="text-[11px] text-muted-foreground">Bu hafta ({tempo.dayLabel} itibarıyla)</div>
           <div className="mt-1 text-xl font-bold tracking-tight tabular">{fmt(tempo.currentSeconds)}</div>
           <div className="mt-1 text-[11px] text-muted-foreground tabular">
-            {tempo.progress < 0.98 && tempo.currentSeconds > 0
-              ? `Hafta sonu tahmini ~${fmt(tempo.projectedSeconds)}`
+            {tempo.progress < 0.98
+              ? tempo.currentSeconds > 0
+                ? `Hafta sonu tahmini ~${fmt(tempo.projectedSeconds)}`
+                : "Bu hafta henüz kayıt yok"
               : tempo.isRecord
                 ? `Son ${tempo.completedWeeks} haftanın rekoru`
                 : "Hafta tamamlandı"}

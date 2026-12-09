@@ -124,6 +124,14 @@ export default function Settings({
   const [startView, setStartView] = useState<StartView>(savedStartView);
   const [apps, setApps] = useState<UsageTotal[]>([]);
   const [diag, setDiag] = useState<string[] | null>(null);
+  const [diagRunning, setDiagRunning] = useState(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const [error, setError] = useState<string | null>(null);
   const [exported, setExported] = useState<string | null>(null);
   const [shortcut, setShortcut] = useState<ShortcutStatus | null>(null);
@@ -240,17 +248,34 @@ export default function Settings({
   }
 
   async function toggleAutostart() {
-    await api.setAutostart(!status.autostart);
-    onChange();
+    try {
+      await api.setAutostart(!status.autostart);
+      setError(null);
+      onChange();
+    } catch (e) {
+      setError(friendlyError(e));
+    }
   }
 
   async function runDiagnostics() {
+    if (diagRunning) return;
+    setDiagRunning(true);
+    setError(null);
     const lines: string[] = [];
     setDiag(lines);
-    for (let i = 0; i < 5; i++) {
-      lines.push(await api.diagnose());
-      setDiag([...lines]);
-      await new Promise((r) => setTimeout(r, 1000));
+    try {
+      for (let i = 0; i < 5; i++) {
+        const line = await api.diagnose();
+        if (!mounted.current) return;
+        lines.push(line);
+        setDiag([...lines]);
+        if (i < 4) await new Promise((r) => setTimeout(r, 1000));
+        if (!mounted.current) return;
+      }
+    } catch (e) {
+      if (mounted.current) setError(friendlyError(e));
+    } finally {
+      if (mounted.current) setDiagRunning(false);
     }
   }
 
@@ -604,6 +629,7 @@ export default function Settings({
                 <UrlEditor
                   urls={privacy.excluded_urls ?? []}
                   onChange={(excluded_urls) => save({ ...privacy, excluded_urls })}
+                  onError={setError}
                 />
                 <AppPicker
                   title="Başlığı kaydedilmeyen uygulamalar"
@@ -664,8 +690,8 @@ export default function Settings({
                 label="Tanılama"
                 hint="Pencere başlıkları görünmüyorsa çalıştır, 5 saniye boyunca farklı pencerelere geç ve çıkan metni paylaş."
               >
-                <Button variant="outline" size="sm" onClick={runDiagnostics}>
-                  Çalıştır
+                <Button variant="outline" size="sm" disabled={diagRunning} onClick={() => void runDiagnostics()}>
+                  {diagRunning ? "Çalışıyor…" : "Çalıştır"}
                 </Button>
               </SettingRow>
               {diag && (
@@ -784,7 +810,15 @@ function AppPicker({
   );
 }
 
-function UrlEditor({ urls, onChange }: { urls: string[]; onChange: (u: string[]) => void }) {
+function UrlEditor({
+  urls,
+  onChange,
+  onError,
+}: {
+  urls: string[];
+  onChange: (u: string[]) => void;
+  onError: (msg: string) => void;
+}) {
   const [text, setText] = useState("");
   const [open, setOpen] = useState(false);
   return (
@@ -801,7 +835,12 @@ function UrlEditor({ urls, onChange }: { urls: string[]; onChange: (u: string[])
           variant="ghost"
           size="sm"
           className="h-6 px-2 text-xs"
-          onClick={() => api.defaultExcludedUrls().then((d) => onChange([...new Set([...urls, ...d])]))}
+          onClick={() =>
+            api.defaultExcludedUrls().then(
+              (d) => onChange([...new Set([...urls, ...d])]),
+              (e) => onError(friendlyError(e)),
+            )
+          }
         >
           Varsayılanları ekle
         </Button>

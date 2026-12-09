@@ -96,6 +96,8 @@ pub enum Command {
     },
     /// Menü çubuğundan zaman bloğu kaydedilince sonraki bloğun başlangıcını ileri taşır.
     AdvanceStickyStart(DateTime<Utc>),
+    /// Verilen proje arşivlendiyse sabit proje işaretini kaldırır.
+    ClearStickyIf(String),
     /// Menü çubuğu ve durum bilgisini hemen yeniler (ör. gün planı kaydedilince).
     Refresh,
     Shutdown,
@@ -305,6 +307,10 @@ fn run(
                     retro_minutes,
                     reply,
                 } => {
+                    let clearing = project_id
+                        .as_deref()
+                        .is_none_or(|p| p == tracky_core::NO_PROJECT);
+                    let mut undo_snap = None;
                     let res = {
                         let shared = app.state::<Shared>();
                         let store = shared.store.lock().unwrap_or_else(|e| e.into_inner());
@@ -321,6 +327,10 @@ fn run(
                         };
                         match tracker.flush_current(&store) {
                             Ok(Some(id)) => {
+                                if let Some(from) = retro_from {
+                                    let snap_from = cur_start.map_or(from, |c| c.min(from));
+                                    undo_snap = store.snapshot_range(snap_from, now).ok();
+                                }
                                 let assign_res =
                                     store.set_project_for(&[id], project_id.as_deref());
                                 let retro_res = match (assign_res, retro_from) {
@@ -341,11 +351,28 @@ fn run(
                                     })
                                     .map_err(|e| e.to_string())
                             }
-                            Ok(None) => Ok(false),
+                            Ok(None) => {
+                                if clearing && tracker.sticky_project().is_some() {
+                                    tracker.set_sticky_project(None, None);
+                                    Ok(true)
+                                } else {
+                                    Ok(false)
+                                }
+                            }
                             Err(e) => Err(e.to_string()),
                         }
                     };
                     if res.as_ref().is_ok_and(|&assigned| assigned) {
+                        if let Some(snap) = undo_snap {
+                            let undo = crate::edits::record(
+                                &app,
+                                vec![crate::edits::UndoOp::Sessions(snap)],
+                            );
+                            if let Some(m) = retro_minutes.filter(|&m| m > 0) {
+                                app.state::<crate::edits::UndoLog>()
+                                    .label(undo, format!("Son {m} dk projeye eklendi"));
+                            }
+                        }
                         *force = true;
                         let _ = app.emit("changed", ());
                         crate::sync::soon(&app);
@@ -355,6 +382,12 @@ fn run(
                 Command::AdvanceStickyStart(at) => {
                     tracker.advance_sticky_start(at);
                     *force = true;
+                }
+                Command::ClearStickyIf(id) => {
+                    if tracker.sticky_project() == Some(id.as_str()) {
+                        tracker.set_sticky_project(None, None);
+                        *force = true;
+                    }
                 }
                 Command::Refresh => {
                     *force = true;
@@ -956,10 +989,15 @@ fn current_project(
     now: DateTime<Utc>,
 ) -> Option<CurrentProject> {
     let tags = store.tags().ok()?;
+    let archived = store.archived_projects().unwrap_or_default();
     let mut session = session.clone();
     if let Ok(Some(pid)) = store.session_project(session.id) {
-        session.project_id = Some(pid);
-    } else if let Some(pid) = sticky {
+        if !archived.contains(&pid) {
+            session.project_id = Some(pid);
+        }
+    } else if let Some(pid) = sticky
+        && !archived.contains(pid)
+    {
         session.project_id = Some(pid.to_string());
     }
     let id = Classifier::new(&tags, &store.rules().ok()?)

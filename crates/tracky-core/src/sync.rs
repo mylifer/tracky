@@ -956,6 +956,9 @@ fn apply_remote(
     }
     if table.name == "settings" {
         let id = id.to_string();
+        if id == "auto_learned_rule_ids" {
+            return merge_auto_learned_rule_ids(store, &obj);
+        }
         keep_local_fields(store, &id, &mut obj)?;
     }
     let merge = match table.name {
@@ -1211,29 +1214,76 @@ fn merge_row(
     Ok(Some(1))
 }
 
+/// `auto_learned_rule_ids` küme birleşimi: yerel daha yeni olsa da uzaktaki kimlikleri korur,
+/// uzak daha yeni olup yerelde fazladan kimlik varsa birleşimi sunucuya geri itilecek şekilde yazar.
+fn merge_auto_learned_rule_ids(
+    store: &Store,
+    obj: &Map<String, Value>,
+) -> Result<usize, SyncError> {
+    let Some(Value::String(raw)) = obj.get("value") else {
+        return Ok(0);
+    };
+    let Ok(remote) = serde_json::from_str::<Vec<String>>(raw) else {
+        return Ok(0);
+    };
+    let remote_updated = match obj.get("updated_at") {
+        Some(Value::String(s)) => parse_time(s)
+            .map_err(|_| SyncError::Invalid(format!("settings.updated_at: {s}")))?
+            .timestamp_millis(),
+        _ => return Ok(0),
+    };
+    let local_row: Option<(String, i64)> = store
+        .conn()
+        .query_row(
+            "SELECT value, updated_at FROM settings WHERE key = 'auto_learned_rule_ids'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let (local, local_updated) = match local_row {
+        Some((val, u)) => (
+            serde_json::from_str::<Vec<String>>(&val).unwrap_or_default(),
+            u,
+        ),
+        None => (Vec::new(), 0),
+    };
+    let mut union = local.clone();
+    let mut added_from_remote = false;
+    for id in &remote {
+        if !union.iter().any(|x| x == id) {
+            union.push(id.clone());
+            added_from_remote = true;
+        }
+    }
+    let has_local_only = local.iter().any(|id| !remote.iter().any(|r| r == id));
+    if !added_from_remote && remote_updated <= local_updated {
+        return Ok(0);
+    }
+    let merged = serde_json::to_string(&union).map_err(|e| SyncError::Invalid(e.to_string()))?;
+    // Yerelde olup sunucuda olmayan kimlik varsa `synced_at = NULL` ile sunucuya geri itilir.
+    let (new_updated, synced_at): (i64, Option<i64>) = if has_local_only {
+        (local_updated.max(remote_updated) + 1, None)
+    } else {
+        (local_updated.max(remote_updated), Some(remote_updated))
+    };
+    store.conn().execute(
+        "INSERT INTO settings (key, value, updated_at, synced_at)
+         VALUES ('auto_learned_rule_ids', ?1, ?2, ?3)
+         ON CONFLICT (key) DO UPDATE SET
+             value = excluded.value,
+             updated_at = excluded.updated_at,
+             synced_at = excluded.synced_at",
+        rusqlite::params![merged, new_updated, synced_at],
+    )?;
+    Ok(usize::from(added_from_remote))
+}
+
 /// Uzaktan gelen gizlilik ayarına bu cihazın kendi alanlarını (duraklatma) yazar.
 fn keep_local_fields(
     store: &Store,
     key: &str,
     obj: &mut Map<String, Value>,
 ) -> Result<(), SyncError> {
-    if key == "auto_learned_rule_ids" {
-        if let Some(Value::String(raw)) = obj.get("value")
-            && let Ok(mut remote) = serde_json::from_str::<Vec<String>>(raw)
-        {
-            if let Some(local) = store.setting::<Vec<String>>(key)? {
-                for id in local {
-                    if !remote.iter().any(|r| r == &id) {
-                        remote.push(id);
-                    }
-                }
-            }
-            if let Ok(merged) = serde_json::to_string(&remote) {
-                obj.insert("value".into(), Value::String(merged));
-            }
-        }
-        return Ok(());
-    }
     let fields = local_fields(key);
     if fields.is_empty() {
         return Ok(());

@@ -42,6 +42,7 @@ export default function TrayPopover() {
   const [filter, setFilter] = useState("");
   const [retro, setRetro] = useState<0 | 15 | 30>(0);
   const [blockNote, setBlockNote] = useState("");
+  const [savedUntil, setSavedUntil] = useState<{ key: string; ms: number } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [recent, setRecent] = useState(readRecent);
@@ -186,6 +187,7 @@ export default function TrayPopover() {
   const paused = tracking?.paused ?? false;
   const cur = paused || tracking?.needsPermission ? null : (tracking?.current ?? null);
   const pinned = Boolean(cur?.project && tracking?.stickyProjectId === cur.project.id);
+  const curSessionKey = cur?.project ? `${cur.project.id}:${cur.startedAt ?? ""}` : null;
   const blockStartMs = useMemo(() => {
     if (!cur?.project) return null;
     const raw =
@@ -195,8 +197,9 @@ export default function TrayPopover() {
           ? Date.parse(cur.startedAt)
           : NaN;
     if (!Number.isFinite(raw)) return null;
-    return Math.max(+today(), raw);
-  }, [cur, pinned, tracking?.stickyStartedAt]);
+    const floorMs = savedUntil && savedUntil.key === curSessionKey ? Math.max(raw, savedUntil.ms) : raw;
+    return Math.max(+today(), floorMs);
+  }, [cur, curSessionKey, pinned, savedUntil, tracking?.stickyStartedAt]);
   const blockSeconds = blockStartMs !== null ? Math.max(0, Math.round((nowMs - blockStartMs) / 1000)) : 0;
 
   async function assignCurrent(projectId: string | null, retroMinutes: number | null = null) {
@@ -212,10 +215,11 @@ export default function TrayPopover() {
         rememberRecent(projectId);
         setRecent(readRecent());
       }
-      await api.assignCurrentProject(projectId, addMin).catch(() => {});
+      const ok = await api.assignCurrentProject(projectId, addMin).catch(() => false);
+      setSavedUntil(null);
       setNowMs(Date.now());
       await load();
-      if (addMin) flash(`+${addMin} dk eklendi`);
+      if (ok && addMin) flash(`+${addMin} dk eklendi`);
     } finally {
       setBusy(false);
     }
@@ -230,17 +234,31 @@ export default function TrayPopover() {
       const now = Date.now();
       const snap5 = 5 * MIN;
       const a = Math.max(+start, Math.floor(blockStartMs / snap5) * snap5);
-      const b = Math.min(+end, Math.max(a + snap5, Math.round(now / snap5) * snap5));
+      const b = Math.min(+end, Math.floor(now / snap5) * snap5);
+      if (b - a < snap5) {
+        flash("En az 5 dk gerekli");
+        return;
+      }
       const existing = (await api.getPlan(start.toISOString(), end.toISOString())).map(fromApi);
+      const existingIds = new Set(existing.map((s) => s.id));
       const next = draw(existing, a, b, cur.project.id, blockNote.trim());
-      if (next.length === existing.length) {
+      const drawn = next.find((s) => !existingIds.has(s.id));
+      if (!drawn) {
         flash("Bu aralık zaten kayıtlı");
         return;
       }
-      await api.savePlan(start.toISOString(), end.toISOString(), next.map(toApi), [
-        { start: new Date(a).toISOString(), end: new Date(b).toISOString(), projectId: cur.project.id },
+      const edited = await api.savePlan(start.toISOString(), end.toISOString(), next.map(toApi), [
+        {
+          start: new Date(drawn.start).toISOString(),
+          end: new Date(drawn.end).toISOString(),
+          projectId: cur.project.id,
+        },
       ]);
-      await api.advanceStickyStart(new Date(b).toISOString()).catch(() => {});
+      await api.labelUndo(edited.undo, `${cur.project.name} blok kaydedildi`).catch(() => {});
+      if (pinned) {
+        await api.advanceStickyStart(new Date(drawn.end).toISOString()).catch(() => {});
+      }
+      if (curSessionKey) setSavedUntil({ key: curSessionKey, ms: drawn.end });
       setBlockNote("");
       setNowMs(Date.now());
       await load();

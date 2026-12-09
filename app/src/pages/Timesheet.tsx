@@ -406,7 +406,12 @@ export default function Timesheet({
   if (!sheet)
     return (
       <Page title="Zaman çizelgesi">
-        <Setup onDone={load} />
+        <Setup
+          onDone={() => {
+            notifyChanged();
+            void load();
+          }}
+        />
       </Page>
     );
   const target = sheet.sheetUrl
@@ -931,7 +936,16 @@ export default function Timesheet({
             />
           )}
           {sheet.projects.length === 0 && (
-            <ProjectsPrompt config={config} sheet={sheet} projects={projects} onSaved={load} onError={setError} />
+            <ProjectsPrompt
+              config={config}
+              sheet={sheet}
+              projects={projects}
+              onSaved={() => {
+                notifyChanged();
+                void load();
+              }}
+              onError={setError}
+            />
           )}
           {dayClosed && (
             <div className="flex items-center gap-2 rounded-xl border border-success/30 bg-success/10 px-4 py-2.5 text-[13px]">

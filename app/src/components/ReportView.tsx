@@ -157,7 +157,7 @@ export default function ReportView(p: Props) {
     let until: string | undefined;
     if (live) {
       const nowDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-      const dayOffset = Math.round((+nowDay - +start) / 86_400_000);
+      const dayOffset = Math.min(fullPrev - 1, Math.max(0, Math.round((+nowDay - +start) / 86_400_000)));
       const prevCut = addDays(prevStart, dayOffset);
       prevCut.setHours(now.getHours(), now.getMinutes(), now.getSeconds(), now.getMilliseconds());
       until = prevCut.toISOString();
@@ -855,7 +855,7 @@ export default function ReportView(p: Props) {
               <Summary
                 report={report}
                 previous={previous}
-                sheet={sheetOf?.key === `${p.start}/${days}` ? sheetOf : null}
+                sheet={!device && sheetOf?.key === `${p.start}/${days}` ? sheetOf : null}
                 tags={tags}
                 days={days}
                 dailyHours={dailyHours}

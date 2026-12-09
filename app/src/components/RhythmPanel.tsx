@@ -24,7 +24,7 @@ function fmtMoney(amount: number, currency: string): string {
 function hourlyRateOf(c: ClientContract | undefined, dayHours: number): number | null {
   if (!c) return null;
   if (c.dailyRate && c.dailyRate > 0) return c.dailyRate / (dayHours || 8);
-  const days = c.totalDays ?? (c.weeklyDays ? c.weeklyDays * 4.33 : null);
+  const days = c.totalDays ?? (c.weeklyDays ? Math.round(c.weeklyDays * 4.33 * 10) / 10 : null);
   if (c.monthlyInvoice && c.monthlyInvoice > 0 && days && days > 0) {
     return c.monthlyInvoice / days / (dayHours || 8);
   }
@@ -90,7 +90,7 @@ export function RhythmPanel({
   const deepPct = rhythm.totalSeconds > 0 ? Math.round((rhythm.deepSeconds / rhythm.totalSeconds) * 100) : 0;
 
   // Toplantı yükü, maliyeti ve Derin Çalışma Koruma Skoru (0..100).
-  const activeMeetings = meetings.filter((m) => !m.ignored);
+  const activeMeetings = meetings.filter((m) => !m.ignored && m.attendance?.status !== "skipped");
   const peakSet = new Set(rhythm.peakHours);
   let meetingSeconds = 0;
   let peakMeetingSeconds = 0;

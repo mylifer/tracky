@@ -10,6 +10,7 @@ import {
   type ClientContract,
   type RhythmReport,
   type Tag,
+  type TrendSeries,
   type Trends as TrendsData,
 } from "../api";
 import { RhythmPanel } from "../components/RhythmPanel";
@@ -19,7 +20,7 @@ import { Button } from "../components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { addDays, formatDate, isoDate, today } from "../lib/dates";
 import { UNCATEGORIZED, clientColor, tagColor } from "../lib/tags";
-import { budgetRatio, budgetState, burnDown, formatDays, weeksLeft } from "../lib/budget";
+import { budgetRatio, budgetState, burnDown, formatDays, monthlyPace, weeksLeft } from "../lib/budget";
 import { cn } from "../lib/utils";
 import { CHANGED, friendlyError, useChanged } from "../lib/feedback";
 import { useLatest } from "../lib/latest";
@@ -36,6 +37,8 @@ type Kind = "projects" | "categories" | "rhythm";
  */
 type TrendsSnapshot = {
   data: TrendsData;
+  /** Takip edilen ham proje serileri (Kategoriler sekmesinde WeeklyTempoCard tutarlı olsun). */
+  rawProjects: TrendSeries[];
   tags: Map<string, Tag>;
   patterns: Map<string, string>;
   targets: Map<string, number>;
@@ -84,6 +87,7 @@ async function fetchTrendsSnapshot(weeks: number, fetchVersion: number): Promise
   for (const r of t.rules) if (r.field === "title" && !first.has(r.tagId)) first.set(r.tagId, r.pattern);
   return {
     data: d,
+    rawProjects: rawTrends.projects,
     tags: nextTags,
     patterns: first,
     targets: nextTargets,
@@ -102,7 +106,12 @@ export function prefetchTrends(weeks = 8): void {
   if (cached && cached.version === trendsVersion && Date.now() - cached.at < TRENDS_FRESH_MS) return;
   const fetchVersion = trendsVersion;
   fetchTrendsSnapshot(weeks, fetchVersion).then(
-    (snap) => trendsCache.set(weeks, snap),
+    (snap) => {
+      const cur = trendsCache.get(weeks);
+      if (fetchVersion === trendsVersion && (!cur || snap.version >= cur.version)) {
+        trendsCache.set(weeks, snap);
+      }
+    },
     () => {},
   );
 }
@@ -118,6 +127,7 @@ export default function Trends({
   const [kind, setKind] = useState<Kind | null>(null);
   const initial = trendsCache.get(weeks);
   const [data, setData] = useState<TrendsData | null>(() => initial?.data ?? null);
+  const [rawProjects, setRawProjects] = useState<TrendSeries[]>(() => initial?.rawProjects ?? []);
   const [tags, setTags] = useState<Map<string, Tag>>(() => initial?.tags ?? new Map());
   // Proje → aranacak sözcük: ilk başlık kuralının deseni (proje adı kuralla aynı olmayabilir).
   const [patterns, setPatterns] = useState<Map<string, string>>(() => initial?.patterns ?? new Map());
@@ -125,6 +135,7 @@ export default function Trends({
   const [targets, setTargets] = useState<Map<string, number>>(() => initial?.targets ?? new Map());
   const [budgets, setBudgets] = useState<Budgets | null>(() => initial?.budgets ?? null);
   const [rhythm, setRhythm] = useState<RhythmReport | null>(() => rhythmCache.get(weeks)?.report ?? null);
+  const [rhythmWeeks, setRhythmWeeks] = useState<number>(() => (rhythmCache.has(weeks) ? weeks : 0));
   const [rhythmMeetings, setRhythmMeetings] = useState<CalendarMeeting[]>(() => rhythmCache.get(weeks)?.meetings ?? []);
   const [contracts, setContracts] = useState<Record<string, ClientContract>>(
     () => rhythmCache.get(weeks)?.contracts ?? {},
@@ -145,6 +156,7 @@ export default function Trends({
     const cached = trendsCache.get(weeks);
     if (cached) {
       setData(cached.data);
+      setRawProjects(cached.rawProjects);
       setTags(cached.tags);
       setPatterns(cached.patterns);
       setTargets(cached.targets);
@@ -176,6 +188,7 @@ export default function Trends({
         for (const r of t.rules) if (r.field === "title" && !first.has(r.tagId)) first.set(r.tagId, r.pattern);
         const snap: TrendsSnapshot = {
           data: d,
+          rawProjects: rawTrends.projects,
           tags: nextTags,
           patterns: first,
           targets: nextTargets,
@@ -190,6 +203,7 @@ export default function Trends({
         setSheet(snap.sheet);
         setTargets(snap.targets);
         setData(snap.data);
+        setRawProjects(snap.rawProjects);
         setTags(snap.tags);
         setBudgets(snap.budgets);
         setClients(snap.clients);
@@ -213,6 +227,7 @@ export default function Trends({
     const cached = rhythmCache.get(weeks);
     if (cached) {
       setRhythm(cached.report);
+      setRhythmWeeks(weeks);
       setRhythmMeetings(cached.meetings);
       setContracts(cached.contracts);
       if (cached.version === trendsVersion && Date.now() - cached.at < TRENDS_FRESH_MS) return;
@@ -230,10 +245,15 @@ export default function Trends({
         if (!live) return;
         rhythmCache.set(weeks, { report: r, meetings: m, contracts: c, version: fetchVersion, at: Date.now() });
         setRhythm(r);
+        setRhythmWeeks(weeks);
         setRhythmMeetings(m);
         setContracts(c);
+        setError(null);
       },
-      () => {},
+      (e) => {
+        if (!live) return;
+        setError(friendlyError(e));
+      },
     );
     return () => {
       live = false;
@@ -274,17 +294,17 @@ export default function Trends({
         <WeeklyTempoCard
           periods={data.periods}
           series={shownKind === "projects" ? data.projects : data.categories}
-          projectSeries={data.projects}
+          projectSeries={shownKind === "projects" ? data.projects : rawProjects}
           tags={tags}
           asHours={shownKind === "projects" && sheet}
         />
       )}
       {shownKind === "rhythm" ? (
         <RhythmPanel
-          rhythm={rhythm}
+          rhythm={rhythmWeeks === weeks ? rhythm : null}
           tags={tags}
           weeks={weeks}
-          meetings={rhythmMeetings}
+          meetings={rhythmWeeks === weeks ? rhythmMeetings : []}
           contracts={contracts}
           links={links}
           dayHours={budgets?.dayHours ?? 8}
@@ -537,20 +557,68 @@ function BurnRow({
 }) {
   const [hover, setHover] = useState<number | null>(null);
   const [simPace, setSimPace] = useState<number | null>(null);
+  const isMonthly = usage.period === "monthly";
+  const ratio = budgetRatio(usage);
+  const remaining = usage.budgetSeconds - usage.usedSeconds;
+  const days = (v: number) => formatDays(Math.abs(v), dayHours);
+  const line = budgetState(usage) === "over" ? "var(--destructive)" : color;
+
+  if (isMonthly) {
+    const usedAg = usage.usedSeconds / ((dayHours || 8) * 3600);
+    const budgetAg = usage.budgetSeconds / ((dayHours || 8) * 3600);
+    const paceInfo = monthlyPace(usedAg, budgetAg);
+    const paceLabel =
+      paceInfo?.status === "over"
+        ? "Aşıldı"
+        : paceInfo?.status === "fast"
+          ? "Hızlı"
+          : paceInfo?.status === "slow"
+            ? "Sakin"
+            : "Dengede";
+    return (
+      <li className="space-y-1.5 px-4 py-2.5">
+        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)_88px_88px] items-center gap-3">
+          <span className="flex min-w-0 items-center gap-2">
+            <i className="size-2 shrink-0 rounded-full" style={{ background: color }} />
+            <span className="min-w-0">
+              <span className="flex items-center gap-1.5">
+                <span className="truncate text-[13px] font-medium">{name}</span>
+                <span className="shrink-0 rounded bg-muted px-1 py-px text-[10px] text-muted-foreground">Aylık</span>
+              </span>
+              <span className="block text-[11px] text-muted-foreground tabular">
+                {days(usage.usedSeconds)} / {days(usage.budgetSeconds)} ag · %{Math.round(ratio * 100)}
+              </span>
+            </span>
+          </span>
+          <div className="space-y-1">
+            <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+              <div
+                className="h-full rounded-full transition-all"
+                style={{ width: `${Math.min(100, Math.max(ratio > 0 ? 3 : 0, ratio * 100))}%`, background: line }}
+              />
+            </div>
+            {paceInfo && <p className="truncate text-[11px] text-muted-foreground">{paceInfo.message}</p>}
+          </div>
+          <span className={cn("text-right text-[13px] tabular", remaining < 0 && "text-destructive")}>
+            {remaining < 0 ? `−${days(remaining)}` : days(remaining)} ag
+          </span>
+          <span className="text-right text-[13px] text-muted-foreground">{paceLabel}</span>
+        </div>
+      </li>
+    );
+  }
+
   const points = burnDown(usage.budgetSeconds, usage.usedSeconds, weekly);
-  const remaining = points[points.length - 1];
   const top = Math.max(usage.budgetSeconds, ...points);
   const bottom = Math.min(0, ...points);
   const y = (v: number) => 34 - ((v - bottom) / Math.max(1, top - bottom)) * 32;
   const x = (i: number) => (i / Math.max(1, points.length - 1)) * 100;
-  const line = budgetState(usage) === "over" ? "var(--destructive)" : color;
   const left = weeksLeft(remaining, weekly);
   const remainingDays = Math.max(0, remaining / (dayHours * 3600));
   const actualPace = left && left > 0 ? Math.min(5, Math.max(0.25, Math.round((remainingDays / left) * 4) / 4)) : 1;
   const pace = simPace ?? actualPace;
   const simWeeks = remainingDays > 0 && pace > 0 ? remainingDays / pace : null;
   const finishDate = simWeeks !== null ? formatDate(addDays(today(), Math.round(simWeeks * 7))) : null;
-  const days = (v: number) => formatDays(Math.abs(v), dayHours);
   const status = (v: number) => `${days(v)} ag ${v < 0 ? "aşıldı" : "kaldı"}`;
   // Nokta 0 dönemin başı, i. nokta (i-1). haftanın sonu; son nokta şimdi.
   const pointLabel = (i: number) =>

@@ -607,6 +607,13 @@ impl Calendar {
                         .checked_add_signed(Duration::seconds(zone.offset_at(guess).into()))
                         .unwrap_or(guess)
                 }
+                None if matches!(
+                    tz.to_ascii_uppercase().as_str(),
+                    "UTC" | "ETC/UTC" | "GMT" | "ETC/GMT" | "Z"
+                ) =>
+                {
+                    at.naive_utc()
+                }
                 None => at.with_timezone(&Local).naive_local(),
             },
         }
