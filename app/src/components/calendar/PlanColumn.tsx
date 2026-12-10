@@ -6,6 +6,7 @@ import { addDays, formatTime, fromWallMs, isoDate } from "../../lib/dates";
 import { CHANGED, friendlyError, toast, undoable, UNDONE, useChanged } from "../../lib/feedback";
 import { useLatest } from "../../lib/latest";
 import { buildModel, relabel } from "../../lib/learn";
+import { routeWindowByMicroProjects } from "../../lib/microProjects";
 import {
   PLAN_DEFAULTS,
   type Slot,
@@ -272,10 +273,25 @@ export function usePlan(from: Date, windows: WindowSpan[], meetings: CalendarMee
     const beforeDismissed = dismissed;
     setSuggesting(true);
     try {
-      const examples = await api.getPlanExamples(HISTORY_DAYS).catch(() => []);
+      const [examples, allMicro, taxonomy] = await Promise.all([
+        api.getPlanExamples(HISTORY_DAYS).catch(() => []),
+        api.microProjects().catch(() => ({})),
+        api.taxonomy().catch(() => null),
+      ]);
       if (dayRef.current !== origDay) return;
+      const projectNames = new Map<string, string>();
+      for (const t of taxonomy?.tags ?? []) {
+        if (t.kind === "project") projectNames.set(t.id, t.name);
+      }
       const model = buildModel(examples);
-      const { windows: labeled, guessed, names } = relabel(model, windows);
+      const {
+        windows: labeled,
+        guessed,
+        names,
+      } = relabel(model, windows, (w) => {
+        const hit = routeWindowByMicroProjects(w.title, allMicro, projectNames);
+        return hit ? { projectId: hit.projectId, note: hit.microName } : null;
+      });
       // Boş saatlere denk gelen, daha önce gizlenmiş katılınan/aktif takvim etkinliklerini de geri getir.
       const freshMeetings = meetingSlots(meetings ?? [], dayStart, dayEnd, confirmed, new Set());
       const restoredKeys = new Set(freshMeetings.map((m) => m.meeting).filter((k): k is string => !!k));

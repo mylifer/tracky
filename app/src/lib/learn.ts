@@ -96,21 +96,31 @@ export function guess(m: Model, appName: string, title: string): Guess | null {
 
 /**
  * Pencereleri modelin tahminiyle yeniden etiketler: tahmin varsa projesi tahminin projesi,
- * başlığı tahminin adı olur (aynı ada giden pencereler tek iş sayılır). Tahmin yoksa pencere
- * olduğu gibi kalır (kuralların verdiği proje).
+ * başlığı tahminin adı olur (aynı ada giden pencereler tek iş sayılır). Geçmiş tahmini yoksa
+ * isteğe bağlı `fallback` (ör. alt proje eşleştiricisi) projesiz ya da aynı projedeki pencereyi
+ * ilgili projeye ve alt proje adına yönlendirir.
  */
 export function relabel(
   m: Model,
   windows: WindowSpan[],
+  fallback?: (w: WindowSpan) => Guess | null,
 ): { windows: WindowSpan[]; guessed: number; names: Set<string> } {
   let guessed = 0;
   const names = new Set<string>();
   const out = windows.map((w) => {
     const g = guess(m, w.appName, w.title);
-    if (!g) return w;
-    guessed++;
-    if (g.note) names.add(g.note);
-    return { ...w, projectId: g.projectId, title: g.note || w.title };
+    if (g) {
+      guessed++;
+      if (g.note) names.add(g.note);
+      return { ...w, projectId: g.projectId, title: g.note || w.title };
+    }
+    const fb = fallback?.(w);
+    if (fb && (!w.projectId || w.projectId === fb.projectId)) {
+      guessed++;
+      if (fb.note) names.add(fb.note);
+      return { ...w, projectId: fb.projectId, title: fb.note || w.title };
+    }
+    return w;
   });
   return { windows: out, guessed, names };
 }

@@ -1,11 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { MicroProject, PlanBlock } from "../api";
+import { buildModel, relabel } from "./learn";
 import {
   aggregateMicroProjects,
+  analyzeMicroProjects,
+  applyAllSmartRecommendations,
+  applyExistingMerge,
   buildMicroSeries,
   matchMicroProject,
   mergeSuggestionsIntoExisting,
   mergeSuggestionsIntoNew,
+  routeWindowByMicroProjects,
   suggestMicroProjects,
 } from "./microProjects";
 
@@ -163,5 +168,170 @@ describe("microProjects", () => {
     const updated = mergeSuggestionsIntoExisting(MICRO, "m2", [selected[1], selected[2]]);
     const sd = updated.find((m) => m.id === "m2")!;
     expect(sd.keywords).toEqual(["sd", "Sahil Defter", "SD Ana Ekran"]);
+  });
+
+  it("smartly matches acronyms, parent-stripped cores, compact spacing, typos, and Turkish suffixes", () => {
+    const existing: MicroProject[] = [
+      { id: "c1", name: "Tulpara Checkout", keywords: [], color: 1 },
+      { id: "c2", name: "Sahil Defter App", keywords: [], color: 2 },
+      { id: "c3", name: "Tulpara Onboarding", keywords: [], color: 3 },
+      { id: "c4", name: "Tulpara Pitchdeck", keywords: [], color: 4 },
+      { id: "c5", name: "Dinner Experience", keywords: [], color: 5 },
+    ];
+    // Kısaltma eşleşmesi ("SD App" -> "Sahil Defter App", "DX" -> "Dinner Experience")
+    expect(matchMicroProject("SD App Subpages Uı/UX", existing, "Tulpara")?.id).toBe("c2");
+    expect(matchMicroProject("Toya.com.tr SD App Page UI/UX", existing, "Tulpara")?.id).toBe("c2");
+    expect(matchMicroProject("SD APP Ana Ekran // UX Gösterimi", existing, "Tulpara")?.id).toBe("c2");
+    expect(matchMicroProject("SD App Subpages Onboarding", existing, "Tulpara")?.id).toBe("c2");
+    expect(matchMicroProject("DX Paid Features UI/UX", existing, "Tulpara")?.id).toBe("c5");
+    // Ana proje öneki temizleme ("Tulpara Onboarding" <-> "Onboarding UI/UX", "Tulpara Checkout" <-> "Checkout Faz 1")
+    expect(matchMicroProject("Onboarding UI/UX", existing, "Tulpara")?.id).toBe("c3");
+    expect(matchMicroProject("Checkout Faz 1", existing, "Tulpara")?.id).toBe("c1");
+    // Boşluk/tire duyarsız ("Pitch Deck" <-> "Pitchdeck")
+    expect(matchMicroProject("KVP Pitch Deck Design", existing, "Tulpara")?.id).toBe("c4");
+    expect(matchMicroProject("Tulpara KVP // Pitch Deck Review", existing, "Tulpara")?.id).toBe("c4");
+    // Yazım hatası ve Türkçe ek toleransı
+    expect(matchMicroProject("Yatırımcı Pitchdek güncelleme", existing, "Tulpara")?.id).toBe("c4");
+    expect(matchMicroProject("Pitchdeck'i revize et", existing, "Tulpara")?.id).toBe("c4");
+    // Kısa kısaltmalar sözcük sınırı olmadan sahte eşleşmemeli
+    expect(matchMicroProject("USD fatura kontrolü", existing, "Tulpara")).toBeNull();
+  });
+
+  it("auto-clusters similar unmatched notes, filters ceremony noise, and detects co-occurring absorptions", () => {
+    const existing: MicroProject[] = [{ id: "p1", name: "Tulpara Pitchdeck", keywords: ["Pitchdeck"], color: 1 }];
+    const blocks: PlanBlock[] = [
+      // "KVP" geçmişte Tulpara Pitchdeck ile birlikte geçiyor -> co-occurrence öğrenmeli
+      blk("1", "2026-12-01T09:00:00Z", "2026-12-01T11:00:00Z", "Tulpara KVP Pitchdeck Design"),
+      blk("2", "2026-12-02T09:00:00Z", "2026-12-02T11:00:00Z", "KVP Pitch Deck Design"),
+      blk("3", "2026-12-03T09:00:00Z", "2026-12-03T11:00:00Z", "Pitchdeck // KVP PRODUCT SESSION"),
+      // Eşleşmeyen "Tulpara KVP" bloğu -> Tulpara Pitchdeck'e katılmalı
+      blk("4", "2026-12-04T09:00:00Z", "2026-12-04T11:00:00Z", "Tulpara KVP"),
+      // Benzer yeni başlıklar tek kümede birleşmeli ("Sahil Defter App" + "SD App Subpages Uı/UX")
+      blk("5", "2026-12-05T09:00:00Z", "2026-12-05T11:00:00Z", "Sahil Defter App UI/UX"),
+      blk("6", "2026-12-05T11:00:00Z", "2026-12-05T12:00:00Z", "SD App Subpages Uı/UX"),
+      // Rutin toplantı ve tarayıcı sekme gürültüsü elenmeli
+      blk("7", "2026-12-06T09:00:00Z", "2026-12-06T11:00:00Z", "Fri Plan check & Weekly delivery plan"),
+      blk("8", "2026-12-06T11:00:00Z", "2026-12-06T12:00:00Z", "1:1 - KB"),
+      blk("9", "2026-12-06T12:00:00Z", "2026-12-06T13:10:00Z", "H3600P V9 — Kaan"),
+      // Projesiz onaylı blok Tulpara Pitchdeck ile eşleşiyor -> unassignedTransfers'ta çıkmalı
+      {
+        id: "u1",
+        start: "2026-12-08T10:00:00Z",
+        end: "2026-12-08T11:30:00Z",
+        projectId: null,
+        note: "Tulpara Pitch Deck revizyonu",
+      },
+    ];
+
+    const analysis = analyzeMicroProjects(blocks, "tulpara", existing, [], "Tulpara");
+    // Co-occurrence tespiti: Tulpara KVP -> Tulpara Pitchdeck
+    expect(analysis.absorbSuggestions).toHaveLength(1);
+    expect(analysis.absorbSuggestions[0]).toMatchObject({
+      targetId: "p1",
+      targetName: "Tulpara Pitchdeck",
+      keywordsToAdd: ["KVP"],
+    });
+    // Yeni küme: Sahil Defter App + SD App tek kümede otomatik birleşti; gürültü elendi
+    expect(analysis.newClusters).toHaveLength(1);
+    expect(analysis.newClusters[0]).toMatchObject({
+      name: "Sahil Defter App",
+      seconds: 3 * 3600,
+      blockCount: 2,
+      mergedLabels: ["Sahil Defter App", "SD App"],
+    });
+    // Projesiz blok aktarımı tespit edildi
+    expect(analysis.unassignedTransfers).toHaveLength(1);
+    expect(analysis.unassignedTransfers[0]).toMatchObject({
+      blockId: "u1",
+      matchedMicroId: "p1",
+      matchedMicroName: "Tulpara Pitchdeck",
+    });
+  });
+
+  it("detects overlapping existing micro-projects and applies all smart recommendations in one pass", () => {
+    const messyExisting: MicroProject[] = [
+      { id: "e1", name: "Tulpara Checkout", keywords: [], color: 1 },
+      { id: "e2", name: "Checkout", keywords: ["kasa"], color: 2 },
+      { id: "e3", name: "Sahil Defter App", keywords: [], color: 3 },
+      { id: "e4", name: "SD App", keywords: ["ana ekran"], color: 4 },
+    ];
+    const blocks = [
+      blk("1", "2026-12-08T09:00:00Z", "2026-12-08T12:00:00Z", "Tulpara Checkout UI/UX"),
+      blk("2", "2026-12-08T13:00:00Z", "2026-12-08T15:00:00Z", "Sahil Defter App UI/UX"),
+      blk("3", "2026-12-08T15:00:00Z", "2026-12-08T16:30:00Z", "Price Calculator UI/UX"),
+    ];
+
+    const analysis = analyzeMicroProjects(blocks, "tulpara", messyExisting, [], "Tulpara");
+    expect(analysis.existingMerges).toHaveLength(2);
+
+    const mergedOnce = applyExistingMerge(messyExisting, analysis.existingMerges[0]);
+    expect(mergedOnce).toHaveLength(3);
+
+    let seq = 0;
+    const applied = applyAllSmartRecommendations(
+      messyExisting,
+      analysis,
+      () => 5,
+      () => `new-${++seq}`,
+    );
+    expect(applied.map((m) => m.name)).toEqual(["Tulpara Checkout", "Sahil Defter App", "Price Calculator"]);
+    expect(applied[0].keywords).toEqual(expect.arrayContaining(["Checkout", "kasa"]));
+    expect(applied[1].keywords).toEqual(expect.arrayContaining(["SD App", "ana ekran"]));
+  });
+
+  it("routes new windows to parent projects and clean micro-project labels via relabel fallback", () => {
+    const allMicro: Record<string, MicroProject[]> = {
+      tulpara: [
+        { id: "m1", name: "Tulpara Checkout", keywords: ["Checkout"], color: 1 },
+        { id: "m2", name: "Sahil Defter App", keywords: [], color: 2 },
+      ],
+    };
+    const projectNames = new Map([["tulpara", "Tulpara"]]);
+
+    expect(routeWindowByMicroProjects("Figma — SD App Subpages v3", allMicro, projectNames)).toEqual({
+      projectId: "tulpara",
+      microName: "Sahil Defter App",
+    });
+    expect(routeWindowByMicroProjects("Tulpara Checkout Payment Flow", allMicro, projectNames)).toEqual({
+      projectId: "tulpara",
+      microName: "Tulpara Checkout",
+    });
+    expect(routeWindowByMicroProjects("Random news article", allMicro, projectNames)).toBeNull();
+
+    const emptyModel = buildModel([]);
+    const { windows, guessed, names } = relabel(
+      emptyModel,
+      [
+        {
+          start: "2026-12-10T09:00:00Z",
+          end: "2026-12-10T10:00:00Z",
+          appId: "com.figma.Desktop",
+          appName: "Figma",
+          title: "SD App Subpages v3 – Figma",
+          categoryId: null,
+          projectId: null,
+          domain: null,
+        },
+        {
+          // Başka bir projeye kural ile atanmış pencereyi bozmamalı
+          start: "2026-12-10T10:00:00Z",
+          end: "2026-12-10T11:00:00Z",
+          appId: "com.figma.Desktop",
+          appName: "Figma",
+          title: "Tulpara Checkout notes",
+          categoryId: null,
+          projectId: "other-project",
+          domain: null,
+        },
+      ],
+      (w) => {
+        const hit = routeWindowByMicroProjects(w.title, allMicro, projectNames);
+        return hit ? { projectId: hit.projectId, note: hit.microName } : null;
+      },
+    );
+    expect(guessed).toBe(1);
+    expect(windows[0]).toMatchObject({ projectId: "tulpara", title: "Sahil Defter App" });
+    expect(windows[1]).toMatchObject({ projectId: "other-project", title: "Tulpara Checkout notes" });
+    expect(names.has("Sahil Defter App")).toBe(true);
   });
 });
