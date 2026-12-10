@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { Activity, TrendingDown, TrendingUp } from "lucide-react";
 import { formatDuration, type Tag, type TrendSeries } from "../api";
 import { formatHours } from "../lib/insights";
+import { useAnimatedNumber } from "../lib/motion";
 import { cn } from "../lib/utils";
 import { computeWeeklyTempo } from "../lib/weeklyTempo";
 
@@ -30,6 +31,9 @@ export function WeeklyTempoCard({
     () => computeWeeklyTempo(periods, series, tags, new Date(), asHours, projectSeries ?? series),
     [periods, series, projectSeries, tags, asHours],
   );
+  const animCur = useAnimatedNumber(tempo?.currentSeconds ?? 0);
+  const animExp = useAnimatedNumber(tempo?.expectedByNowSeconds ?? 0);
+  const animDelta = useAnimatedNumber(tempo?.deltaSeconds ?? 0);
 
   if (!tempo) return null;
 
@@ -121,7 +125,7 @@ export function WeeklyTempoCard({
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
         <div className="rounded-lg border bg-background/60 p-3">
           <div className="text-[11px] text-muted-foreground">Bu hafta ({tempo.dayLabel} itibarıyla)</div>
-          <div className="mt-1 text-xl font-bold tracking-tight tabular">{fmt(tempo.currentSeconds)}</div>
+          <div className="mt-1 text-xl font-bold tracking-tight tabular">{fmt(Math.round(animCur))}</div>
           <div className="mt-1 text-[11px] text-muted-foreground tabular">
             {tempo.progress < 0.98
               ? tempo.currentSeconds > 0
@@ -135,7 +139,7 @@ export function WeeklyTempoCard({
 
         <div className="rounded-lg border bg-background/60 p-3">
           <div className="text-[11px] text-muted-foreground">Normalde {tempo.dayLabel} itibarıyla</div>
-          <div className="mt-1 text-xl font-bold tracking-tight tabular">{fmt(tempo.expectedByNowSeconds)}</div>
+          <div className="mt-1 text-xl font-bold tracking-tight tabular">{fmt(Math.round(animExp))}</div>
           <div className="mt-1 text-[11px] text-muted-foreground tabular">
             Haftalık ortalaman {fmt(tempo.averageSeconds)}/hf
           </div>
@@ -144,7 +148,7 @@ export function WeeklyTempoCard({
         <div className={cn("rounded-lg border p-3", toneCard)}>
           <div className={cn("text-[11px] font-medium", toneText)}>Tempo farkı</div>
           <div className={cn("mt-1 text-xl font-bold tracking-tight tabular", toneText)}>
-            {fmtSigned(tempo.deltaSeconds)}
+            {fmtSigned(Math.round(animDelta))}
           </div>
           <div className={cn("mt-1 text-[11px] font-medium", toneText)}>
             {tempo.status === "steady"
@@ -174,7 +178,10 @@ export function WeeklyTempoCard({
                   </div>
                   <div className="h-2 overflow-hidden rounded-full bg-muted">
                     <div
-                      className={cn("h-full rounded-full transition-all", pos ? "bg-emerald-500" : "bg-amber-500")}
+                      className={cn(
+                        "bar-grow-x h-full rounded-full transition-[width] duration-500 ease-[var(--ease-out-expo)]",
+                        pos ? "bg-emerald-500" : "bg-amber-500",
+                      )}
                       style={{ width: `${widthPct}%` }}
                     />
                   </div>

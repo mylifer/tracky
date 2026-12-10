@@ -287,13 +287,18 @@ function NavItem({
       aria-description={label && badge ? `${badgeTitle ?? "rozet"}: ${badge}` : undefined}
       title={label}
       className={cn(
-        "group/nav relative flex h-7 w-full items-center gap-2 rounded-md px-2 text-[13px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:transition-colors",
+        "group/nav relative flex h-7 w-full items-center gap-2 rounded-md px-2 text-[13px] transition-[color,background-color,transform] duration-150 outline-none active:scale-[0.985] focus-visible:ring-2 focus-visible:ring-ring/50 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:transition-colors",
         active
           ? "bg-sidebar-accent font-medium [&_svg]:text-primary"
           : "hover:bg-sidebar-accent/50 [&_svg]:text-muted-foreground hover:[&_svg]:text-foreground/80",
       )}
     >
-      {active && <span className="absolute top-1.5 bottom-1.5 left-0 w-[3px] rounded-full bg-primary" aria-hidden />}
+      {active && (
+        <span
+          className="nav-indicator absolute top-1.5 bottom-1.5 left-0 w-[3px] rounded-full bg-primary"
+          aria-hidden
+        />
+      )}
       {icon}
       {/* Dar kenar çubuğunda ad tek satırda kalır, sığmazsa kısalır (iki satıra bölünüp ortalanmaz). */}
       <span className="min-w-0 flex-1 truncate text-left">{children}</span>

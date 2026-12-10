@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Check, ChevronRight, Inbox, TrendingDown, TrendingUp } from "lucide-react";
 import type { CategoryLimit, ProjectGoal, Report, Tag, Taxonomy } from "../api";
 import { api, formatDuration } from "../api";
+import { useAnimatedNumber, useMountedFrame } from "../lib/motion";
 import { clientColor, NO_CLIENT, UNASSIGNED, UNCATEGORIZED, tagColor } from "../lib/tags";
 import { cn } from "../lib/utils";
 
@@ -54,6 +55,7 @@ export default function Summary({
   const f = report.work;
   const target = dailyHours * 3600 * activeDays(report, days);
   const main = sheet ? sheet.cur : report.totalSeconds;
+  const animatedMain = useAnimatedNumber(main);
   const ratio = target ? main / target : 0;
   const breakSecs = f.breakSeconds;
 
@@ -67,7 +69,7 @@ export default function Summary({
             <div className="min-w-0">
               <Label>{sheet ? "Çizelgede" : "Çalışma süresi"}</Label>
               <div className="mt-1 text-[28px] leading-none font-semibold tracking-tight tabular">
-                {sheet ? formatHours(sheet.cur) : formatDuration(report.totalSeconds)}
+                {sheet ? formatHours(animatedMain) : formatDuration(Math.round(animatedMain))}
               </div>
               <Delta
                 now={main}
@@ -137,9 +139,12 @@ export default function Summary({
 
 /** Hedefe ulaşma halkası: kum gradyanı, hedef dolunca yeşil. */
 export function GoalRing({ ratio, target }: { ratio: number; target: number }) {
+  const ready = useMountedFrame();
+  const pct = useAnimatedNumber(Math.round(ratio * 100), 600);
   const r = 26;
   const c = 2 * Math.PI * r;
   const done = ratio >= 1;
+  const shownRatio = ready ? Math.min(1, Math.max(0, ratio)) : 0;
   return (
     <div className="relative grid size-[68px] shrink-0 place-items-center" title={`Hedef: ${formatDuration(target)}`}>
       <svg viewBox="0 0 68 68" className="absolute inset-0 -rotate-90" aria-hidden>
@@ -159,12 +164,12 @@ export function GoalRing({ ratio, target }: { ratio: number; target: number }) {
           strokeWidth="6"
           strokeLinecap="round"
           strokeDasharray={c}
-          strokeDashoffset={c * (1 - Math.min(1, ratio))}
-          className="transition-[stroke-dashoffset] duration-700 ease-out"
+          strokeDashoffset={c * (1 - shownRatio)}
+          className="transition-[stroke-dashoffset,stroke] duration-700 ease-[var(--ease-out-expo)]"
         />
       </svg>
       <div className="text-center leading-none">
-        <div className="text-[13px] font-semibold tabular">%{Math.round(ratio * 100)}</div>
+        <div className="text-[13px] font-semibold tabular">%{Math.round(pct)}</div>
         <div className="mt-0.5 text-[9px] text-muted-foreground">hedef</div>
       </div>
     </div>
@@ -247,6 +252,7 @@ type Tab = "categories" | "projects" | "clients" | "apps";
 
 function BreakdownCard({ report, tags }: { report: Report; tags: Map<string, Tag> }) {
   const [tab, setTab] = useState<Tab>("categories");
+  const [hoverKey, setHoverKey] = useState<string | null>(null);
   // Müşteriler raporda yok; projelerin müşterisi buradan alınır, süre müşteriye göre toplanır.
   const [taxonomy, setTaxonomy] = useState<Taxonomy | null>(null);
   useEffect(() => {
@@ -309,11 +315,23 @@ function BreakdownCard({ report, tags }: { report: Report; tags: Map<string, Tag
         ) : items.length === 0 ? (
           <p className="py-2 text-xs text-muted-foreground">Kayıt yok.</p>
         ) : (
-          <div className="flex items-center gap-4">
-            <Donut parts={donut.map((d) => ({ value: d.secs, color: d.color }))} />
+          <div className="flex items-center gap-4" onMouseLeave={() => setHoverKey(null)}>
+            <Donut
+              parts={donut.map((d) => ({ key: d.key, value: d.secs, color: d.color }))}
+              activeKey={hoverKey}
+              onHover={setHoverKey}
+            />
             <ul className="min-w-0 flex-1 space-y-1.5">
               {donut.map((d) => (
-                <li key={d.key} className="flex items-center gap-2 text-xs">
+                <li
+                  key={d.key}
+                  onMouseEnter={() => setHoverKey(d.key)}
+                  className={cn(
+                    "flex items-center gap-2 rounded-sm px-1 -mx-1 py-0.5 text-xs transition-opacity duration-150",
+                    hoverKey && hoverKey !== d.key && "opacity-40",
+                    hoverKey === d.key && "bg-muted/60",
+                  )}
+                >
                   <i className="size-2 shrink-0 rounded-full" style={{ background: d.color }} />
                   <span className="min-w-0 flex-1 truncate">{d.name}</span>
                   <span className="text-muted-foreground tabular">{formatDuration(d.secs)}</span>
@@ -345,31 +363,53 @@ function byClient(report: Report, taxonomy: Taxonomy | null) {
     .sort((a, b) => (a.key === "none" ? 1 : b.key === "none" ? -1 : b.secs - a.secs));
 }
 
-/** Halka grafik; dilimler arasında küçük boşluk. */
-function Donut({ parts, size = 84 }: { parts: { value: number; color: string }[]; size?: number }) {
+/** Halka grafik; dilimler arasında küçük boşluk, üzerine gelince odaklanır. */
+function Donut({
+  parts,
+  size = 84,
+  activeKey = null,
+  onHover,
+}: {
+  parts: { key: string; value: number; color: string }[];
+  size?: number;
+  activeKey?: string | null;
+  onHover?: (key: string | null) => void;
+}) {
+  const ready = useMountedFrame();
   const total = parts.reduce((s, p) => s + p.value, 0) || 1;
   const stroke = 10;
-  const r = size / 2 - stroke / 2 - 1;
+  const r = size / 2 - stroke / 2 - 2;
   const c = 2 * Math.PI * r;
   const gap = parts.length > 1 ? 2.5 : 0;
   let offset = 0;
   return (
-    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="shrink-0" aria-hidden="true">
+    <svg
+      width={size}
+      height={size}
+      viewBox={`0 0 ${size} ${size}`}
+      className="shrink-0 overflow-visible"
+      aria-hidden="true"
+    >
       <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--muted)" strokeWidth={stroke} />
-      {parts.map((p, i) => {
-        const len = Math.max(0, (p.value / total) * c - gap);
+      {parts.map((p) => {
+        const len = ready ? Math.max(0, (p.value / total) * c - gap) : 0;
+        const active = activeKey === p.key;
+        const dimmed = activeKey !== null && !active;
         const el = (
           <circle
-            key={i}
+            key={p.key}
             cx={size / 2}
             cy={size / 2}
             r={r}
             fill="none"
             stroke={p.color}
-            strokeWidth={stroke}
+            strokeWidth={active ? stroke + 2.5 : stroke}
             strokeDasharray={`${len} ${c - len}`}
             strokeDashoffset={-offset}
+            opacity={dimmed ? 0.35 : 1}
             transform={`rotate(-90 ${size / 2} ${size / 2})`}
+            onMouseEnter={() => onHover?.(p.key)}
+            className="transition-[stroke-dasharray,stroke-dashoffset,stroke-width,opacity] duration-500 ease-[var(--ease-out-expo)]"
           />
         );
         offset += (p.value / total) * c;
@@ -436,7 +476,7 @@ function ProjectGoalsCard({ report, tags, goals }: { report: Report; tags: Map<s
                 </div>
                 <div className="h-1.5 overflow-hidden rounded-full bg-muted">
                   <div
-                    className="h-full rounded-full"
+                    className="bar-grow-x h-full rounded-full transition-[width] duration-500 ease-[var(--ease-out-expo)]"
                     style={{ width: `${Math.min(100, ratio * 100)}%`, background: tagColor(tag) }}
                   />
                 </div>
@@ -478,7 +518,7 @@ function LimitsCard({ report, tags, limits }: { report: Report; tags: Map<string
                 </div>
                 <div className="h-1.5 overflow-hidden rounded-full bg-muted">
                   <div
-                    className="h-full rounded-full"
+                    className="bar-grow-x h-full rounded-full transition-[width] duration-500 ease-[var(--ease-out-expo)]"
                     style={{
                       width: `${Math.min(100, ratio * 100)}%`,
                       background: ratio >= 1 ? "var(--destructive)" : tagColor(tag),

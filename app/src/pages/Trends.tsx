@@ -444,11 +444,16 @@ function Row({
           >
             <span
               className={cn(
-                "block w-full rounded-t-[3px] transition-opacity",
+                "bar-grow-y block w-full rounded-t-[3px] transition-[height,opacity,transform] duration-200 ease-out",
                 i === last && "opacity-45",
-                hover !== null && hover !== i && "opacity-35",
+                hover !== null && hover !== i && "opacity-30",
+                hover === i && "scale-y-[1.06] brightness-110",
               )}
-              style={{ height: v ? `${Math.max(6, (v / max) * 100)}%` : 0, background: color }}
+              style={{
+                height: v ? `${Math.max(6, (v / max) * 100)}%` : 0,
+                background: color,
+                animationDelay: `${Math.min(i * 15, 160)}ms`,
+              }}
             />
           </span>
         ))}
@@ -593,7 +598,7 @@ function BurnRow({
           <div className="space-y-1">
             <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
               <div
-                className="h-full rounded-full transition-all"
+                className="bar-grow-x h-full rounded-full transition-[width] duration-500 ease-[var(--ease-out-expo)]"
                 style={{ width: `${Math.min(100, Math.max(ratio > 0 ? 3 : 0, ratio * 100))}%`, background: line }}
               />
             </div>
@@ -654,17 +659,19 @@ function BurnRow({
             )}
             <polyline
               points={points.map((v, i) => `${x(i)},${y(v)}`).join(" ")}
+              pathLength={1}
               fill="none"
               stroke={line}
               strokeWidth={2}
               strokeLinejoin="round"
               strokeLinecap="round"
               vectorEffect="non-scaling-stroke"
+              className="line-draw"
             />
           </svg>
           {hover !== null && (
             <i
-              className="pointer-events-none absolute size-2 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-card"
+              className="pointer-events-none absolute size-2 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-card transition-[left,top] duration-100 ease-out"
               style={{ left: `${x(hover)}%`, top: `${(y(points[hover]) / 36) * 100}%`, background: line }}
             />
           )}

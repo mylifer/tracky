@@ -46,6 +46,8 @@
   --brand-soft: rgb(242 180 95 / 0.14);
   --shadow-card: 0 1px 2px rgb(0 0 0 / 0.04), 0 1px 1px rgb(0 0 0 / 0.02);
   --shadow-raised: 0 8px 24px -8px rgb(0 0 0 / 0.12), 0 2px 6px -2px rgb(0 0 0 / 0.06);
+  --ease-out-expo: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.36, 0.64, 1);
 
   --c0: #a1a1a6;
   --c1: #007aff;
@@ -271,15 +273,119 @@
   }
 }
 
-/* Sayfa değişince içerik yumuşakça gelir. */
+/* Sayfa değişince içerik yumuşakça gelir (`forwards` kullanılmaz: bitince `position: sticky` bozulmaz). */
 @utility page-enter {
-  animation: kum-page-enter 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: kum-page-enter 260ms var(--ease-out-expo) backwards;
 }
 
 @keyframes kum-page-enter {
   from {
     opacity: 0;
-    transform: translateY(4px);
+    transform: translateY(6px);
+  }
+}
+
+/* Kartlar için hafif kademeli giriş (`--stagger` gecikmesiyle). */
+@utility card-enter {
+  animation: kum-card-enter 320ms var(--ease-out-expo) backwards;
+}
+
+@keyframes kum-card-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+/* Çubuk grafiklerin alttan yukarı akıcı yükselişi. */
+@utility bar-grow-y {
+  transform-box: fill-box;
+  transform-origin: bottom;
+  animation: kum-bar-y 460ms var(--ease-out-expo) backwards;
+}
+
+@keyframes kum-bar-y {
+  from {
+    transform: scaleY(0);
+    opacity: 0.4;
+  }
+}
+
+/* Yatay ilerleme ve pay çubuklarının soldan sağa akışı. */
+@utility bar-grow-x {
+  transform-origin: left;
+  animation: kum-bar-x 460ms var(--ease-out-expo) backwards;
+}
+
+@keyframes kum-bar-x {
+  from {
+    transform: scaleX(0);
+    opacity: 0.5;
+  }
+}
+
+/* Çizgi grafiklerinin (`pathLength="1"`) sol uçtan sağa çizilmesi. */
+@utility line-draw {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+  animation: kum-line-draw 680ms var(--ease-out-expo) backwards;
+}
+
+@keyframes kum-line-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+}
+
+/* Alan dolgularının çizgi çizilirken yumuşakça belirmesi. */
+@utility area-fade {
+  animation: kum-area-fade 560ms ease-out 100ms backwards;
+}
+
+@keyframes kum-area-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+/* Grafik ipucu kutusu: mikro sıçramalı görünüm. */
+@utility tip-pop {
+  animation: kum-tip-pop 140ms var(--ease-out-expo) backwards;
+}
+
+@keyframes kum-tip-pop {
+  from {
+    opacity: 0;
+    transform: translateY(3px) scale(0.97);
+  }
+}
+
+/* Tıklanabilir kartlarda hafif dokunsal yükselme. */
+@utility interactive-card {
+  transition:
+    transform 180ms var(--ease-out-expo),
+    border-color 180ms ease,
+    box-shadow 180ms ease,
+    background-color 180ms ease;
+  &:hover {
+    transform: translateY(-1px);
+    box-shadow: var(--shadow-raised);
+  }
+  &:active {
+    transform: translateY(0) scale(0.995);
+  }
+}
+
+/* Kenar çubuğundaki aktif sekme çizgisinin yaylı belirmesi. */
+@utility nav-indicator {
+  transform-origin: center;
+  animation: kum-nav-ind 220ms var(--ease-spring) backwards;
+}
+
+@keyframes kum-nav-ind {
+  from {
+    transform: scaleY(0.2);
+    opacity: 0;
   }
 }
 

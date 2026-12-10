@@ -38,6 +38,7 @@ import { budgetRatio, budgetState, formatDays, monthlyPace } from "../lib/budget
 import { addDays, formatTime, isoDate, parseIsoDate, startOfWeek, today } from "../lib/dates";
 import { friendlyError, useChanged } from "../lib/feedback";
 import { useLatest } from "../lib/latest";
+import { useAnimatedNumber } from "../lib/motion";
 import { tagColor, tagMap, UNASSIGNED } from "../lib/tags";
 import { UNASSIGNED_MIN } from "../lib/timesheet";
 import { useTauriEvent } from "../lib/useTauriEvent";
@@ -170,7 +171,7 @@ export default function Today({ tracking, onTogglePause, onOpenDay, onReview, on
           <CalendarDays /> Takvimde aç
         </Button>
       </Toolbar>
-      <div className="@container flex-1 overflow-y-auto px-5 pb-6">
+      <div className="page-enter @container flex-1 overflow-y-auto px-5 pb-6">
         {error && <p className="pb-3 text-xs text-destructive selectable">{error}</p>}
         {!data && !error && (
           <div className="grid w-full gap-4" aria-busy>
@@ -315,6 +316,7 @@ function ResumeCard({ data, todayIso, onOpenDay }: { data: Data; todayIso: strin
 /** Günün süresi, düne göre farkı ve hedef halkası; takip sürüyorsa hedefe tahmini varış. */
 function Hero({ data, tracking }: { data: Data; tracking: TrackingStatus }) {
   const total = data.report.totalSeconds;
+  const shownTotal = useAnimatedNumber(total);
   const target = data.dailyHours * 3600;
   const ratio = target ? total / target : 0;
   const before = data.yesterday?.totalSeconds;
@@ -331,7 +333,7 @@ function Hero({ data, tracking }: { data: Data; tracking: TrackingStatus }) {
         <div className="min-w-0">
           <Label>Çalışma süresi</Label>
           <div className="mt-1 text-[28px] leading-none font-semibold tracking-tight tabular">
-            {formatDuration(total)}
+            {formatDuration(Math.round(shownTotal))}
           </div>
           <div className="mt-1.5 flex flex-wrap gap-x-1.5 text-[11px] text-muted-foreground tabular">
             {diff !== null && (
@@ -647,12 +649,13 @@ function Ribbon({ report, day: iso, onOpen }: { report: Report; day: string; onO
             return (
               <i
                 key={i}
-                className="absolute inset-y-0 border-r border-card"
+                className="bar-grow-x absolute inset-y-0 border-r border-card transition-[filter] duration-150 hover:brightness-110"
                 title={`${formatTime(new Date(b.start))}–${formatTime(new Date(b.end))} · ${tag?.name ?? UNASSIGNED}`}
                 style={{
                   left: pct(starts[i]),
                   width: `${((ends[i] - starts[i]) / span) * 100}%`,
                   background: tag ? tagColor(tag) : HATCH,
+                  animationDelay: `${Math.min(i * 22, 180)}ms`,
                 }}
               />
             );
@@ -717,7 +720,7 @@ function Projects({ data }: { data: Data }) {
                 {r.goal > 0 && (
                   <div className="h-1 overflow-hidden rounded-full bg-muted">
                     <div
-                      className="h-full rounded-full"
+                      className="bar-grow-x h-full rounded-full transition-[width] duration-500 ease-[var(--ease-out-expo)]"
                       style={{
                         width: `${Math.min(100, (r.week / r.goal) * 100)}%`,
                         background: done ? "var(--success)" : color,

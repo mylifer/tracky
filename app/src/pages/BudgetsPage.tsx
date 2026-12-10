@@ -740,7 +740,7 @@ export default function BudgetsPage({
                                   <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
                                     <div
                                       className={cn(
-                                        "h-full rounded-full",
+                                        "bar-grow-x h-full rounded-full transition-[width] duration-500 ease-[var(--ease-out-expo)]",
                                         st?.tone === "over"
                                           ? "bg-destructive"
                                           : st?.tone === "ok"

@@ -9,6 +9,7 @@ import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { addDays, formatDate, isoDate, today } from "../lib/dates";
 import { cn } from "../lib/utils";
 import { useLatest } from "../lib/latest";
+import { useAnimatedNumber } from "../lib/motion";
 import { friendlyError, notifyChanged, toast, undoable } from "../lib/feedback";
 import { useTaxonomy } from "../lib/taxonomy";
 
@@ -194,11 +195,14 @@ function Results({
 
   const active = result.days.filter((s) => s > 0).length;
   const maxApp = result.apps[0]?.seconds || 1;
+  const shownTotal = useAnimatedNumber(result.totalSeconds);
   return (
     <div className="space-y-6">
       <section className="rounded-xl border bg-card px-5 py-4 shadow-xs">
         <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-          <span className="text-3xl font-semibold tracking-tight tabular">{formatDuration(result.totalSeconds)}</span>
+          <span className="text-3xl font-semibold tracking-tight tabular">
+            {formatDuration(Math.round(shownTotal))}
+          </span>
           <span className="text-sm text-muted-foreground">
             {active} günde · çalışılan gün başına{" "}
             {formatDuration(Math.round(result.totalSeconds / Math.max(1, active)))}
@@ -370,11 +374,15 @@ function Bars({ days, start, onSelectDay }: { days: number[]; start: Date; onSel
           >
             <span
               className={cn(
-                "block w-full rounded-t-[4px] bg-primary transition-opacity",
-                hover !== null && hover !== i && "opacity-45",
+                "bar-grow-y block w-full rounded-t-[4px] bg-primary transition-[height,opacity,transform] duration-200 ease-out",
+                hover !== null && hover !== i && "opacity-35",
+                hover === i && "scale-y-[1.05] brightness-110",
                 b.seconds === 0 && "opacity-0",
               )}
-              style={{ height: `${b.seconds ? Math.max(4, (b.seconds / max) * 100) : 0}%` }}
+              style={{
+                height: `${b.seconds ? Math.max(4, (b.seconds / max) * 100) : 0}%`,
+                animationDelay: `${Math.min(i * 10, 160)}ms`,
+              }}
             />
           </button>
         ))}
