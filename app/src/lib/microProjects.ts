@@ -52,6 +52,8 @@ export type SmartAbsorbSuggestion = {
   seconds: number;
   blockCount: number;
   reason: string;
+  /** Yüksek güvenli eşleşmeler (%85+ ortak geçiş veya doğrudan benzerlik) kullanıcıya sorulmadan otomatik uygulanır. */
+  confidence: "high" | "medium";
 };
 
 export type SmartExistingMerge = {
@@ -1299,6 +1301,7 @@ export function analyzeMicroProjects(
       seconds: number;
       blockCount: number;
       reason: string;
+      confidence: "high" | "medium";
     }
   >();
   const newClusters: MicroSuggestion[] = [];
@@ -1318,13 +1321,14 @@ export function analyzeMicroProjects(
     const allLabels = ranked.map((x) => x.name);
 
     // 2a) Bu küme mevcut bir alt projeye ait mi? (doğrudan benzerlik veya istatistiksel ortak geçiş)
-    let absorbTarget: { mp: MicroProject; keyword: string; reason: string } | null = null;
+    let absorbTarget: { mp: MicroProject; keyword: string; reason: string; confidence: "high" | "medium" } | null =
+      null;
 
     for (const mp of existing) {
       if (areCandidatesSimilar(canonical, mp.name, parentSet)) {
         const core = stripParentTokens(tokenize(fold(canonical)), parentSet);
         const kw = core.length > 0 && core.length < tokenize(fold(canonical)).length ? canonical : canonical;
-        absorbTarget = { mp, keyword: kw, reason: `${mp.name} ile aynı konu tespit edildi` };
+        absorbTarget = { mp, keyword: kw, reason: `${mp.name} ile aynı konu tespit edildi`, confidence: "high" };
         break;
       }
     }
@@ -1360,6 +1364,7 @@ export function analyzeMicroProjects(
               mp,
               keyword: origTok,
               reason: `"${origTok}" geçmiş bloklarda %${Math.round(share * 100)} ${mp.name} ile geçiyor`,
+              confidence: share >= 0.85 && bestCount >= 2 ? "high" : "medium",
             };
             break;
           }
@@ -1374,6 +1379,7 @@ export function analyzeMicroProjects(
         for (const l of allLabels) prev.variants.add(l);
         prev.seconds += totalSeconds;
         prev.blockCount += totalBlocks;
+        if (absorbTarget.confidence === "high") prev.confidence = "high";
       } else {
         absorbByTarget.set(absorbTarget.mp.id, {
           mp: absorbTarget.mp,
@@ -1382,6 +1388,7 @@ export function analyzeMicroProjects(
           seconds: totalSeconds,
           blockCount: totalBlocks,
           reason: absorbTarget.reason,
+          confidence: absorbTarget.confidence,
         });
       }
       continue;
@@ -1413,6 +1420,7 @@ export function analyzeMicroProjects(
       seconds: entry.seconds,
       blockCount: entry.blockCount,
       reason: entry.reason,
+      confidence: entry.confidence,
     }))
     .filter((a) => a.keywordsToAdd.length > 0)
     .sort((a, b) => b.seconds - a.seconds || b.blockCount - a.blockCount);
@@ -1564,4 +1572,97 @@ export function extractKeywordForBlock(note: string, parentProjectName?: string)
   const parentSet = buildParentTokenSet(parentProjectName);
   const candidate = extractSmartCandidate(note, parentSet);
   return candidate?.label || note.trim();
+}
+
+export type AutoMicroMaintenancePlan = {
+  /** Mevcut tekrar birleştirme ve yüksek güvenli katma sonrası güncellenmiş liste (değişiklik yoksa null). */
+  nextItems: MicroProject[] | null;
+  /** Bu projeye otomatik atanacak projesiz blok kimlikleri. */
+  transferBlockIds: string[];
+  /** Kullanıcıya tek satır bildirimde gösterilecek özet parçaları. */
+  summary: string[];
+};
+
+/**
+ * Kullanıcıya sormadan %100 yüksek güvenle otomatik uygulanabilecek işlemleri çıkarır:
+ * - Mevcut tekrar alt projeleri birleştirme
+ * - Yüksek güvenli (%85+ ortak geçiş veya doğrudan benzerlik) başlıkları mevcut alt projeye katma
+ * - Alt projelerle kesin eşleşen projesiz blokları ilgili projeye atama
+ * Yeni alt proje oluşturma (`newClusters`) kullanıcının isteğine bırakılır.
+ */
+export function planAutoMicroMaintenance(
+  items: MicroProject[],
+  analysis: SmartMicroAnalysis,
+): AutoMicroMaintenancePlan {
+  const highAbsorbs = analysis.absorbSuggestions.filter((a) => a.confidence === "high");
+  const hasMicroUpdates = analysis.existingMerges.length > 0 || highAbsorbs.length > 0;
+  let nextItems: MicroProject[] | null = null;
+  const summary: string[] = [];
+
+  if (hasMicroUpdates) {
+    let next = [...items];
+    const redirected = new Map<string, string>();
+    for (const m of analysis.existingMerges) {
+      next = applyExistingMerge(next, m);
+      for (const id of m.absorbIds) redirected.set(id, m.keepId);
+      summary.push(`${m.absorbNames.join(", ")} → ${m.keepName}`);
+    }
+    for (const a of highAbsorbs) {
+      const targetId = redirected.get(a.targetId) ?? a.targetId;
+      next = applyAbsorbSuggestion(next, { ...a, targetId });
+      summary.push(`${a.keywordsToAdd.join(", ")} → ${a.targetName}`);
+    }
+    nextItems = next;
+  }
+
+  const transferBlockIds = analysis.unassignedTransfers.map((t) => t.blockId);
+  return { nextItems, transferBlockIds, summary };
+}
+
+export type AutoProjectTransferGroup = {
+  projectId: string;
+  projectName: string;
+  blockIds: string[];
+};
+
+/**
+ * Tüm projeler genelinde projesiz (`projectId === null`) onaylı blokları tarar; tanımlı
+ * alt projelerle (veya tek bir projenin adıyla) kesin eşleşenleri otomatik atama için gruplar.
+ */
+export function findUnassignedBlocksToAutoRoute(
+  blocks: PlanBlock[],
+  allMicroProjects: Record<string, MicroProject[]>,
+  projectNames: ReadonlyMap<string, string>,
+): AutoProjectTransferGroup[] {
+  const byProject = new Map<string, string[]>();
+  const projectList = [...projectNames.entries()]
+    .map(([id, name]) => ({ id, name, folded: fold(name.trim()) }))
+    .filter((p) => p.folded.length >= 4);
+
+  for (const b of blocks) {
+    if (b.projectId !== null || b.projectId === NO_PROJECT) continue;
+    const note = (b.note ?? "").trim();
+    if (!note) continue;
+
+    let targetProjectId = routeWindowByMicroProjects(note, allMicroProjects, projectNames)?.projectId ?? null;
+    if (!targetProjectId && projectList.length > 0) {
+      const hay = fold(note);
+      const hits = projectList.filter((p) => {
+        const idx = hay.indexOf(p.folded);
+        return idx >= 0 && hasBoundary(hay, idx, p.folded.length);
+      });
+      if (hits.length === 1) targetProjectId = hits[0].id;
+    }
+    if (!targetProjectId) continue;
+
+    const list = byProject.get(targetProjectId) ?? [];
+    list.push(b.id);
+    byProject.set(targetProjectId, list);
+  }
+
+  return [...byProject.entries()].map(([projectId, blockIds]) => ({
+    projectId,
+    projectName: projectNames.get(projectId) ?? "Proje",
+    blockIds,
+  }));
 }

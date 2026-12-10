@@ -740,6 +740,7 @@ pub fn run() {
             commands::get_plan,
             commands::get_plan_examples,
             commands::save_plan,
+            commands::assign_plan_blocks_project,
             commands::get_privacy,
             commands::save_privacy,
             commands::default_excluded_urls,

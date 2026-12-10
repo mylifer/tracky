@@ -1,11 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   Check,
   ChevronDown,
   ChevronRight,
   Combine,
-  GitMerge,
   Layers,
   Pencil,
   Plus,
@@ -15,17 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { api, formatDuration, type MicroProject, type PlanBlock, type Tag, type TimesheetEntry } from "../api";
-import {
-  addDays,
-  addMonths,
-  formatDate,
-  formatTime,
-  isoDate,
-  parseIsoDate,
-  startOfMonth,
-  startOfWeek,
-  today,
-} from "../lib/dates";
+import { addDays, addMonths, formatDate, formatTime, startOfMonth, startOfWeek, today } from "../lib/dates";
 import { friendlyError, notifyChanged, toast, useChanged } from "../lib/feedback";
 import { periodRanges, periodWord, timesheetRows, type Period } from "../lib/insights";
 import {
@@ -33,20 +22,18 @@ import {
   analyzeMicroProjects,
   applyAbsorbSuggestion,
   applyAllSmartRecommendations,
-  applyExistingMerge,
   buildMicroSeries,
   extractKeywordForBlock,
   mergeMicroKeywords,
   mergeSuggestionsIntoExisting,
   mergeSuggestionsIntoNew,
+  planAutoMicroMaintenance,
   type MatchedBlock,
   type MicroGranularity,
   type MicroSeriesRow,
   type MicroSuggestion,
   type SmartAbsorbSuggestion,
-  type SmartExistingMerge,
   type SmartMicroAnalysis,
-  type SmartUnassignedTransfer,
 } from "../lib/microProjects";
 import { useAnimatedNumber } from "../lib/motion";
 import { cn } from "../lib/utils";
@@ -696,22 +683,54 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
     }
   }
 
-  const totalSmartActions =
-    analysis.existingMerges.length +
-    analysis.absorbSuggestions.length +
-    analysis.newClusters.length +
-    analysis.unassignedTransfers.length;
+  // Yüksek güvenli düzenlemeleri (mevcut tekrar birleştirme, %85+ ortak geçişli başlıkları
+  // mevcut alt projeye katma ve projesiz eşleşen blokları bu projeye atama) kullanıcıya sormadan
+  // otomatik uygula.
+  const autoSigRef = useRef<string>("");
+  useEffect(() => {
+    if (loading || saving) return;
+    const plan = planAutoMicroMaintenance(items, analysis);
+    if (!plan.nextItems && plan.transferBlockIds.length === 0) return;
+    const sig = `${project.id}:${plan.summary.join("|")}:${plan.transferBlockIds.join(",")}`;
+    if (autoSigRef.current === sig) return;
+    autoSigRef.current = sig;
 
-  async function applyOverlapMerge(merge: SmartExistingMerge) {
-    if (saving) return;
+    let live = true;
     setSaving(true);
-    try {
-      await save(applyExistingMerge(items, merge));
-      toast(`${merge.absorbNames.join(", ")} → ${merge.keepName} altında birleştirildi`);
-    } finally {
-      setSaving(false);
-    }
-  }
+    (async () => {
+      try {
+        const notices = [...plan.summary];
+        if (plan.nextItems) {
+          await save(plan.nextItems);
+        }
+        if (plan.transferBlockIds.length > 0) {
+          const moved = await api.assignPlanBlocksProject(plan.transferBlockIds, project.id);
+          if (moved > 0) {
+            notifyChanged();
+            notices.push(`${moved} projesiz blok → ${project.name}`);
+          }
+        }
+        if (live && notices.length > 0) {
+          toast(`Otomatik düzenlendi: ${notices.join(" · ")}`);
+        }
+      } catch (e) {
+        if (live) toast(friendlyError(e), { tone: "error" });
+      } finally {
+        if (live) setSaving(false);
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [loading, saving, items, analysis, project.id, project.name, save]);
+
+  // Yalnızca kullanıcının karar vermesi gereken (henüz tanımlı olmayan yeni alt projeler ve
+  // orta güvenli eşleşmeler) öneri kartında gösterilir; kesin olanlar yukarıda otomatik uygulanır.
+  const manualAbsorbs = useMemo(
+    () => analysis.absorbSuggestions.filter((a) => a.confidence !== "high"),
+    [analysis.absorbSuggestions],
+  );
+  const totalSmartActions = manualAbsorbs.length + analysis.newClusters.length;
 
   async function applyAbsorb(absorb: SmartAbsorbSuggestion) {
     if (saving) return;
@@ -724,71 +743,20 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
     }
   }
 
-  async function runTransfers(transfers: SmartUnassignedTransfer[]): Promise<number> {
-    if (transfers.length === 0) return 0;
-    const byDay = new Map<string, Set<string>>();
-    for (const t of transfers) {
-      const dayKey = isoDate(new Date(Date.parse(t.start)));
-      const set = byDay.get(dayKey) ?? new Set<string>();
-      set.add(t.blockId);
-      byDay.set(dayKey, set);
-    }
-    let moved = 0;
-    for (const [dayKey, ids] of byDay) {
-      const dayStart = parseIsoDate(dayKey);
-      const dayEnd = addDays(dayStart, 1);
-      const dayBlocks = await api.getPlan(dayStart.toISOString(), dayEnd.toISOString());
-      const assign: { start: string; end: string; projectId: string }[] = [];
-      let changed = false;
-      const updated = dayBlocks.map((b) => {
-        if (!ids.has(b.id) || b.projectId !== null) return b;
-        changed = true;
-        moved += 1;
-        assign.push({ start: b.start, end: b.end, projectId: project.id });
-        return { ...b, projectId: project.id };
-      });
-      if (changed) {
-        await api.savePlan(dayStart.toISOString(), dayEnd.toISOString(), updated, assign);
-      }
-    }
-    return moved;
-  }
-
-  async function transferUnassigned(transfers: SmartUnassignedTransfer[]) {
-    if (saving || transfers.length === 0) return;
-    setSaving(true);
-    try {
-      const moved = await runTransfers(transfers);
-      if (moved > 0) {
-        notifyChanged();
-        toast(`${moved} projesiz blok ${project.name} projesine aktarıldı`);
-      }
-    } catch (e) {
-      toast(friendlyError(e), { tone: "error" });
-    } finally {
-      setSaving(false);
-    }
-  }
-
   async function applyAllSmart() {
     if (saving || totalSmartActions === 0) return;
     setSaving(true);
     try {
-      const hasMicroChanges =
-        analysis.existingMerges.length > 0 || analysis.absorbSuggestions.length > 0 || analysis.newClusters.length > 0;
-      if (hasMicroChanges) {
-        const next = applyAllSmartRecommendations(items, analysis, nextMicroColor);
-        await save(next);
-      }
-      const moved = await runTransfers(analysis.unassignedTransfers);
-      if (moved > 0) notifyChanged();
+      const next = applyAllSmartRecommendations(
+        items,
+        { ...analysis, existingMerges: [], absorbSuggestions: manualAbsorbs, unassignedTransfers: [] },
+        nextMicroColor,
+      );
+      await save(next);
       const parts: string[] = [];
-      if (analysis.existingMerges.length > 0) parts.push(`${analysis.existingMerges.length} tekrar birleştirildi`);
-      if (analysis.absorbSuggestions.length > 0)
-        parts.push(`${analysis.absorbSuggestions.length} başlık mevcuta katıldı`);
+      if (manualAbsorbs.length > 0) parts.push(`${manualAbsorbs.length} başlık mevcuta katıldı`);
       if (analysis.newClusters.length > 0) parts.push(`${analysis.newClusters.length} alt proje eklendi`);
-      if (moved > 0) parts.push(`${moved} blok projeye aktarıldı`);
-      if (parts.length > 0) toast(`Akıllı düzenleme tamamlandı: ${parts.join(", ")}`);
+      if (parts.length > 0) toast(`Uygulandı: ${parts.join(", ")}`);
     } catch (e) {
       toast(friendlyError(e), { tone: "error" });
     } finally {
@@ -891,15 +859,15 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
         </div>
       </form>
 
-      {/* Akıllı öneriler: otomatik birleştirme, mevcuta katma, yeni kümeler ve projesiz blok aktarımı */}
+      {/* Yeni alt proje önerileri (kesin eşleşmeler ve projesiz bloklar sorulmadan otomatik uygulanır) */}
       {totalSmartActions > 0 && (
         <div className="space-y-3 rounded-xl border border-brand-2/35 bg-brand-soft/40 p-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
               <Sparkles className="size-3.5 text-brand-2" />
-              <span>Akıllı alt proje asistanı</span>
+              <span>Yeni alt proje önerileri</span>
               <span className="rounded-full bg-background/80 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground tabular">
-                {totalSmartActions} tespit
+                {totalSmartActions}
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
@@ -916,7 +884,7 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
                   {mergeMode ? "Vazgeç" : "Elle birleştir"}
                 </Button>
               )}
-              {!mergeMode && (
+              {!mergeMode && totalSmartActions >= 2 && (
                 <Button
                   type="button"
                   size="sm"
@@ -925,102 +893,19 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
                   onClick={() => void applyAllSmart()}
                 >
                   <Wand2 className="size-3" />
-                  Tümünü akıllı uygula
+                  Tümünü ekle
                 </Button>
               )}
             </div>
           </div>
 
-          {/* 1) Projesiz bloklardan bu projeye otomatik aktarım */}
-          {analysis.unassignedTransfers.length > 0 && (
-            <div className="space-y-1.5 rounded-lg border bg-card/90 p-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-[11px] font-medium text-foreground">
-                  <ArrowRight className="size-3 text-brand-2" />
-                  <span>
-                    {analysis.unassignedTransfers.length} projesiz zaman bloğu {project.name} ile eşleşiyor
-                  </span>
-                  <span className="text-muted-foreground tabular">
-                    ({formatDuration(analysis.unassignedTransfers.reduce((s, t) => s + t.seconds, 0))})
-                  </span>
-                </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={saving}
-                  className="h-6 px-2 text-[11px]"
-                  onClick={() => void transferUnassigned(analysis.unassignedTransfers)}
-                >
-                  <ArrowRight className="size-3" />
-                  Projeye aktar
-                </Button>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {analysis.unassignedTransfers.slice(0, 6).map((t) => (
-                  <span
-                    key={t.blockId}
-                    className="inline-flex items-center gap-1.5 rounded-md bg-muted/60 px-2 py-0.5 text-[11px] text-muted-foreground"
-                  >
-                    <span className="max-w-44 truncate text-foreground">{t.note}</span>
-                    <span>→</span>
-                    <span className="inline-flex items-center gap-1 font-medium text-foreground">
-                      <i className="size-1.5 rounded-full" style={{ background: `var(--c${t.matchedMicroColor})` }} />
-                      {t.matchedMicroName}
-                    </span>
-                    <span className="tabular">{formatDuration(t.seconds)}</span>
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* 2) Mevcut alt projeler arasında tespit edilen tekrarlar */}
-          {analysis.existingMerges.length > 0 && (
+          {/* Orta güvenli mevcut alt projeye katma önerileri */}
+          {manualAbsorbs.length > 0 && (
             <div className="space-y-1.5">
               <div className="text-[11px] font-medium text-muted-foreground">
-                Birleştirilebilecek mevcut alt projeler
+                Mevcut alt projeye katılabilecek başlıklar
               </div>
-              {analysis.existingMerges.map((m) => (
-                <div
-                  key={m.keepId}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card/90 px-2.5 py-2 text-xs"
-                >
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <GitMerge className="size-3 shrink-0 text-brand-2" />
-                      <span className="font-medium">{m.absorbNames.join(", ")}</span>
-                      <ArrowRight className="size-3 text-muted-foreground" />
-                      <span className="inline-flex items-center gap-1 font-semibold">
-                        <i className="size-2 rounded-full" style={{ background: `var(--c${m.keepColor})` }} />
-                        {m.keepName}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-muted-foreground">{m.reason}</div>
-                  </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={saving}
-                    className="h-6 px-2 text-[11px]"
-                    onClick={() => void applyOverlapMerge(m)}
-                  >
-                    <GitMerge className="size-3" />
-                    Birleştir
-                  </Button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* 3) Mevcut alt projelere otomatik katılması tespit edilen başlıklar */}
-          {analysis.absorbSuggestions.length > 0 && (
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-medium text-muted-foreground">
-                Mevcut alt projelere katılacak başlıklar
-              </div>
-              {analysis.absorbSuggestions.map((a) => (
+              {manualAbsorbs.map((a) => (
                 <div
                   key={a.targetId}
                   className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card/90 px-2.5 py-2 text-xs"
@@ -1055,12 +940,10 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
             </div>
           )}
 
-          {/* 4) Otomatik kümelenmiş yeni alt proje önerileri */}
+          {/* Otomatik kümelenmiş yeni alt proje önerileri */}
           {suggestions.length > 0 && (
             <div className="space-y-2">
-              {(analysis.existingMerges.length > 0 ||
-                analysis.absorbSuggestions.length > 0 ||
-                analysis.unassignedTransfers.length > 0) && (
+              {manualAbsorbs.length > 0 && (
                 <div className="text-[11px] font-medium text-muted-foreground">
                   Otomatik kümelenmiş yeni alt projeler
                 </div>

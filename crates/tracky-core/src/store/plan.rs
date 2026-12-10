@@ -202,6 +202,50 @@ impl Store {
         tx.commit()?;
         Ok(previous)
     }
+
+    /// Yalnızca projesiz (`project_id IS NULL`) seçili plan bloklarını ilgili projeye atar.
+    /// Günün öteki bloklarının zaman aralıklarına dokunmadığı için eski çakışan bloklar varsa
+    /// bile "bloklar üst üste biniyor" hatasına takılmadan güvenle çalışır.
+    pub fn assign_plan_blocks_project(
+        &self,
+        block_ids: &[String],
+        project_id: &str,
+    ) -> Result<usize> {
+        if block_ids.is_empty() {
+            return Ok(0);
+        }
+        self.require_tag(project_id, crate::classify::TagKind::Project)?;
+        let now = ms(Utc::now());
+        let tx = self.savepoint()?;
+        let mut updated = 0usize;
+        for id in block_ids {
+            let span: Option<(i64, i64)> = match self.conn.query_row(
+                "SELECT started_at, ended_at FROM plan_blocks
+                 WHERE id = ?1 AND deleted_at IS NULL AND project_id IS NULL",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            ) {
+                Ok(v) => Some(v),
+                Err(rusqlite::Error::QueryReturnedNoRows) => None,
+                Err(e) => return Err(e.into()),
+            };
+            let Some((start_ms, end_ms)) = span else {
+                continue;
+            };
+            let n = self.conn.execute(
+                "UPDATE plan_blocks
+                 SET project_id = ?2, updated_at = MAX(?3, updated_at + 1)
+                 WHERE id = ?1 AND deleted_at IS NULL AND project_id IS NULL",
+                params![id, project_id, now],
+            )?;
+            if n > 0 {
+                updated += n;
+                self.forget_dismissed(project_id, from_ms(start_ms), from_ms(end_ms))?;
+            }
+        }
+        tx.commit()?;
+        Ok(updated)
+    }
 }
 
 #[cfg(test)]
@@ -363,5 +407,57 @@ mod tests {
             )
             .unwrap();
         assert_eq!(first_before, first_after);
+    }
+
+    #[test]
+    fn assign_plan_blocks_project_works_even_with_legacy_overlaps() {
+        let store = Store::open_in_memory().unwrap();
+        let project = store.accept_project_suggestion("Trumore").unwrap();
+        // Aynı günde üst üste binen eski bloklar olsa bile projesiz blok güvenle atanmalı.
+        let now = ms(Utc::now());
+        store
+            .conn
+            .execute(
+                "INSERT INTO plan_blocks (id, started_at, ended_at, project_id, note, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    "b-overlap",
+                    ms(t(60)),
+                    ms(t(180)),
+                    project.id.as_str(),
+                    "Trumore Onboarding",
+                    now
+                ],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO plan_blocks (id, started_at, ended_at, project_id, note, updated_at)
+                 VALUES (?1, ?2, ?3, NULL, ?4, ?5)",
+                params![
+                    "b-unassigned",
+                    ms(t(120)),
+                    ms(t(165)),
+                    "Pitchdeck // UEP",
+                    now
+                ],
+            )
+            .unwrap();
+
+        let moved = store
+            .assign_plan_blocks_project(&["b-unassigned".into()], &project.id)
+            .unwrap();
+        assert_eq!(moved, 1);
+
+        // Tekrar çağrılınca artık projesiz olmadığı için 0 döner.
+        let again = store
+            .assign_plan_blocks_project(&["b-unassigned".into()], &project.id)
+            .unwrap();
+        assert_eq!(again, 0);
+
+        let all = store.plan_between(t(0), t(300)).unwrap();
+        let b = all.iter().find(|x| x.id == "b-unassigned").unwrap();
+        assert_eq!(b.project_id.as_deref(), Some(project.id.as_str()));
     }
 }
