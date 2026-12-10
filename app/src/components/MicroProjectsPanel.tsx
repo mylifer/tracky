@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, Layers, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Combine, Layers, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
 import { api, formatDuration, type MicroProject, type PlanBlock, type Tag, type TimesheetEntry } from "../api";
 import { addDays, addMonths, formatDate, formatTime, startOfMonth, startOfWeek, today } from "../lib/dates";
 import { friendlyError, notifyChanged, useChanged } from "../lib/feedback";
@@ -7,10 +7,13 @@ import { periodRanges, periodWord, timesheetRows, type Period } from "../lib/ins
 import {
   aggregateMicroProjects,
   buildMicroSeries,
+  mergeSuggestionsIntoExisting,
+  mergeSuggestionsIntoNew,
   suggestMicroProjects,
   type MatchedBlock,
   type MicroGranularity,
   type MicroSeriesRow,
+  type MicroSuggestion,
 } from "../lib/microProjects";
 import { useAnimatedNumber } from "../lib/motion";
 import { cn } from "../lib/utils";
@@ -18,6 +21,7 @@ import { StackedBars } from "./charts";
 import { ErrorText } from "./settings";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 import { Tabs, TabsList, TabsTrigger } from "./ui/tabs";
 
 const COLORS = [1, 2, 3, 4, 5, 6, 7, 8] as const;
@@ -498,10 +502,94 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // Öneri birleştirme modu: birden çok öneriyi yeni alt projede birleştir veya mevcut bir alt projeye kat.
+  const [mergeMode, setMergeMode] = useState(false);
+  const [selectedSug, setSelectedSug] = useState<string[]>([]);
+  const [mergeTarget, setMergeTarget] = useState<"new" | "existing">("new");
+  const [mergeName, setMergeName] = useState("");
+  const [mergeIntoId, setMergeIntoId] = useState("");
 
   useEffect(() => {
     if (!editingId) setColor(nextMicroColor(items));
   }, [items, editingId]);
+
+  // Öneri listesi değişince artık var olmayan seçimleri temizle.
+  useEffect(() => {
+    const valid = new Set(suggestions.map((s) => s.name));
+    setSelectedSug((prev) => prev.filter((n) => valid.has(n)));
+    if (suggestions.length === 0) setMergeMode(false);
+  }, [suggestions]);
+
+  const selectedSuggestions = useMemo(
+    () => suggestions.filter((s) => selectedSug.includes(s.name)),
+    [suggestions, selectedSug],
+  );
+
+  function toggleMergeMode() {
+    setMergeMode((prev) => {
+      const next = !prev;
+      setSelectedSug([]);
+      setMergeName("");
+      setMergeTarget(items.length > 0 && suggestions.length < 2 ? "existing" : "new");
+      setMergeIntoId(items[0]?.id ?? "");
+      return next;
+    });
+  }
+
+  function toggleSuggestionPick(s: MicroSuggestion) {
+    setSelectedSug((prev) => {
+      const has = prev.includes(s.name);
+      const next = has ? prev.filter((n) => n !== s.name) : [...prev, s.name];
+      const nextSugs = suggestions.filter((x) => next.includes(x.name));
+      if (!mergeName.trim() || nextSugs.every((x) => x.name !== mergeName.trim())) {
+        // En uzun süreye sahip seçili öneriyi varsayılan ad yap.
+        const lead = [...nextSugs].sort((a, b) => b.seconds - a.seconds)[0];
+        setMergeName(lead?.name ?? "");
+      }
+      if (next.length === 1 && items.length > 0) {
+        setMergeTarget("existing");
+        if (!mergeIntoId) setMergeIntoId(items[0]?.id ?? "");
+      } else if (next.length >= 2 && mergeTarget === "existing" && !mergeIntoId) {
+        setMergeTarget("new");
+      }
+      return next;
+    });
+  }
+
+  async function applyMerge(e: React.FormEvent) {
+    e.preventDefault();
+    if (saving || selectedSuggestions.length === 0) return;
+    if (mergeTarget === "existing") {
+      const targetId = mergeIntoId || items[0]?.id;
+      if (!targetId) return;
+      setSaving(true);
+      try {
+        await save(mergeSuggestionsIntoExisting(items, targetId, selectedSuggestions));
+        setSelectedSug([]);
+        setMergeName("");
+        setMergeMode(false);
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+    if (selectedSuggestions.length < 2 || !mergeName.trim()) return;
+    setSaving(true);
+    try {
+      const merged = mergeSuggestionsIntoNew(
+        selectedSuggestions,
+        mergeName.trim(),
+        nextMicroColor(items),
+        crypto.randomUUID(),
+      );
+      await save([...items, merged]);
+      setSelectedSug([]);
+      setMergeName("");
+      setMergeMode(false);
+    } finally {
+      setSaving(false);
+    }
+  }
 
   function startEdit(mp: MicroProject) {
     setEditingId(mp.id);
@@ -542,14 +630,14 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
     }
   }
 
-  async function addSuggestion(suggestedName: string) {
+  async function addSuggestion(s: MicroSuggestion) {
     if (saving) return;
     setSaving(true);
     try {
       const entry: MicroProject = {
         id: crypto.randomUUID(),
-        name: suggestedName,
-        keywords: [],
+        name: s.name,
+        keywords: s.keywords,
         color: nextMicroColor(items),
         budgetHours: null,
       };
@@ -657,44 +745,181 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
         </div>
       </form>
 
-      {/* Zaman bloklarından otomatik önerilen mikro projeler */}
+      {/* Zaman bloklarından otomatik önerilen alt projeler */}
       {suggestions.length > 0 && (
-        <div className="space-y-2 rounded-xl border border-dashed bg-muted/25 p-3.5">
+        <div className="space-y-2.5 rounded-xl border border-dashed bg-muted/25 p-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
               <Sparkles className="size-3.5 text-brand-2" />
               <span>Zaman bloklarından ve çizelgeden otomatik öneriler</span>
             </div>
-            {suggestions.length >= 2 && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={saving}
-                className="h-6 px-2 text-[11px]"
-                onClick={() => void addAllSuggestions()}
-              >
-                <Plus className="size-3" /> Tümünü ekle ({suggestions.length})
-              </Button>
-            )}
+            <div className="flex items-center gap-1.5">
+              {(suggestions.length >= 2 || items.length > 0) && (
+                <Button
+                  type="button"
+                  variant={mergeMode ? "secondary" : "outline"}
+                  size="sm"
+                  disabled={saving}
+                  className="h-6 px-2 text-[11px]"
+                  onClick={toggleMergeMode}
+                >
+                  <Combine className="size-3" />
+                  {mergeMode ? "Vazgeç" : "Birleştir"}
+                </Button>
+              )}
+              {!mergeMode && suggestions.length >= 2 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={saving}
+                  className="h-6 px-2 text-[11px]"
+                  onClick={() => void addAllSuggestions()}
+                >
+                  <Plus className="size-3" /> Tümünü ekle ({suggestions.length})
+                </Button>
+              )}
+            </div>
           </div>
+
+          {mergeMode && (
+            <p className="text-[11px] text-muted-foreground">
+              Birleştirmek istediğin önerileri seç — seçilen tüm isimler anahtar sözcük olarak eklenir ve süreleri tek
+              alt projede toplanır.
+            </p>
+          )}
+
           <div className="flex flex-wrap gap-1.5">
-            {suggestions.map((s) => (
-              <button
-                key={s.name}
-                type="button"
-                disabled={saving}
-                onClick={() => void addSuggestion(s.name)}
-                className="inline-flex items-center gap-1.5 rounded-full border bg-card px-2.5 py-1 text-xs transition-colors hover:border-primary/50 hover:bg-accent disabled:opacity-50"
-              >
-                <Plus className="size-3 text-primary" />
-                <span className="font-medium">{s.name}</span>
-                <span className="text-[11px] text-muted-foreground tabular">
-                  {formatDuration(s.seconds)} · {s.blockCount} blok
-                </span>
-              </button>
-            ))}
+            {suggestions.map((s) => {
+              const picked = mergeMode && selectedSug.includes(s.name);
+              return (
+                <button
+                  key={s.name}
+                  type="button"
+                  disabled={saving}
+                  aria-pressed={mergeMode ? picked : undefined}
+                  onClick={() => (mergeMode ? toggleSuggestionPick(s) : void addSuggestion(s))}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors disabled:opacity-50",
+                    picked
+                      ? "border-primary bg-primary/12 text-foreground"
+                      : "bg-card hover:border-primary/50 hover:bg-accent",
+                  )}
+                >
+                  {mergeMode ? (
+                    <span
+                      className={cn(
+                        "grid size-3.5 place-items-center rounded-full border",
+                        picked ? "border-primary bg-primary text-primary-foreground" : "border-muted-foreground/40",
+                      )}
+                    >
+                      {picked && <Check className="size-2.5" />}
+                    </span>
+                  ) : (
+                    <Plus className="size-3 text-primary" />
+                  )}
+                  <span className="font-medium">{s.name}</span>
+                  <span className="text-[11px] text-muted-foreground tabular">
+                    {formatDuration(s.seconds)} · {s.blockCount} blok
+                  </span>
+                </button>
+              );
+            })}
           </div>
+
+          {mergeMode && selectedSuggestions.length > 0 && (
+            <form
+              onSubmit={(e) => void applyMerge(e)}
+              className="card-enter space-y-2.5 rounded-lg border bg-card p-3 shadow-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="font-medium text-foreground">
+                  {selectedSuggestions.length} öneri seçildi ·{" "}
+                  <span className="text-muted-foreground tabular">
+                    {formatDuration(selectedSuggestions.reduce((a, s) => a + s.seconds, 0))} ·{" "}
+                    {selectedSuggestions.reduce((a, s) => a + s.blockCount, 0)} blok
+                  </span>
+                </div>
+                {items.length > 0 && selectedSuggestions.length >= 2 && (
+                  <div className="inline-flex rounded-md border bg-muted/50 p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setMergeTarget("new")}
+                      className={cn(
+                        "rounded px-2 py-0.5 font-medium transition-colors",
+                        mergeTarget === "new" ? "bg-background text-foreground shadow-2xs" : "text-muted-foreground",
+                      )}
+                    >
+                      Yeni alt proje
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMergeTarget("existing");
+                        if (!mergeIntoId) setMergeIntoId(items[0]?.id ?? "");
+                      }}
+                      className={cn(
+                        "rounded px-2 py-0.5 font-medium transition-colors",
+                        mergeTarget === "existing"
+                          ? "bg-background text-foreground shadow-2xs"
+                          : "text-muted-foreground",
+                      )}
+                    >
+                      Mevcut alt projeye kat
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {mergeTarget === "existing" && items.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Select value={mergeIntoId || items[0]?.id || ""} onValueChange={setMergeIntoId}>
+                    <SelectTrigger size="sm" className="h-8 min-w-52 flex-1 text-xs" aria-label="Hedef alt proje">
+                      <SelectValue placeholder="Alt proje seç…" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {items.map((m) => (
+                        <SelectItem key={m.id} value={m.id}>
+                          <span className="flex items-center gap-2">
+                            <i className="size-2 rounded-full" style={{ background: `var(--c${m.color})` }} />
+                            <span>{m.name}</span>
+                          </span>
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Button type="submit" size="sm" className="h-8 px-3 text-xs" disabled={saving}>
+                    <Combine className="size-3.5" />
+                    Mevcut alt projeye kat ({selectedSuggestions.length})
+                  </Button>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Input
+                    value={mergeName}
+                    onChange={(e) => setMergeName(e.target.value)}
+                    placeholder="Birleşik alt proje adı (ör. SD App)"
+                    className="h-8 min-w-52 flex-1 text-xs"
+                  />
+                  <Button
+                    type="submit"
+                    size="sm"
+                    className="h-8 px-3 text-xs"
+                    disabled={saving || selectedSuggestions.length < 2 || !mergeName.trim()}
+                  >
+                    <Combine className="size-3.5" />
+                    Birleştir ve ekle ({selectedSuggestions.length})
+                  </Button>
+                </div>
+              )}
+
+              {selectedSuggestions.length === 1 && items.length === 0 && (
+                <p className="text-[11px] text-muted-foreground">
+                  Yeni alt proje olarak birleştirmek için en az 1 öneri daha seç.
+                </p>
+              )}
+            </form>
+          )}
         </div>
       )}
 

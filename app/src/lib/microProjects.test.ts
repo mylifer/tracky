@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { MicroProject, PlanBlock } from "../api";
-import { aggregateMicroProjects, buildMicroSeries, matchMicroProject, suggestMicroProjects } from "./microProjects";
+import {
+  aggregateMicroProjects,
+  buildMicroSeries,
+  matchMicroProject,
+  mergeSuggestionsIntoExisting,
+  mergeSuggestionsIntoNew,
+  suggestMicroProjects,
+} from "./microProjects";
 
 const MICRO: MicroProject[] = [
   { id: "m1", name: "Pitchdeck", keywords: ["sunum", "deck"], color: 1 },
@@ -135,5 +142,26 @@ describe("microProjects", () => {
     expect(monthly.buckets[2].key).toBe("2026-12");
     expect(monthly.currentTotal).toBe(2 * 3600 + 5400);
     expect(monthly.previousTotal).toBe(2 * 3600);
+  });
+
+  it("merges multiple suggestions into a new or existing micro-project without duplicate keywords", () => {
+    const selected = [
+      { name: "SD App", keywords: ["sd"], seconds: 7200, blockCount: 4 },
+      { name: "Smart Device", keywords: ["sd app"], seconds: 3600, blockCount: 2 },
+      { name: "SD Ana Ekran", keywords: [], seconds: 1800, blockCount: 1 },
+    ];
+    const mergedNew = mergeSuggestionsIntoNew(selected, "SD App", 2, "merged-1");
+    expect(mergedNew).toEqual({
+      id: "merged-1",
+      name: "SD App",
+      keywords: ["Smart Device", "SD Ana Ekran", "sd"],
+      color: 2,
+      budgetHours: null,
+    });
+    expect(matchMicroProject("Smart Device toplantı", [mergedNew])?.id).toBe("merged-1");
+
+    const updated = mergeSuggestionsIntoExisting(MICRO, "m2", [selected[1], selected[2]]);
+    const sd = updated.find((m) => m.id === "m2")!;
+    expect(sd.keywords).toEqual(["sd", "Smart Device", "SD Ana Ekran"]);
   });
 });
