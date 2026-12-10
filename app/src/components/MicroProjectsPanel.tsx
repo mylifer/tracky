@@ -1,19 +1,52 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Check, ChevronDown, ChevronRight, Combine, Layers, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
+import {
+  ArrowRight,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Combine,
+  GitMerge,
+  Layers,
+  Pencil,
+  Plus,
+  Sparkles,
+  Trash2,
+  Wand2,
+  X,
+} from "lucide-react";
 import { api, formatDuration, type MicroProject, type PlanBlock, type Tag, type TimesheetEntry } from "../api";
-import { addDays, addMonths, formatDate, formatTime, startOfMonth, startOfWeek, today } from "../lib/dates";
-import { friendlyError, notifyChanged, useChanged } from "../lib/feedback";
+import {
+  addDays,
+  addMonths,
+  formatDate,
+  formatTime,
+  isoDate,
+  parseIsoDate,
+  startOfMonth,
+  startOfWeek,
+  today,
+} from "../lib/dates";
+import { friendlyError, notifyChanged, toast, useChanged } from "../lib/feedback";
 import { periodRanges, periodWord, timesheetRows, type Period } from "../lib/insights";
 import {
   aggregateMicroProjects,
+  analyzeMicroProjects,
+  applyAbsorbSuggestion,
+  applyAllSmartRecommendations,
+  applyExistingMerge,
   buildMicroSeries,
+  extractKeywordForBlock,
+  mergeMicroKeywords,
   mergeSuggestionsIntoExisting,
   mergeSuggestionsIntoNew,
-  suggestMicroProjects,
   type MatchedBlock,
   type MicroGranularity,
   type MicroSeriesRow,
   type MicroSuggestion,
+  type SmartAbsorbSuggestion,
+  type SmartExistingMerge,
+  type SmartMicroAnalysis,
+  type SmartUnassignedTransfer,
 } from "../lib/microProjects";
 import { useAnimatedNumber } from "../lib/motion";
 import { cn } from "../lib/utils";
@@ -40,7 +73,14 @@ function parseKeywords(raw: string): string[] {
     .filter(Boolean);
 }
 
-function useMicroProjectData(projectId: string, period: Period, includeSuggestions: boolean) {
+const EMPTY_ANALYSIS: SmartMicroAnalysis = {
+  existingMerges: [],
+  absorbSuggestions: [],
+  newClusters: [],
+  unassignedTransfers: [],
+};
+
+function useMicroProjectData(projectId: string, projectName: string, period: Period, includeSuggestions: boolean) {
   const [items, setItems] = useState<MicroProject[]>([]);
   const [curBlocks, setCurBlocks] = useState<PlanBlock[]>([]);
   const [prevBlocks, setPrevBlocks] = useState<PlanBlock[]>([]);
@@ -117,14 +157,18 @@ function useMicroProjectData(projectId: string, period: Period, includeSuggestio
         +ranges.prevEnd,
         curTs,
         prevTs,
+        projectName,
       ),
-    [curBlocks, prevBlocks, curTs, prevTs, projectId, items, ranges],
+    [curBlocks, prevBlocks, curTs, prevTs, projectId, projectName, items, ranges],
   );
 
-  const suggestions = useMemo(
-    () => (includeSuggestions ? suggestMicroProjects(recentBlocks, projectId, items, recentTs) : []),
-    [includeSuggestions, recentBlocks, recentTs, projectId, items],
+  const analysis = useMemo(
+    () =>
+      includeSuggestions ? analyzeMicroProjects(recentBlocks, projectId, items, recentTs, projectName) : EMPTY_ANALYSIS,
+    [includeSuggestions, recentBlocks, recentTs, projectId, projectName, items],
   );
+
+  const suggestions = analysis.newClusters;
 
   const save = useCallback(
     async (next: MicroProject[]) => {
@@ -140,7 +184,7 @@ function useMicroProjectData(projectId: string, period: Period, includeSuggestio
     [projectId],
   );
 
-  return { items, report, suggestions, loading, error, versus: ranges.versus, save };
+  return { items, report, analysis, suggestions, loading, error, versus: ranges.versus, save };
 }
 
 /**
@@ -198,8 +242,8 @@ export function MicroProjectsBreakdown({
   }, [project.id, granularity, count, version]);
 
   const seriesReport = useMemo(
-    () => buildMicroSeries(blocks, tsEntries, project.id, items, granularity, count),
-    [blocks, tsEntries, project.id, items, granularity, count],
+    () => buildMicroSeries(blocks, tsEntries, project.id, items, granularity, count, undefined, project.name),
+    [blocks, tsEntries, project.id, project.name, items, granularity, count],
   );
 
   const animCurrent = useAnimatedNumber(seriesReport.currentTotal);
@@ -440,7 +484,7 @@ export function MicroProjectsSummary({
   period: Period;
   onOpenTab: () => void;
 }) {
-  const { items, report, loading } = useMicroProjectData(project.id, period, false);
+  const { items, report, loading } = useMicroProjectData(project.id, project.name, period, false);
   if (loading || items.length === 0) return null;
 
   return (
@@ -492,9 +536,14 @@ export function MicroProjectsSummary({
   );
 }
 
-/** Proje detayı "Mikro projeler" sekmesi: oluşturma, zaman bloklarından otomatik öneri ve takip. */
+/** Proje detayı "Mikro projeler" sekmesi: oluşturma, akıllı öneri/birleştirme ve takip. */
 export function MicroProjectsPanel({ project, period }: { project: Tag; period: Period }) {
-  const { items, report, suggestions, loading, error, save } = useMicroProjectData(project.id, period, true);
+  const { items, report, analysis, suggestions, loading, error, save } = useMicroProjectData(
+    project.id,
+    project.name,
+    period,
+    true,
+  );
   const [name, setName] = useState("");
   const [keywords, setKeywords] = useState("");
   const [budgetHours, setBudgetHours] = useState("");
@@ -647,21 +696,118 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
     }
   }
 
-  async function addAllSuggestions() {
-    if (saving || suggestions.length === 0) return;
+  const totalSmartActions =
+    analysis.existingMerges.length +
+    analysis.absorbSuggestions.length +
+    analysis.newClusters.length +
+    analysis.unassignedTransfers.length;
+
+  async function applyOverlapMerge(merge: SmartExistingMerge) {
+    if (saving) return;
     setSaving(true);
     try {
-      const next = [...items];
-      for (const s of suggestions) {
-        next.push({
-          id: crypto.randomUUID(),
-          name: s.name,
-          keywords: s.keywords,
-          color: nextMicroColor(next),
-          budgetHours: null,
-        });
+      await save(applyExistingMerge(items, merge));
+      toast(`${merge.absorbNames.join(", ")} → ${merge.keepName} altında birleştirildi`);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function applyAbsorb(absorb: SmartAbsorbSuggestion) {
+    if (saving) return;
+    setSaving(true);
+    try {
+      await save(applyAbsorbSuggestion(items, absorb));
+      toast(`${absorb.variants.join(", ")} → ${absorb.targetName} alt projesine katıldı`);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function runTransfers(transfers: SmartUnassignedTransfer[]): Promise<number> {
+    if (transfers.length === 0) return 0;
+    const byDay = new Map<string, Set<string>>();
+    for (const t of transfers) {
+      const dayKey = isoDate(new Date(Date.parse(t.start)));
+      const set = byDay.get(dayKey) ?? new Set<string>();
+      set.add(t.blockId);
+      byDay.set(dayKey, set);
+    }
+    let moved = 0;
+    for (const [dayKey, ids] of byDay) {
+      const dayStart = parseIsoDate(dayKey);
+      const dayEnd = addDays(dayStart, 1);
+      const dayBlocks = await api.getPlan(dayStart.toISOString(), dayEnd.toISOString());
+      const assign: { start: string; end: string; projectId: string }[] = [];
+      let changed = false;
+      const updated = dayBlocks.map((b) => {
+        if (!ids.has(b.id) || b.projectId !== null) return b;
+        changed = true;
+        moved += 1;
+        assign.push({ start: b.start, end: b.end, projectId: project.id });
+        return { ...b, projectId: project.id };
+      });
+      if (changed) {
+        await api.savePlan(dayStart.toISOString(), dayEnd.toISOString(), updated, assign);
       }
+    }
+    return moved;
+  }
+
+  async function transferUnassigned(transfers: SmartUnassignedTransfer[]) {
+    if (saving || transfers.length === 0) return;
+    setSaving(true);
+    try {
+      const moved = await runTransfers(transfers);
+      if (moved > 0) {
+        notifyChanged();
+        toast(`${moved} projesiz blok ${project.name} projesine aktarıldı`);
+      }
+    } catch (e) {
+      toast(friendlyError(e), { tone: "error" });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function applyAllSmart() {
+    if (saving || totalSmartActions === 0) return;
+    setSaving(true);
+    try {
+      const hasMicroChanges =
+        analysis.existingMerges.length > 0 || analysis.absorbSuggestions.length > 0 || analysis.newClusters.length > 0;
+      if (hasMicroChanges) {
+        const next = applyAllSmartRecommendations(items, analysis, nextMicroColor);
+        await save(next);
+      }
+      const moved = await runTransfers(analysis.unassignedTransfers);
+      if (moved > 0) notifyChanged();
+      const parts: string[] = [];
+      if (analysis.existingMerges.length > 0) parts.push(`${analysis.existingMerges.length} tekrar birleştirildi`);
+      if (analysis.absorbSuggestions.length > 0)
+        parts.push(`${analysis.absorbSuggestions.length} başlık mevcuta katıldı`);
+      if (analysis.newClusters.length > 0) parts.push(`${analysis.newClusters.length} alt proje eklendi`);
+      if (moved > 0) parts.push(`${moved} blok projeye aktarıldı`);
+      if (parts.length > 0) toast(`Akıllı düzenleme tamamlandı: ${parts.join(", ")}`);
+    } catch (e) {
+      toast(friendlyError(e), { tone: "error" });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function assignBlockToMicro(note: string, targetId: string) {
+    if (saving || !note.trim() || !targetId) return;
+    const kw = extractKeywordForBlock(note, project.name);
+    if (!kw) return;
+    setSaving(true);
+    try {
+      const next = items.map((m) =>
+        m.id === targetId ? { ...m, keywords: mergeMicroKeywords(m.name, m.keywords, [kw]) } : m,
+      );
       await save(next);
+      const target = items.find((m) => m.id === targetId);
+      if (target) toast(`"${kw}" → ${target.name} alt projesine bağlandı`);
     } finally {
       setSaving(false);
     }
@@ -745,16 +891,19 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
         </div>
       </form>
 
-      {/* Zaman bloklarından otomatik önerilen alt projeler */}
-      {suggestions.length > 0 && (
-        <div className="space-y-2.5 rounded-xl border border-dashed bg-muted/25 p-3.5">
+      {/* Akıllı öneriler: otomatik birleştirme, mevcuta katma, yeni kümeler ve projesiz blok aktarımı */}
+      {totalSmartActions > 0 && (
+        <div className="space-y-3 rounded-xl border border-brand-2/35 bg-brand-soft/40 p-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
               <Sparkles className="size-3.5 text-brand-2" />
-              <span>Zaman bloklarından ve çizelgeden otomatik öneriler</span>
+              <span>Akıllı alt proje asistanı</span>
+              <span className="rounded-full bg-background/80 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground tabular">
+                {totalSmartActions} tespit
+              </span>
             </div>
-            <div className="flex items-center gap-1.5">
-              {(suggestions.length >= 2 || items.length > 0) && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {suggestions.length > 0 && (suggestions.length >= 2 || items.length > 0) && (
                 <Button
                   type="button"
                   variant={mergeMode ? "secondary" : "outline"}
@@ -764,161 +913,309 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
                   onClick={toggleMergeMode}
                 >
                   <Combine className="size-3" />
-                  {mergeMode ? "Vazgeç" : "Birleştir"}
+                  {mergeMode ? "Vazgeç" : "Elle birleştir"}
                 </Button>
               )}
-              {!mergeMode && suggestions.length >= 2 && (
+              {!mergeMode && (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={saving}
+                  className="h-6 px-2.5 text-[11px]"
+                  onClick={() => void applyAllSmart()}
+                >
+                  <Wand2 className="size-3" />
+                  Tümünü akıllı uygula
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {/* 1) Projesiz bloklardan bu projeye otomatik aktarım */}
+          {analysis.unassignedTransfers.length > 0 && (
+            <div className="space-y-1.5 rounded-lg border bg-card/90 p-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-foreground">
+                  <ArrowRight className="size-3 text-brand-2" />
+                  <span>
+                    {analysis.unassignedTransfers.length} projesiz zaman bloğu {project.name} ile eşleşiyor
+                  </span>
+                  <span className="text-muted-foreground tabular">
+                    ({formatDuration(analysis.unassignedTransfers.reduce((s, t) => s + t.seconds, 0))})
+                  </span>
+                </div>
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
                   disabled={saving}
                   className="h-6 px-2 text-[11px]"
-                  onClick={() => void addAllSuggestions()}
+                  onClick={() => void transferUnassigned(analysis.unassignedTransfers)}
                 >
-                  <Plus className="size-3" /> Tümünü ekle ({suggestions.length})
+                  <ArrowRight className="size-3" />
+                  Projeye aktar
                 </Button>
-              )}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {analysis.unassignedTransfers.slice(0, 6).map((t) => (
+                  <span
+                    key={t.blockId}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-muted/60 px-2 py-0.5 text-[11px] text-muted-foreground"
+                  >
+                    <span className="max-w-44 truncate text-foreground">{t.note}</span>
+                    <span>→</span>
+                    <span className="inline-flex items-center gap-1 font-medium text-foreground">
+                      <i className="size-1.5 rounded-full" style={{ background: `var(--c${t.matchedMicroColor})` }} />
+                      {t.matchedMicroName}
+                    </span>
+                    <span className="tabular">{formatDuration(t.seconds)}</span>
+                  </span>
+                ))}
+              </div>
             </div>
-          </div>
-
-          {mergeMode && (
-            <p className="text-[11px] text-muted-foreground">
-              Birleştirmek istediğin önerileri seç — seçilen tüm isimler anahtar sözcük olarak eklenir ve süreleri tek
-              alt projede toplanır.
-            </p>
           )}
 
-          <div className="flex flex-wrap gap-1.5">
-            {suggestions.map((s) => {
-              const picked = mergeMode && selectedSug.includes(s.name);
-              return (
-                <button
-                  key={s.name}
-                  type="button"
-                  disabled={saving}
-                  aria-pressed={mergeMode ? picked : undefined}
-                  onClick={() => (mergeMode ? toggleSuggestionPick(s) : void addSuggestion(s))}
-                  className={cn(
-                    "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors disabled:opacity-50",
-                    picked
-                      ? "border-primary bg-primary/12 text-foreground"
-                      : "bg-card hover:border-primary/50 hover:bg-accent",
-                  )}
-                >
-                  {mergeMode ? (
-                    <span
-                      className={cn(
-                        "grid size-3.5 place-items-center rounded-full border",
-                        picked ? "border-primary bg-primary text-primary-foreground" : "border-muted-foreground/40",
-                      )}
-                    >
-                      {picked && <Check className="size-2.5" />}
-                    </span>
-                  ) : (
-                    <Plus className="size-3 text-primary" />
-                  )}
-                  <span className="font-medium">{s.name}</span>
-                  <span className="text-[11px] text-muted-foreground tabular">
-                    {formatDuration(s.seconds)} · {s.blockCount} blok
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          {mergeMode && selectedSuggestions.length > 0 && (
-            <form
-              onSubmit={(e) => void applyMerge(e)}
-              className="card-enter space-y-2.5 rounded-lg border bg-card p-3 shadow-xs"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="font-medium text-foreground">
-                  {selectedSuggestions.length} öneri seçildi ·{" "}
-                  <span className="text-muted-foreground tabular">
-                    {formatDuration(selectedSuggestions.reduce((a, s) => a + s.seconds, 0))} ·{" "}
-                    {selectedSuggestions.reduce((a, s) => a + s.blockCount, 0)} blok
-                  </span>
-                </div>
-                {items.length > 0 && selectedSuggestions.length >= 2 && (
-                  <div className="inline-flex rounded-md border bg-muted/50 p-0.5 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => setMergeTarget("new")}
-                      className={cn(
-                        "rounded px-2 py-0.5 font-medium transition-colors",
-                        mergeTarget === "new" ? "bg-background text-foreground shadow-2xs" : "text-muted-foreground",
-                      )}
-                    >
-                      Yeni alt proje
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMergeTarget("existing");
-                        if (!mergeIntoId) setMergeIntoId(items[0]?.id ?? "");
-                      }}
-                      className={cn(
-                        "rounded px-2 py-0.5 font-medium transition-colors",
-                        mergeTarget === "existing"
-                          ? "bg-background text-foreground shadow-2xs"
-                          : "text-muted-foreground",
-                      )}
-                    >
-                      Mevcut alt projeye kat
-                    </button>
-                  </div>
-                )}
+          {/* 2) Mevcut alt projeler arasında tespit edilen tekrarlar */}
+          {analysis.existingMerges.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-medium text-muted-foreground">
+                Birleştirilebilecek mevcut alt projeler
               </div>
-
-              {mergeTarget === "existing" && items.length > 0 ? (
-                <div className="flex flex-wrap items-center gap-2">
-                  <Select value={mergeIntoId || items[0]?.id || ""} onValueChange={setMergeIntoId}>
-                    <SelectTrigger size="sm" className="h-8 min-w-52 flex-1 text-xs" aria-label="Hedef alt proje">
-                      <SelectValue placeholder="Alt proje seç…" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {items.map((m) => (
-                        <SelectItem key={m.id} value={m.id}>
-                          <span className="flex items-center gap-2">
-                            <i className="size-2 rounded-full" style={{ background: `var(--c${m.color})` }} />
-                            <span>{m.name}</span>
-                          </span>
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <Button type="submit" size="sm" className="h-8 px-3 text-xs" disabled={saving}>
-                    <Combine className="size-3.5" />
-                    Mevcut alt projeye kat ({selectedSuggestions.length})
+              {analysis.existingMerges.map((m) => (
+                <div
+                  key={m.keepId}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card/90 px-2.5 py-2 text-xs"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <GitMerge className="size-3 shrink-0 text-brand-2" />
+                      <span className="font-medium">{m.absorbNames.join(", ")}</span>
+                      <ArrowRight className="size-3 text-muted-foreground" />
+                      <span className="inline-flex items-center gap-1 font-semibold">
+                        <i className="size-2 rounded-full" style={{ background: `var(--c${m.keepColor})` }} />
+                        {m.keepName}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">{m.reason}</div>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={saving}
+                    className="h-6 px-2 text-[11px]"
+                    onClick={() => void applyOverlapMerge(m)}
+                  >
+                    <GitMerge className="size-3" />
+                    Birleştir
                   </Button>
                 </div>
-              ) : (
-                <div className="flex flex-wrap items-center gap-2">
-                  <Input
-                    value={mergeName}
-                    onChange={(e) => setMergeName(e.target.value)}
-                    placeholder="Birleşik alt proje adı (ör. SD App)"
-                    className="h-8 min-w-52 flex-1 text-xs"
-                  />
+              ))}
+            </div>
+          )}
+
+          {/* 3) Mevcut alt projelere otomatik katılması tespit edilen başlıklar */}
+          {analysis.absorbSuggestions.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-medium text-muted-foreground">
+                Mevcut alt projelere katılacak başlıklar
+              </div>
+              {analysis.absorbSuggestions.map((a) => (
+                <div
+                  key={a.targetId}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card/90 px-2.5 py-2 text-xs"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-medium">{a.variants.join(", ")}</span>
+                      <ArrowRight className="size-3 text-muted-foreground" />
+                      <span className="inline-flex items-center gap-1 font-semibold">
+                        <i className="size-2 rounded-full" style={{ background: `var(--c${a.targetColor})` }} />
+                        {a.targetName}
+                      </span>
+                      <span className="text-[11px] text-muted-foreground tabular">
+                        {formatDuration(a.seconds)} · {a.blockCount} blok
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">{a.reason}</div>
+                  </div>
                   <Button
-                    type="submit"
+                    type="button"
+                    variant="outline"
                     size="sm"
-                    className="h-8 px-3 text-xs"
-                    disabled={saving || selectedSuggestions.length < 2 || !mergeName.trim()}
+                    disabled={saving}
+                    className="h-6 px-2 text-[11px]"
+                    onClick={() => void applyAbsorb(a)}
                   >
-                    <Combine className="size-3.5" />
-                    Birleştir ve ekle ({selectedSuggestions.length})
+                    <Combine className="size-3" />
+                    Kat
                   </Button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* 4) Otomatik kümelenmiş yeni alt proje önerileri */}
+          {suggestions.length > 0 && (
+            <div className="space-y-2">
+              {(analysis.existingMerges.length > 0 ||
+                analysis.absorbSuggestions.length > 0 ||
+                analysis.unassignedTransfers.length > 0) && (
+                <div className="text-[11px] font-medium text-muted-foreground">
+                  Otomatik kümelenmiş yeni alt projeler
                 </div>
               )}
 
-              {selectedSuggestions.length === 1 && items.length === 0 && (
+              {mergeMode && (
                 <p className="text-[11px] text-muted-foreground">
-                  Yeni alt proje olarak birleştirmek için en az 1 öneri daha seç.
+                  Elle birleştirmek istediğin önerileri seç — tüm isimler anahtar sözcük olarak eklenir ve süreleri tek
+                  alt projede toplanır.
                 </p>
               )}
-            </form>
+
+              <div className="flex flex-wrap gap-1.5">
+                {suggestions.map((s) => {
+                  const picked = mergeMode && selectedSug.includes(s.name);
+                  const mergedCount = s.mergedLabels && s.mergedLabels.length > 1 ? s.mergedLabels.length : 0;
+                  return (
+                    <button
+                      key={s.name}
+                      type="button"
+                      disabled={saving}
+                      title={
+                        mergedCount > 0 ? `Otomatik birleştirilen başlıklar: ${s.mergedLabels!.join(" · ")}` : undefined
+                      }
+                      aria-pressed={mergeMode ? picked : undefined}
+                      onClick={() => (mergeMode ? toggleSuggestionPick(s) : void addSuggestion(s))}
+                      className={cn(
+                        "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors disabled:opacity-50",
+                        picked
+                          ? "border-primary bg-primary/12 text-foreground"
+                          : "bg-card hover:border-primary/50 hover:bg-accent",
+                      )}
+                    >
+                      {mergeMode ? (
+                        <span
+                          className={cn(
+                            "grid size-3.5 place-items-center rounded-full border",
+                            picked ? "border-primary bg-primary text-primary-foreground" : "border-muted-foreground/40",
+                          )}
+                        >
+                          {picked && <Check className="size-2.5" />}
+                        </span>
+                      ) : (
+                        <Plus className="size-3 text-primary" />
+                      )}
+                      <span className="font-medium">{s.name}</span>
+                      {mergedCount > 0 && (
+                        <span className="rounded-full bg-brand-soft px-1.5 py-0.5 text-[10px] font-medium text-brand-ink dark:text-brand-1">
+                          {mergedCount} başlık
+                        </span>
+                      )}
+                      <span className="text-[11px] text-muted-foreground tabular">
+                        {formatDuration(s.seconds)} · {s.blockCount} blok
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {mergeMode && selectedSuggestions.length > 0 && (
+                <form
+                  onSubmit={(e) => void applyMerge(e)}
+                  className="card-enter space-y-2.5 rounded-lg border bg-card p-3 shadow-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="font-medium text-foreground">
+                      {selectedSuggestions.length} öneri seçildi ·{" "}
+                      <span className="text-muted-foreground tabular">
+                        {formatDuration(selectedSuggestions.reduce((a, s) => a + s.seconds, 0))} ·{" "}
+                        {selectedSuggestions.reduce((a, s) => a + s.blockCount, 0)} blok
+                      </span>
+                    </div>
+                    {items.length > 0 && selectedSuggestions.length >= 2 && (
+                      <div className="inline-flex rounded-md border bg-muted/50 p-0.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setMergeTarget("new")}
+                          className={cn(
+                            "rounded px-2 py-0.5 font-medium transition-colors",
+                            mergeTarget === "new"
+                              ? "bg-background text-foreground shadow-2xs"
+                              : "text-muted-foreground",
+                          )}
+                        >
+                          Yeni alt proje
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMergeTarget("existing");
+                            if (!mergeIntoId) setMergeIntoId(items[0]?.id ?? "");
+                          }}
+                          className={cn(
+                            "rounded px-2 py-0.5 font-medium transition-colors",
+                            mergeTarget === "existing"
+                              ? "bg-background text-foreground shadow-2xs"
+                              : "text-muted-foreground",
+                          )}
+                        >
+                          Mevcut alt projeye kat
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {mergeTarget === "existing" && items.length > 0 ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Select value={mergeIntoId || items[0]?.id || ""} onValueChange={setMergeIntoId}>
+                        <SelectTrigger size="sm" className="h-8 min-w-52 flex-1 text-xs" aria-label="Hedef alt proje">
+                          <SelectValue placeholder="Alt proje seç…" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {items.map((m) => (
+                            <SelectItem key={m.id} value={m.id}>
+                              <span className="flex items-center gap-2">
+                                <i className="size-2 rounded-full" style={{ background: `var(--c${m.color})` }} />
+                                <span>{m.name}</span>
+                              </span>
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <Button type="submit" size="sm" className="h-8 px-3 text-xs" disabled={saving}>
+                        <Combine className="size-3.5" />
+                        Mevcut alt projeye kat ({selectedSuggestions.length})
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Input
+                        value={mergeName}
+                        onChange={(e) => setMergeName(e.target.value)}
+                        placeholder="Birleşik alt proje adı (ör. SD App)"
+                        className="h-8 min-w-52 flex-1 text-xs"
+                      />
+                      <Button
+                        type="submit"
+                        size="sm"
+                        className="h-8 px-3 text-xs"
+                        disabled={saving || selectedSuggestions.length < 2 || !mergeName.trim()}
+                      >
+                        <Combine className="size-3.5" />
+                        Birleştir ve ekle ({selectedSuggestions.length})
+                      </Button>
+                    </div>
+                  )}
+
+                  {selectedSuggestions.length === 1 && items.length === 0 && (
+                    <p className="text-[11px] text-muted-foreground">
+                      Yeni alt proje olarak birleştirmek için en az 1 öneri daha seç.
+                    </p>
+                  )}
+                </form>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -1056,7 +1353,15 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
                   {formatDuration(report.other.seconds)}
                 </span>
               </button>
-              {expanded === "__other" && <BlockList blocks={report.other.blocks} emptyText="" />}
+              {expanded === "__other" && (
+                <BlockList
+                  blocks={report.other.blocks}
+                  emptyText=""
+                  microProjects={items}
+                  disabled={saving}
+                  onAssign={(note, targetId) => void assignBlockToMicro(note, targetId)}
+                />
+              )}
             </div>
           )}
         </div>
@@ -1065,7 +1370,19 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
   );
 }
 
-function BlockList({ blocks, emptyText }: { blocks: MatchedBlock[]; emptyText: string }) {
+function BlockList({
+  blocks,
+  emptyText,
+  microProjects,
+  disabled,
+  onAssign,
+}: {
+  blocks: MatchedBlock[];
+  emptyText: string;
+  microProjects?: MicroProject[];
+  disabled?: boolean;
+  onAssign?: (note: string, targetId: string) => void;
+}) {
   if (blocks.length === 0) {
     return <div className="border-t bg-muted/20 px-4 py-3 text-xs text-muted-foreground">{emptyText}</div>;
   }
@@ -1082,6 +1399,27 @@ function BlockList({ blocks, emptyText }: { blocks: MatchedBlock[]; emptyText: s
           <span className="min-w-0 flex-1 truncate">
             {b.note || <em className="text-muted-foreground">Not yok</em>}
           </span>
+          {onAssign && microProjects && microProjects.length > 0 && b.note.trim() && (
+            <Select value="" onValueChange={(id) => onAssign(b.note, id)} disabled={disabled}>
+              <SelectTrigger
+                size="sm"
+                className="h-6 w-32 shrink-0 text-[11px] text-muted-foreground"
+                aria-label="Alt projeye aktar"
+              >
+                <SelectValue placeholder="Alt projeye aktar…" />
+              </SelectTrigger>
+              <SelectContent>
+                {microProjects.map((m) => (
+                  <SelectItem key={m.id} value={m.id}>
+                    <span className="flex items-center gap-1.5">
+                      <i className="size-2 rounded-full" style={{ background: `var(--c${m.color})` }} />
+                      <span>{m.name}</span>
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
           <span className="shrink-0 font-medium tabular">{formatDuration(b.seconds)}</span>
         </li>
       ))}
