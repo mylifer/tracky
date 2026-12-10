@@ -142,10 +142,14 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
   };
   // Arama görünümden çıkınca kaybolmasın.
   const [search, setSearch] = useState<SearchState>({ query: "", days: 30 });
-  // Projeler sayfasında açık proje (Müşteriler'den bir projeye gidince de); sayfadan çıkınca kapanır.
+  // Projeler sayfasında açık proje (Müşteriler'den ya da Eğilimler → Alt projeler'den gidince); sayfadan çıkınca kapanır.
   const [openProject, setOpenProject] = useState<string | null>(null);
+  const [openProjectTab, setOpenProjectTab] = useState<"overview" | "micro" | "blocks" | "settings">("overview");
   useEffect(() => {
-    if (view !== "projects") setOpenProject(null);
+    if (view !== "projects") {
+      setOpenProject(null);
+      setOpenProjectTab("overview");
+    }
   }, [view]);
   // Kenar çubuğu rozetleri (bekleyen öneriler, atanmamış süre, aktarılmamış günler).
   const badges = useSidebarBadges(view);
@@ -542,6 +546,11 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
                   {view === "trends" && (
                     <Trends
                       onAddProject={() => setView("projects")}
+                      onOpenProjectMicro={(id) => {
+                        setOpenProjectTab("micro");
+                        setOpenProject(id);
+                        setView("projects");
+                      }}
                       onSearch={(query) => {
                         setSearch({ query, days: 30 });
                         setView("search");
@@ -578,7 +587,15 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
                     />
                   )}
                   {view === "projects" && (
-                    <ProjectsPage open={openProject} onOpen={setOpenProject} onSuggestions={onSuggestions} />
+                    <ProjectsPage
+                      open={openProject}
+                      initialTab={openProjectTab}
+                      onOpen={(id) => {
+                        if (!id) setOpenProjectTab("overview");
+                        setOpenProject(id);
+                      }}
+                      onSuggestions={onSuggestions}
+                    />
                   )}
                   {view === "categories" && <TagsPage key="category" kind="category" onSuggestions={onSuggestions} />}
                   {view === "settings" && <Settings status={status} onChange={refresh} section={settingsSection} />}
