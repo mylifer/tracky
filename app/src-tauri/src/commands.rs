@@ -797,6 +797,26 @@ pub async fn save_plan(
     Ok(Edited::new(changed.max(1), record(&app, ops)))
 }
 
+/// Projesiz (`project_id IS NULL`) onaylı plan bloklarını doğrudan ilgili projeye atar.
+/// Günün öteki bloklarının zaman aralıklarına dokunmaz; eski üst üste binen bloklar yüzünden
+/// engellenmeden otomatik aktarım yapılabilmesini sağlar.
+#[tauri::command]
+pub async fn assign_plan_blocks_project(
+    app: AppHandle,
+    block_ids: Vec<String>,
+    project_id: String,
+) -> CmdResult<usize> {
+    let shared = app.state::<Shared>();
+    let moved = lock(&shared.store)
+        .assign_plan_blocks_project(&block_ids, &project_id)
+        .map_err(err)?;
+    if moved > 0 {
+        let _ = app.state::<crate::Worker>().tx.send(Command::Refresh);
+        let _ = app.emit("changed", ());
+    }
+    Ok(moved)
+}
+
 /// Takvim bloğunu projeye atar; `None` kurallara döndürür. Bloklar birleşmez: aynı projeye
 /// atanan ardışık bloklar ayrı kalır ([`tracky_core::Store::set_block_project`]).
 #[tauri::command]

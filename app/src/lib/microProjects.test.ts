@@ -7,9 +7,11 @@ import {
   applyAllSmartRecommendations,
   applyExistingMerge,
   buildMicroSeries,
+  findUnassignedBlocksToAutoRoute,
   matchMicroProject,
   mergeSuggestionsIntoExisting,
   mergeSuggestionsIntoNew,
+  planAutoMicroMaintenance,
   routeWindowByMicroProjects,
   suggestMicroProjects,
 } from "./microProjects";
@@ -333,5 +335,39 @@ describe("microProjects", () => {
     expect(windows[0]).toMatchObject({ projectId: "tulpara", title: "Sahil Defter App" });
     expect(windows[1]).toMatchObject({ projectId: "other-project", title: "Tulpara Checkout notes" });
     expect(names.has("Sahil Defter App")).toBe(true);
+  });
+
+  it("plans automatic zero-click maintenance for high-confidence absorbs, duplicate merges, and unassigned blocks", () => {
+    const existing: MicroProject[] = [
+      { id: "p1", name: "Tulpara Pitchdeck", keywords: ["Pitchdeck"], color: 1 },
+      { id: "c1", name: "Tulpara Checkout", keywords: [], color: 2 },
+      { id: "c2", name: "Checkout", keywords: ["kasa"], color: 3 },
+    ];
+    const blocks: PlanBlock[] = [
+      blk("1", "2026-12-01T09:00:00Z", "2026-12-01T11:00:00Z", "Tulpara KVP Pitchdeck Design"),
+      blk("2", "2026-12-02T09:00:00Z", "2026-12-02T11:00:00Z", "KVP Pitch Deck Design"),
+      blk("3", "2026-12-03T09:00:00Z", "2026-12-03T11:00:00Z", "Tulpara KVP"),
+      blk("4", "2026-12-04T09:00:00Z", "2026-12-04T11:00:00Z", "Tulpara Checkout UI/UX"),
+      blk("5", "2026-12-05T09:00:00Z", "2026-12-05T11:00:00Z", "Price Calculator UI/UX"),
+      {
+        id: "u1",
+        start: "2026-11-05T08:00:00Z",
+        end: "2026-11-05T08:45:00Z",
+        projectId: null,
+        note: "Pitchdeck // KVP // Working Session #2",
+      },
+    ];
+    const analysis = analyzeMicroProjects(blocks, "tulpara", existing, [], "Tulpara");
+    const plan = planAutoMicroMaintenance(existing, analysis);
+
+    // Tekrar mevcut alt proje + %100 ortak geçişli "KVP" otomatik uygulanır; yeni Price Calculator kullanıcıya bırakılır.
+    expect(plan.nextItems).not.toBeNull();
+    expect(plan.nextItems!.map((m) => m.name)).toEqual(["Tulpara Pitchdeck", "Tulpara Checkout"]);
+    expect(plan.nextItems![0].keywords).toEqual(expect.arrayContaining(["Pitchdeck", "KVP"]));
+    expect(plan.nextItems![1].keywords).toEqual(expect.arrayContaining(["Checkout", "kasa"]));
+    expect(plan.transferBlockIds).toEqual(["u1"]);
+
+    const routed = findUnassignedBlocksToAutoRoute(blocks, { tulpara: existing }, new Map([["tulpara", "Tulpara"]]));
+    expect(routed).toEqual([{ projectId: "tulpara", projectName: "Tulpara", blockIds: ["u1"] }]);
   });
 });

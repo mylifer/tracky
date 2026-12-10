@@ -450,6 +450,10 @@ const handlers: Record<string, Handler> = {
   }),
   dismiss_whats_new: () => null,
   set_auto_update: (a) => ({ ...update, auto: a.enabled as boolean }),
+  take_pending_nav: () => null,
+  get_micro_projects: () => ({}),
+  save_micro_projects: () => ({}),
+  assign_plan_blocks_project: () => 0,
   preview_rule: () => ({
     matchedSeconds: 1800,
     gainedSeconds: 1800,

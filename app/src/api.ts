@@ -1030,6 +1030,9 @@ export const api = {
     blocks: PlanBlock[],
     assign: { start: string; end: string; projectId: string }[],
   ) => invoke<Edited>("save_plan", { start, end, blocks, assign }),
+  /** Projesiz onaylı plan bloklarını doğrudan ilgili projeye atar (eski çakışan bloklara takılmaz). */
+  assignPlanBlocksProject: (blockIds: string[], projectId: string) =>
+    invoke<number>("assign_plan_blocks_project", { blockIds, projectId }),
   /** Aralıktaki oturumlara elle proje; `null` kurallara döndürür. */
   /** Aralıkta kullanılan uygulamalar ("Son süreyi ata" önizlemesi). */
   rangeApps: (start: string, end: string) => invoke<UsageTotal[]>("range_apps", { start, end }),
