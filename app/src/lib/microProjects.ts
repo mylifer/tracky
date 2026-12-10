@@ -433,3 +433,59 @@ export function suggestMicroProjects(
     .slice(0, 8)
     .map((x) => ({ ...x, keywords: [] }));
 }
+
+/**
+ * Anahtar sözcükleri Türkçe duyarsız tekilleştirir; ana adla aynı olanları eler.
+ */
+export function mergeMicroKeywords(baseName: string, ...groups: string[][]): string[] {
+  const baseFold = fold(baseName.trim());
+  const seen = new Set<string>(baseFold ? [baseFold] : []);
+  const out: string[] = [];
+  for (const list of groups) {
+    for (const raw of list) {
+      const t = raw.trim();
+      if (!t) continue;
+      const key = fold(t);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(t);
+    }
+  }
+  return out;
+}
+
+/** Birden fazla öneriyi tek yeni alt projede birleştirir (diğer öneri adları anahtar sözcük olur). */
+export function mergeSuggestionsIntoNew(
+  selected: MicroSuggestion[],
+  targetName: string,
+  color: number,
+  id: string,
+): MicroProject {
+  const name = targetName.trim() || selected[0]?.name.trim() || "";
+  const keywords = mergeMicroKeywords(
+    name,
+    selected.map((s) => s.name),
+    selected.flatMap((s) => s.keywords),
+  );
+  return { id, name, keywords, color, budgetHours: null };
+}
+
+/** Seçilen önerileri mevcut bir alt projenin anahtar sözcüklerine katar. */
+export function mergeSuggestionsIntoExisting(
+  items: MicroProject[],
+  targetId: string,
+  selected: MicroSuggestion[],
+): MicroProject[] {
+  return items.map((m) => {
+    if (m.id !== targetId) return m;
+    return {
+      ...m,
+      keywords: mergeMicroKeywords(
+        m.name,
+        m.keywords,
+        selected.map((s) => s.name),
+        selected.flatMap((s) => s.keywords),
+      ),
+    };
+  });
+}
