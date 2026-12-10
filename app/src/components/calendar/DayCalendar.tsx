@@ -1,5 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
-import { AppWindow, CalendarDays, ChevronDown, FileSpreadsheet, MousePointer2, Shapes, Video } from "lucide-react";
+import {
+  AppWindow,
+  CalendarDays,
+  Check,
+  ChevronDown,
+  FileSpreadsheet,
+  MousePointer2,
+  Shapes,
+  Sparkles,
+  Video,
+} from "lucide-react";
 import type { CalendarMeeting, EditScope, EntryView, IdleSpan, Segment, Tag, WindowSpan, WorkBlock } from "../../api";
 import { formatDuration } from "../../api";
 import { addDays, formatTime, fromWallMs } from "../../lib/dates";
@@ -322,146 +332,165 @@ export function DayCalendar({
           </button>
         </div>
       )}
-      <div
-        className="sticky top-(--cal-head) z-20 grid gap-x-2 bg-card pb-2 text-[11px] font-medium text-muted-foreground"
-        style={grid}
-      >
-        <span />
-        <span className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 overflow-hidden">
-          <span className="truncate">{planHere ? "Plan" : "Oturumlar"}</span>
-          {onDraft && !planHere && <DraftMenu value={draft} onChange={onDraft} />}
-          {planHere && plan.confirmed && (
-            <button
-              type="button"
-              className="shrink-0 rounded border px-1.5 font-medium text-foreground hover:bg-accent disabled:opacity-50"
-              title="Bilgisayar kaydından öneri hazırla: geçmişte onayladığın bloklardan öğrenir (bilgisayarında çalışır, internete bağlanmaz)"
-              disabled={plan.suggesting}
-              onClick={() => void plan.suggest()}
-            >
-              {plan.suggesting ? "Öneriliyor…" : "Öner"}
-            </button>
-          )}
-          {planHere && plan.drafts.length > 0 && (
-            <button
-              type="button"
-              className="shrink-0 rounded px-1 font-medium text-primary hover:bg-accent"
-              title="Kesik çizgili önerilerin hepsi onaylı blok olur ve zaman çizelgesine gider"
-              onClick={() => {
-                const { next, meetings: approvedMeetings, approved, skipped } = approveAll(plan);
-                if (approved === 0) return;
-                const msg =
-                  skipped > 0
-                    ? `${approved} öneri onaylandı (${skipped} çakışan öneri açıkta bırakıldı)`
-                    : `${approved} öneri onaylandı`;
-                void plan.save(next, msg, approvedMeetings);
-              }}
-            >
-              Onayla
-            </button>
-          )}
-          {planHere && (plan.canUndoSuggestions || plan.hasStoredSuggestions) && (
-            <button
-              type="button"
-              className="shrink-0 rounded px-1 font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
-              title={
-                plan.canUndoSuggestions
-                  ? "Bilgisayar kaydından hazırlanan önerileri geri al"
-                  : "Bilgisayar kaydından hazırlanan önerileri temizle"
-              }
-              onClick={plan.clearSuggestions}
-            >
-              {plan.canUndoSuggestions ? "Geri al" : "Temizle"}
-            </button>
-          )}
-          {!planHere && expanded.size > 0 && (
-            <button
-              type="button"
-              className="shrink-0 rounded px-1 text-primary hover:bg-accent"
-              title="Açılan parçaları yeniden taslakta topla"
-              onClick={() => setExpanded(new Set())}
-            >
-              Topla
-            </button>
-          )}
-        </span>
-        {showSheet && (
-          <span
-            className="flex min-w-0 items-center gap-1 overflow-hidden"
-            title="Her satır yazıldığı aralıkta: başlangıç saatinden yazılan saat kadar. Kesikli: gönderilmemiş blok"
-          >
-            <FileSpreadsheet className="size-3 shrink-0" />
-            <span className="truncate">Zaman çizelgesi</span>
-          </span>
-        )}
-        {showMeetings && <span className="min-w-0 truncate">Toplantılar</span>}
-        <span
-          className="flex min-w-0 items-center gap-1 overflow-hidden"
-          title={
-            hidden > 0
-              ? `Sığmayan ${hidden} kısa pencere gizli: yakınlaştırınca ya da pencere genişleyince görünür`
-              : "Her pencere başladığı saatte, gerçekten geçen süresiyle"
-          }
-        >
-          <AppWindow className="size-3 shrink-0" />
-          <span className="truncate">Pencereler</span>
-          {hidden > 0 && (
-            <Popover open={hiddenOpen} onOpenChange={setHiddenOpen}>
-              <PopoverTrigger asChild>
+      <div className="sticky top-(--cal-head) z-20 bg-card pb-2">
+        {planHere && (plan.drafts.length > 0 || plan.canUndoSuggestions || plan.hasStoredSuggestions) && (
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/25 bg-primary/8 px-3 py-1.5 text-xs">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="size-2 shrink-0 rounded-full bg-primary" aria-hidden />
+              <span className="truncate font-medium text-foreground">
+                {plan.drafts.length > 0
+                  ? plan.hasStoredSuggestions
+                    ? `${plan.drafts.length} öneri onay bekliyor`
+                    : `${plan.drafts.length} toplantı önerisi onay bekliyor`
+                  : "Öneriler güncellendi"}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {(plan.canUndoSuggestions || plan.hasStoredSuggestions) && (
                 <button
                   type="button"
-                  className="shrink-0 rounded px-1 font-normal text-muted-foreground/80 underline-offset-2 hover:bg-accent hover:text-foreground hover:underline"
+                  className="rounded-md px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                  title={
+                    plan.canUndoSuggestions
+                      ? "Bilgisayar kaydından hazırlanan önerileri geri al"
+                      : "Bilgisayar kaydından hazırlanan önerileri temizle"
+                  }
+                  onClick={plan.clearSuggestions}
                 >
-                  · {hidden} gizli
+                  {plan.canUndoSuggestions ? "Geri al" : "Temizle"}
                 </button>
-              </PopoverTrigger>
-              <PopoverContent align="end" className="max-h-72 w-72 overflow-y-auto p-1.5">
-                <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
-                  Şeritlere sığmayan pencereler ({hidden})
-                </div>
-                <ul className="space-y-0.5">
-                  {hiddenItems.map((p) => {
-                    const label = itemLabel(p);
-                    const time = `${formatTime(new Date(p.start))}–${formatTime(new Date(p.end))}`;
-                    return (
-                      <li key={p.key}>
-                        <button
-                          type="button"
-                          disabled={!onRange}
-                          onClick={(e) => {
-                            if (!onRange) return;
-                            const rect = e.currentTarget.getBoundingClientRect();
-                            const x = e.detail === 0 ? rect.left + rect.width / 2 : e.clientX;
-                            const y = e.detail === 0 ? rect.top + rect.height / 2 : e.clientY;
-                            setHiddenOpen(false);
-                            onRange(p.start, p.end, x, y, {
-                              appIds: [p.appId],
-                              titles: [p.title],
-                              label: `${p.appName} · ${label}`,
-                            });
-                          }}
-                          className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-accent disabled:cursor-default"
-                          title={`${p.appName} · ${time}`}
-                        >
-                          <AppIcon appId={p.appId} name={p.appName} size={14} />
-                          <span className="min-w-0 flex-1 truncate">{label}</span>
-                          <span className="shrink-0 text-[10px] text-muted-foreground tabular">
-                            {formatTime(new Date(p.start))}
-                          </span>
-                          <span className="shrink-0 text-[11px] font-medium text-muted-foreground tabular">
-                            {formatDuration(p.ms / 1000)}
-                          </span>
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </PopoverContent>
-            </Popover>
+              )}
+              {plan.drafts.length > 0 && (
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground shadow-2xs transition-opacity hover:opacity-90"
+                  title="Kesik çizgili önerilerin hepsi onaylı blok olur ve zaman çizelgesine gider"
+                  onClick={() => {
+                    const { next, meetings: approvedMeetings, approved, skipped } = approveAll(plan);
+                    if (approved === 0) return;
+                    const msg =
+                      skipped > 0
+                        ? `${approved} öneri onaylandı (${skipped} çakışan öneri açıkta bırakıldı)`
+                        : `${approved} öneri onaylandı`;
+                    void plan.save(next, msg, approvedMeetings);
+                  }}
+                >
+                  <Check className="size-3" aria-hidden />
+                  <span>Tümünü onayla ({plan.drafts.length})</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+        <div className="grid items-center gap-x-2 text-[11px] font-medium text-muted-foreground" style={grid}>
+          <span />
+          <span className="flex min-w-0 items-center justify-between gap-1 overflow-hidden">
+            <span className={cn("truncate", planHere && "font-semibold text-foreground")}>
+              {planHere ? "Plan" : "Oturumlar"}
+            </span>
+            {onDraft && !planHere && <DraftMenu value={draft} onChange={onDraft} />}
+            {planHere && plan.confirmed && (
+              <button
+                type="button"
+                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-background/70 px-2 py-0.5 text-[11px] font-medium text-foreground shadow-2xs transition-colors hover:bg-accent disabled:opacity-50"
+                title="Bilgisayar kaydından öneri hazırla: geçmişte onayladığın bloklardan öğrenir (bilgisayarında çalışır, internete bağlanmaz)"
+                disabled={plan.suggesting}
+                onClick={() => void plan.suggest()}
+              >
+                <Sparkles className="size-3 text-primary" aria-hidden />
+                <span>{plan.suggesting ? "Öneriliyor…" : "Öner"}</span>
+              </button>
+            )}
+            {!planHere && expanded.size > 0 && (
+              <button
+                type="button"
+                className="shrink-0 rounded px-1 text-primary hover:bg-accent"
+                title="Açılan parçaları yeniden taslakta topla"
+                onClick={() => setExpanded(new Set())}
+              >
+                Topla
+              </button>
+            )}
+          </span>
+          {showSheet && (
+            <span
+              className="flex min-w-0 items-center gap-1 overflow-hidden"
+              title="Her satır yazıldığı aralıkta: başlangıç saatinden yazılan saat kadar. Kesikli: gönderilmemiş blok"
+            >
+              <FileSpreadsheet className="size-3 shrink-0" />
+              <span className="truncate">Zaman çizelgesi</span>
+            </span>
           )}
-        </span>
-        <span title="Kategori: her aralıkta en çok süren">
-          <Shapes className="size-3" />
-        </span>
+          {showMeetings && <span className="min-w-0 truncate">Toplantılar</span>}
+          <span
+            className="flex min-w-0 items-center gap-1 overflow-hidden"
+            title={
+              hidden > 0
+                ? `Sığmayan ${hidden} kısa pencere gizli: yakınlaştırınca ya da pencere genişleyince görünür`
+                : "Her pencere başladığı saatte, gerçekten geçen süresiyle"
+            }
+          >
+            <AppWindow className="size-3 shrink-0" />
+            <span className="truncate">Pencereler</span>
+            {hidden > 0 && (
+              <Popover open={hiddenOpen} onOpenChange={setHiddenOpen}>
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    className="shrink-0 rounded px-1 font-normal text-muted-foreground/80 underline-offset-2 hover:bg-accent hover:text-foreground hover:underline"
+                  >
+                    · {hidden} gizli
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent align="end" className="max-h-72 w-72 overflow-y-auto p-1.5">
+                  <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
+                    Şeritlere sığmayan pencereler ({hidden})
+                  </div>
+                  <ul className="space-y-0.5">
+                    {hiddenItems.map((p) => {
+                      const label = itemLabel(p);
+                      const time = `${formatTime(new Date(p.start))}–${formatTime(new Date(p.end))}`;
+                      return (
+                        <li key={p.key}>
+                          <button
+                            type="button"
+                            disabled={!onRange}
+                            onClick={(e) => {
+                              if (!onRange) return;
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              const x = e.detail === 0 ? rect.left + rect.width / 2 : e.clientX;
+                              const y = e.detail === 0 ? rect.top + rect.height / 2 : e.clientY;
+                              setHiddenOpen(false);
+                              onRange(p.start, p.end, x, y, {
+                                appIds: [p.appId],
+                                titles: [p.title],
+                                label: `${p.appName} · ${label}`,
+                              });
+                            }}
+                            className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-accent disabled:cursor-default"
+                            title={`${p.appName} · ${time}`}
+                          >
+                            <AppIcon appId={p.appId} name={p.appName} size={14} />
+                            <span className="min-w-0 flex-1 truncate">{label}</span>
+                            <span className="shrink-0 text-[10px] text-muted-foreground tabular">
+                              {formatTime(new Date(p.start))}
+                            </span>
+                            <span className="shrink-0 text-[11px] font-medium text-muted-foreground tabular">
+                              {formatDuration(p.ms / 1000)}
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </PopoverContent>
+              </Popover>
+            )}
+          </span>
+          <span title="Kategori: her aralıkta en çok süren">
+            <Shapes className="size-3" />
+          </span>
+        </div>
       </div>
       <div className="grid gap-x-2 pt-1.5" style={grid}>
         <div className="col-start-1 row-start-1">
