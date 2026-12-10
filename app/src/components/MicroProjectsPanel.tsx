@@ -770,12 +770,26 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
     }
   }
 
+  const formRef = useRef<HTMLFormElement>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   function startEdit(mp: MicroProject) {
     setEditingId(mp.id);
     setName(mp.name);
     setKeywords(mp.keywords.join(", "));
     setBudgetHours(mp.budgetHours ? String(mp.budgetHours) : "");
     setColor(mp.color);
+    requestAnimationFrame(() => {
+      formRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      nameInputRef.current?.focus();
+    });
   }
 
   function resetForm() {
@@ -830,15 +844,16 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
   // mevcut alt projeye katma ve projesiz eşleşen blokları bu projeye atama) kullanıcıya sormadan
   // otomatik uygula.
   const autoSigRef = useRef<string>("");
+  const autoBusyRef = useRef(false);
   useEffect(() => {
-    if (loading || saving) return;
+    if (loading || autoBusyRef.current) return;
     const plan = planAutoMicroMaintenance(items, analysis);
     if (!plan.nextItems && plan.transferBlockIds.length === 0) return;
     const sig = `${project.id}:${plan.summary.join("|")}:${plan.transferBlockIds.join(",")}`;
     if (autoSigRef.current === sig) return;
     autoSigRef.current = sig;
+    autoBusyRef.current = true;
 
-    let live = true;
     setSaving(true);
     (async () => {
       try {
@@ -853,19 +868,17 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
             notices.push(`${moved} projesiz blok → ${project.name}`);
           }
         }
-        if (live && notices.length > 0) {
+        if (mountedRef.current && notices.length > 0) {
           toast(`Otomatik düzenlendi: ${notices.join(" · ")}`);
         }
       } catch (e) {
-        if (live) toast(friendlyError(e), { tone: "error" });
+        if (mountedRef.current) toast(friendlyError(e), { tone: "error" });
       } finally {
-        if (live) setSaving(false);
+        autoBusyRef.current = false;
+        if (mountedRef.current) setSaving(false);
       }
     })();
-    return () => {
-      live = false;
-    };
-  }, [loading, saving, items, analysis, project.id, project.name, save]);
+  }, [loading, items, analysis, project.id, project.name, save]);
 
   // Yalnızca kullanıcının karar vermesi gereken (henüz tanımlı olmayan yeni alt projeler ve
   // orta güvenli eşleşmeler) öneri kartında gösterilir; kesin olanlar yukarıda otomatik uygulanır.
@@ -926,10 +939,12 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
 
   async function remove(id: string) {
     if (saving) return;
+    const target = items.find((m) => m.id === id);
     setSaving(true);
     try {
       await save(items.filter((m) => m.id !== id));
       if (editingId === id) resetForm();
+      if (target) toast(`"${target.name}" alt projesi silindi`);
     } finally {
       setSaving(false);
     }
@@ -943,7 +958,14 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
       {items.length > 0 && <MicroProjectsBreakdown project={project} items={items} period={period} />}
 
       {/* Alt proje ekleme / düzenleme formu */}
-      <form onSubmit={submit} className="space-y-3 rounded-xl border bg-card p-4 shadow-xs">
+      <form
+        ref={formRef}
+        onSubmit={submit}
+        className={cn(
+          "space-y-3 rounded-xl border bg-card p-4 shadow-xs transition-shadow",
+          editingId && "border-primary ring-1 ring-primary/30",
+        )}
+      >
         <div className="flex items-center justify-between gap-2">
           <div className="text-xs font-semibold">
             {editingId ? "Alt projeyi düzenle" : `${project.name} altına alt proje (subkategori) ekle`}
@@ -956,6 +978,7 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
         </div>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1.2fr)_minmax(0,1.4fr)_110px_auto]">
           <Input
+            ref={nameInputRef}
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Ad (ör. Pitchdeck, SD App, Trumore Charging)"
@@ -1330,8 +1353,10 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
                       )}
                     </div>
                     <Button
+                      type="button"
                       variant="ghost"
                       size="icon"
+                      disabled={saving}
                       className="size-7 text-muted-foreground hover:text-foreground"
                       title="Düzenle"
                       onClick={() => startEdit(r.micro)}
@@ -1339,8 +1364,10 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
                       <Pencil className="size-3.5" />
                     </Button>
                     <Button
+                      type="button"
                       variant="ghost"
                       size="icon"
+                      disabled={saving}
                       className="size-7 text-muted-foreground hover:text-destructive"
                       title="Sil"
                       onClick={() => void remove(r.micro.id)}
