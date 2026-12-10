@@ -14,9 +14,18 @@ import {
   X,
 } from "lucide-react";
 import { api, formatDuration, type MicroProject, type PlanBlock, type Tag, type TimesheetEntry } from "../api";
-import { addDays, addMonths, formatDate, formatTime, startOfMonth, startOfWeek, today } from "../lib/dates";
+import {
+  addDays,
+  addMonths,
+  formatDate,
+  formatTime,
+  parseIsoDate,
+  startOfMonth,
+  startOfWeek,
+  today,
+} from "../lib/dates";
 import { friendlyError, notifyChanged, toast, useChanged } from "../lib/feedback";
-import { periodRanges, periodWord, timesheetRows, type Period } from "../lib/insights";
+import { customLabel, periodRanges, periodWord, timesheetRows, type Period } from "../lib/insights";
 import {
   aggregateMicroProjects,
   analyzeMicroProjects,
@@ -174,21 +183,62 @@ function useMicroProjectData(projectId: string, projectName: string, period: Per
   return { items, report, analysis, suggestions, loading, error, versus: ranges.versus, save };
 }
 
+function periodBreakdownPreset(period: Period | undefined): {
+  granularity: MicroGranularity;
+  span: number;
+  anchorMode: "now" | "lastMonth" | "custom";
+  focusTotal: boolean;
+} {
+  if (!period || period === "week") {
+    return { granularity: "week", span: 8, anchorMode: "now", focusTotal: false };
+  }
+  if (period === "month") {
+    return { granularity: "month", span: 6, anchorMode: "now", focusTotal: false };
+  }
+  if (period === "lastMonth") {
+    return { granularity: "month", span: 6, anchorMode: "lastMonth", focusTotal: false };
+  }
+  if (period === "quarter") {
+    return { granularity: "month", span: 3, anchorMode: "now", focusTotal: true };
+  }
+  if (period === "year") {
+    return { granularity: "month", span: 12, anchorMode: "now", focusTotal: true };
+  }
+  // Özel aralık
+  const s = parseIsoDate(period.start);
+  const e = parseIsoDate(period.end);
+  const days = Math.max(1, Math.round((+e - +s) / 86_400_000) + 1);
+  if (days <= 56) {
+    const weeks = Math.max(2, Math.min(12, Math.ceil(days / 7)));
+    return { granularity: "week", span: weeks, anchorMode: "custom", focusTotal: true };
+  }
+  const months = Math.max(
+    2,
+    Math.min(12, (e.getFullYear() - s.getFullYear()) * 12 + (e.getMonth() - s.getMonth()) + 1),
+  );
+  return { granularity: "month", span: months, anchorMode: "custom", focusTotal: true };
+}
+
 /**
- * Seçilen projenin alt projeleri için haftalık (8 / 12 hafta) veya aylık (6 / 12 ay) dağılım:
- * güncel hafta / güncel ay dahil yığılmış grafik + alt proje satır listesi.
+ * Seçilen projenin alt projeleri için haftalık veya aylık dağılım:
+ * üstteki dönem filtresi (`Bu hafta`, `Bu ay`, `Geçen ay`, `Son 3 ay`, `Son 12 ay`) değiştikçe
+ * grafik ve tablo sütunları anında seçilen döneme uyarlanır.
  */
 export function MicroProjectsBreakdown({
   project,
   items,
+  period,
   onManage,
 }: {
   project: Tag;
   items: MicroProject[];
+  period?: Period;
   onManage?: () => void;
 }) {
-  const [granularity, setGranularity] = useState<MicroGranularity>("week");
-  const [span, setSpan] = useState<number>(8);
+  const preset = useMemo(() => periodBreakdownPreset(period), [period]);
+  const [granularity, setGranularity] = useState<MicroGranularity>(preset.granularity);
+  const [span, setSpan] = useState<number>(preset.span);
+  const [manualOverride, setManualOverride] = useState(false);
   const [blocks, setBlocks] = useState<PlanBlock[]>([]);
   const [tsEntries, setTsEntries] = useState<TimesheetEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -196,14 +246,36 @@ export function MicroProjectsBreakdown({
   const [version, setVersion] = useState(0);
   useChanged(() => setVersion((v) => v + 1));
 
-  const count = granularity === "week" ? (span === 12 ? 12 : 8) : span === 12 ? 12 : 6;
+  // Üst dönem filtresi değişince grafik ve tablo sütunlarını otomatik eşitle.
+  const periodKey = typeof period === "string" ? period : period ? `${period.start}:${period.end}` : "";
+  useEffect(() => {
+    setGranularity(preset.granularity);
+    setSpan(preset.span);
+    setManualOverride(false);
+  }, [periodKey, preset.granularity, preset.span]);
+
+  const effectiveAnchorMode = manualOverride ? "now" : preset.anchorMode;
+  const isLastMonth = effectiveAnchorMode === "lastMonth";
+  const isCustom = effectiveAnchorMode === "custom" && typeof period === "object" && period !== null;
+  const focusTotal = !manualOverride && preset.focusTotal;
+  const isPartial = !isLastMonth && (!isCustom || parseIsoDate(period.end) >= today());
+  const count = Math.max(1, span);
+
+  const anchorDate = useMemo(() => {
+    const now = today();
+    if (isLastMonth) return addMonths(startOfMonth(now), -1);
+    if (isCustom) return parseIsoDate(period.end);
+    return now;
+  }, [isLastMonth, isCustom, period]);
 
   useEffect(() => {
     let live = true;
     const now = today();
     const start =
-      granularity === "week" ? addDays(startOfWeek(now), -(count - 1) * 7) : startOfMonth(addMonths(now, -(count - 1)));
-    const end = addDays(now, 1);
+      granularity === "week"
+        ? addDays(startOfWeek(anchorDate), -(count - 1) * 7)
+        : startOfMonth(addMonths(anchorDate, -(count - 1)));
+    const end = isLastMonth ? startOfMonth(now) : isCustom ? addDays(parseIsoDate(period.end), 1) : addDays(now, 1);
     const days = Math.max(1, Math.round((+end - +start) / 86_400_000));
     setLoading(true);
     Promise.all([
@@ -226,27 +298,57 @@ export function MicroProjectsBreakdown({
     return () => {
       live = false;
     };
-  }, [project.id, granularity, count, version]);
+  }, [project.id, granularity, count, anchorDate, isLastMonth, isCustom, period, version]);
 
   const seriesReport = useMemo(
-    () => buildMicroSeries(blocks, tsEntries, project.id, items, granularity, count, undefined, project.name),
-    [blocks, tsEntries, project.id, project.name, items, granularity, count],
+    () =>
+      buildMicroSeries(blocks, tsEntries, project.id, items, granularity, count, anchorDate, project.name, isPartial),
+    [blocks, tsEntries, project.id, project.name, items, granularity, count, anchorDate, isPartial],
   );
 
-  const animCurrent = useAnimatedNumber(seriesReport.currentTotal);
+  // Son 3 ay / Son 12 ay / özel aralık seçiliyken satırları dönem toplamına göre sırala.
+  const sortedRows = useMemo(() => {
+    if (!focusTotal) return seriesReport.rows;
+    const named = seriesReport.rows.filter((r) => r.id !== "__other__");
+    const other = seriesReport.rows.filter((r) => r.id === "__other__");
+    named.sort((a, b) => b.total - a.total || b.current - a.current || a.name.localeCompare(b.name, "tr"));
+    return [...named, ...other];
+  }, [seriesReport.rows, focusTotal]);
+
+  const currentColLabel = isLastMonth
+    ? "Geçen ay"
+    : isCustom
+      ? granularity === "week"
+        ? "Son hafta"
+        : "Son ay"
+      : granularity === "week"
+        ? "Bu hafta"
+        : "Bu ay";
+  const prevLabel = isLastMonth ? "Önceki ay" : granularity === "week" ? "Geçen hafta" : "Geçen ay";
+  const totalColLabel = isCustom
+    ? customLabel(period)
+    : !manualOverride && period === "quarter"
+      ? "Son 3 ay"
+      : !manualOverride && period === "year"
+        ? "Son 12 ay"
+        : `${count} ${granularity === "week" ? "hf" : "ay"} toplam`;
+  const primaryLabel = focusTotal ? totalColLabel : currentColLabel;
+
+  const primaryTotal = focusTotal ? seriesReport.grandTotal : seriesReport.currentTotal;
+  const animPrimary = useAnimatedNumber(primaryTotal);
   const animGrand = useAnimatedNumber(seriesReport.grandTotal);
-  const currentLabel = granularity === "week" ? "Bu hafta" : "Bu ay";
-  const prevLabel = granularity === "week" ? "Geçen hafta" : "Geçen ay";
-  const topCurrent = seriesReport.rows.find((r) => r.id !== "__other__" && r.current > 0) ?? seriesReport.rows[0];
+  const topRow = focusTotal
+    ? (sortedRows.find((r) => r.id !== "__other__" && r.total > 0) ?? sortedRows[0])
+    : (sortedRows.find((r) => r.id !== "__other__" && r.current > 0) ?? sortedRows[0]);
+  const topVal = topRow ? (focusTotal ? topRow.total : topRow.current) : 0;
   const diff = seriesReport.currentTotal - seriesReport.previousTotal;
-  const maxVal = useMemo(() => Math.max(1, ...seriesReport.rows.flatMap((r) => r.values)), [seriesReport.rows]);
+  const maxVal = useMemo(() => Math.max(1, ...sortedRows.flatMap((r) => r.values)), [sortedRows]);
   const chartSeries = useMemo(
     () =>
-      seriesReport.rows
-        .filter((r) => r.total > 0)
-        .map((r) => ({ key: r.id, name: r.name, color: r.color, values: r.values })),
-    [seriesReport.rows],
+      sortedRows.filter((r) => r.total > 0).map((r) => ({ key: r.id, name: r.name, color: r.color, values: r.values })),
+    [sortedRows],
   );
+  const spanOptions = granularity === "week" ? [8, 12] : [3, 6, 12];
 
   return (
     <section className="space-y-4 rounded-xl border bg-card p-4 shadow-xs">
@@ -254,13 +356,16 @@ export function MicroProjectsBreakdown({
         <div className="flex items-center gap-2 text-xs font-semibold">
           <Layers className="size-3.5 text-primary" />
           <span>{project.name} · Alt proje zaman dağılımı</span>
-          <span className="font-normal text-muted-foreground">({currentLabel.toLocaleLowerCase("tr")} dahil)</span>
+          <span className="font-normal text-muted-foreground">
+            ({isPartial ? `${currentColLabel.toLocaleLowerCase("tr")} dahil` : primaryLabel.toLocaleLowerCase("tr")})
+          </span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Tabs
             value={granularity}
             onValueChange={(v) => {
               const g = v as MicroGranularity;
+              setManualOverride(true);
               setGranularity(g);
               setSpan(g === "week" ? 8 : 6);
             }}
@@ -274,9 +379,15 @@ export function MicroProjectsBreakdown({
               </TabsTrigger>
             </TabsList>
           </Tabs>
-          <Tabs value={String(count)} onValueChange={(v) => setSpan(Number(v))}>
+          <Tabs
+            value={String(spanOptions.includes(count) ? count : spanOptions[0])}
+            onValueChange={(v) => {
+              setManualOverride(true);
+              setSpan(Number(v));
+            }}
+          >
             <TabsList className="h-7" aria-label="Süre aralığı">
-              {(granularity === "week" ? [8, 12] : [6, 12]).map((opt) => (
+              {spanOptions.map((opt) => (
                 <TabsTrigger key={opt} value={String(opt)} className="px-2 text-[11px]">
                   {opt} {granularity === "week" ? "hf" : "ay"}
                 </TabsTrigger>
@@ -294,13 +405,18 @@ export function MicroProjectsBreakdown({
 
       <ErrorText>{error}</ErrorText>
 
-      {/* 3 Özet Kart: Bu hafta/ay, En yoğun alt proje, Dönem toplamı */}
+      {/* 3 Özet Kart: Seçili dönem, En yoğun alt proje, Dönem toplamı / güncel kıyas */}
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
         <div className="rounded-lg border bg-background/60 p-3">
-          <div className="text-[11px] text-muted-foreground">{currentLabel} (güncel)</div>
-          <div className="mt-1 text-xl font-bold tracking-tight tabular">{formatDuration(Math.round(animCurrent))}</div>
+          <div className="text-[11px] text-muted-foreground">
+            {primaryLabel}
+            {isPartial && !focusTotal ? " (güncel)" : ""}
+          </div>
+          <div className="mt-1 text-xl font-bold tracking-tight tabular">{formatDuration(Math.round(animPrimary))}</div>
           <div className="mt-1 text-[11px] text-muted-foreground tabular">
-            {seriesReport.previousTotal > 0 ? (
+            {focusTotal ? (
+              `${currentColLabel}: ${formatDuration(seriesReport.currentTotal)}`
+            ) : seriesReport.previousTotal > 0 ? (
               <>
                 {prevLabel}: {formatDuration(seriesReport.previousTotal)}{" "}
                 <span
@@ -319,33 +435,35 @@ export function MicroProjectsBreakdown({
         </div>
 
         <div className="rounded-lg border bg-background/60 p-3">
-          <div className="text-[11px] text-muted-foreground">{currentLabel} en yoğun alt proje</div>
-          {topCurrent && topCurrent.current > 0 ? (
+          <div className="text-[11px] text-muted-foreground">{primaryLabel} en yoğun alt proje</div>
+          {topRow && topVal > 0 ? (
             <>
               <div className="mt-1 flex items-center gap-2 text-base font-bold tracking-tight">
-                <i className="size-2.5 shrink-0 rounded-full" style={{ background: topCurrent.color }} />
-                <span className="truncate">{topCurrent.name}</span>
+                <i className="size-2.5 shrink-0 rounded-full" style={{ background: topRow.color }} />
+                <span className="truncate">{topRow.name}</span>
               </div>
               <div className="mt-1 text-[11px] text-muted-foreground tabular">
-                {formatDuration(topCurrent.current)}
-                {seriesReport.currentTotal > 0
-                  ? ` · ${currentLabel.toLocaleLowerCase("tr")} payı %${Math.round((topCurrent.current / seriesReport.currentTotal) * 100)}`
+                {formatDuration(topVal)}
+                {primaryTotal > 0
+                  ? ` · ${primaryLabel.toLocaleLowerCase("tr")} payı %${Math.round((topVal / primaryTotal) * 100)}`
                   : ""}
               </div>
             </>
           ) : (
             <>
               <div className="mt-1 text-base font-semibold text-muted-foreground">—</div>
-              <div className="mt-1 text-[11px] text-muted-foreground">{currentLabel} kayıtlı blok yok</div>
+              <div className="mt-1 text-[11px] text-muted-foreground">{primaryLabel} kayıtlı blok yok</div>
             </>
           )}
         </div>
 
         <div className="rounded-lg border bg-background/60 p-3">
           <div className="text-[11px] text-muted-foreground">
-            Son {count} {granularity === "week" ? "hafta" : "ay"} toplamı
+            {focusTotal ? `${currentColLabel} (güncel)` : totalColLabel}
           </div>
-          <div className="mt-1 text-xl font-bold tracking-tight tabular">{formatDuration(Math.round(animGrand))}</div>
+          <div className="mt-1 text-xl font-bold tracking-tight tabular">
+            {formatDuration(Math.round(focusTotal ? seriesReport.currentTotal : animGrand))}
+          </div>
           <div className="mt-1 text-[11px] text-muted-foreground tabular">{items.length} tanımlı alt proje</div>
         </div>
       </div>
@@ -360,34 +478,42 @@ export function MicroProjectsBreakdown({
             tipLabels={seriesReport.buckets.map((b) => b.tipLabel)}
             series={chartSeries}
             height={176}
-            partial
+            partial={isPartial}
           />
           <p className="text-[11px] text-muted-foreground">
-            Soluk son sütun süren {granularity === "week" ? "güncel haftayı" : "güncel ayı"} gösterir; üzerine gelerek
-            alt proje dökümünü görebilirsin.
+            {isPartial
+              ? `Soluk son sütun süren ${granularity === "week" ? "güncel haftayı" : "güncel ayı"} gösterir; üzerine gelerek alt proje dökümünü görebilirsin.`
+              : "Sütunların üzerine gelerek ilgili dönemin alt proje dökümünü görebilirsin."}
           </p>
         </div>
       ) : (
         <p className="rounded-lg border border-dashed py-6 text-center text-xs text-muted-foreground">
-          Son {count} {granularity === "week" ? "haftada" : "ayda"} {project.name} için kayıtlı blok bulunamadı.
+          {primaryLabel} aralığında {project.name} için kayıtlı blok bulunamadı.
         </p>
       )}
 
-      {/* Alt Proje Satır Listesi (Mini çubuklar + Güncel + Toplam) */}
-      {seriesReport.rows.length > 0 && (
+      {/* Alt Proje Satır Listesi (Mini çubuklar + Dönem sütunları) */}
+      {sortedRows.length > 0 && (
         <div className="space-y-1.5 pt-1">
-          <div className="grid grid-cols-[minmax(0,1.2fr)_minmax(0,2fr)_80px_80px] items-end gap-3 px-2 text-[11px] text-muted-foreground">
+          <div className="grid grid-cols-[minmax(0,1.2fr)_minmax(0,2fr)_88px_92px] items-end gap-3 px-2 text-[11px] text-muted-foreground">
             <span>Alt proje</span>
             <span className="flex justify-between tabular">
               <span>{seriesReport.buckets[0]?.label}</span>
-              <span>{currentLabel.toLocaleLowerCase("tr")}</span>
+              <span>{seriesReport.buckets[seriesReport.buckets.length - 1]?.label}</span>
             </span>
-            <span className="text-right">{currentLabel}</span>
-            <span className="text-right">Toplam</span>
+            <span className={cn("text-right", !focusTotal && "font-medium text-foreground")}>{currentColLabel}</span>
+            <span className={cn("text-right", focusTotal && "font-medium text-foreground")}>{totalColLabel}</span>
           </div>
           <ul className="divide-y rounded-lg border bg-background/50">
-            {seriesReport.rows.map((row) => (
-              <MicroSeriesListRow key={row.id} row={row} buckets={seriesReport.buckets} max={maxVal} />
+            {sortedRows.map((row) => (
+              <MicroSeriesListRow
+                key={row.id}
+                row={row}
+                buckets={seriesReport.buckets}
+                max={maxVal}
+                partial={isPartial}
+                focusTotal={focusTotal}
+              />
             ))}
           </ul>
         </div>
@@ -400,15 +526,19 @@ function MicroSeriesListRow({
   row,
   buckets,
   max,
+  partial = true,
+  focusTotal = false,
 }: {
   row: MicroSeriesRow;
   buckets: { label: string; tipLabel: string; current: boolean }[];
   max: number;
+  partial?: boolean;
+  focusTotal?: boolean;
 }) {
   const [hover, setHover] = useState<number | null>(null);
   const last = row.values.length - 1;
   return (
-    <li className="grid grid-cols-[minmax(0,1.2fr)_minmax(0,2fr)_80px_80px] items-center gap-3 px-3 py-2">
+    <li className="grid grid-cols-[minmax(0,1.2fr)_minmax(0,2fr)_88px_92px] items-center gap-3 px-3 py-2">
       <span className="flex min-w-0 items-center gap-2">
         <i className="size-2 shrink-0 rounded-full" style={{ background: row.color }} />
         <span className="truncate text-xs font-medium">{row.name}</span>
@@ -424,7 +554,7 @@ function MicroSeriesListRow({
             <span
               className={cn(
                 "bar-grow-y block w-full rounded-t-[3px] transition-[height,opacity,transform] duration-200 ease-out",
-                i === last && "opacity-55",
+                partial && i === last && "opacity-55",
                 hover !== null && hover !== i && "opacity-25",
                 hover === i && "scale-y-[1.08] brightness-110",
               )}
@@ -446,13 +576,26 @@ function MicroSeriesListRow({
         <>
           <span
             className={cn(
-              "text-right text-xs font-semibold tabular",
-              row.current === 0 && "font-normal text-muted-foreground",
+              "text-right text-xs tabular",
+              !focusTotal
+                ? row.current > 0
+                  ? "font-semibold text-foreground"
+                  : "font-normal text-muted-foreground"
+                : "text-muted-foreground",
             )}
           >
             {row.current > 0 ? formatDuration(row.current) : "—"}
           </span>
-          <span className="text-right text-xs text-muted-foreground tabular">
+          <span
+            className={cn(
+              "text-right text-xs tabular",
+              focusTotal
+                ? row.total > 0
+                  ? "font-semibold text-foreground"
+                  : "font-normal text-muted-foreground"
+                : "text-muted-foreground",
+            )}
+          >
             {row.total > 0 ? formatDuration(row.total) : "—"}
           </span>
         </>
@@ -796,8 +939,8 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
     <div className="space-y-4">
       <ErrorText>{error}</ErrorText>
 
-      {/* Haftalık / Aylık Alt Proje Dağılımı (güncel hafta / ay dahil) */}
-      {items.length > 0 && <MicroProjectsBreakdown project={project} items={items} />}
+      {/* Haftalık / Aylık Alt Proje Dağılımı (üstteki dönem filtresiyle senkron) */}
+      {items.length > 0 && <MicroProjectsBreakdown project={project} items={items} period={period} />}
 
       {/* Alt proje ekleme / düzenleme formu */}
       <form onSubmit={submit} className="space-y-3 rounded-xl border bg-card p-4 shadow-xs">
