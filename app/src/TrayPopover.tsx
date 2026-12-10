@@ -19,6 +19,7 @@ import { GoalRing } from "./components/Summary";
 import { Button } from "./components/ui/button";
 import { addDays, formatTime, isoDate, today } from "./lib/dates";
 import { useLatest } from "./lib/latest";
+import { useAnimatedNumber } from "./lib/motion";
 import { draw, fromApi, MIN, toApi } from "./lib/plan";
 import { FILTER_MIN, projectGroups, readRecent, rememberRecent } from "./lib/projectOptions";
 import { activeProjects, tagColor, tagMap } from "./lib/tags";
@@ -182,6 +183,7 @@ export default function TrayPopover() {
     return { totalSeconds: total, topProjects: top };
   }, [plan, tags]);
   const maxProj = topProjects[0]?.seconds || 1;
+  const animatedTotal = useAnimatedNumber(totalSeconds, 420);
   const target = dailyHours * 3600;
   const ratio = target > 0 ? totalSeconds / target : 0;
   const paused = tracking?.paused ?? false;
@@ -315,7 +317,7 @@ export default function TrayPopover() {
               <span>Kum · Bugün</span>
             </div>
             <div className="mt-0.5 text-2xl leading-none font-semibold tracking-tight tabular">
-              {formatDuration(totalSeconds)}
+              {formatDuration(Math.round(animatedTotal))}
             </div>
             <div className="mt-1 text-[11px] text-muted-foreground tabular">
               Hedef {dailyHours} sa · %{Math.min(999, Math.round(ratio * 100))}

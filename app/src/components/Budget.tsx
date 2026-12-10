@@ -46,7 +46,7 @@ export function BudgetMeter({
   const bar = (
     <span className={cn("block h-1 overflow-hidden rounded-full bg-muted", compact ? "w-14" : "w-full")}>
       <span
-        className="block h-full rounded-full"
+        className="bar-grow-x block h-full rounded-full transition-[width,background-color] duration-500 ease-[var(--ease-out-expo)]"
         style={{ width: `${Math.min(100, ratio * 100)}%`, background: barColor(usage, color) }}
       />
     </span>

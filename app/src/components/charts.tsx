@@ -43,7 +43,7 @@ function useTip() {
   const flip = tip && ref.current ? tip.x > ref.current.clientWidth * 0.6 : false;
   const node = tip && (
     <div
-      className="pointer-events-none absolute z-30 w-max max-w-64 rounded-lg border bg-popover px-2.5 py-1.5 text-[11px] leading-snug text-popover-foreground shadow-md"
+      className="tip-pop pointer-events-none absolute z-30 w-max max-w-64 rounded-lg border bg-popover/95 px-2.5 py-1.5 text-[11px] leading-snug text-popover-foreground shadow-md backdrop-blur-sm transition-[left,top] duration-75 ease-out"
       style={{
         left: tip.x + (flip ? -12 : 12),
         top: tip.y + 12,
@@ -144,6 +144,7 @@ export function StackedBars({
 }) {
   const [wref, width] = useWidth<HTMLDivElement>();
   const tip = useTip();
+  const [hover, setHover] = useState<number | null>(null);
   const T = 8,
     B = 20,
     H = height - T - B;
@@ -155,17 +156,40 @@ export function StackedBars({
   const x = (i: number) => AXIS_W + i * bw + bw / 2;
   return (
     <div ref={tip.ref} className="relative">
-      <div ref={wref} onPointerLeave={tip.hide}>
+      <div
+        ref={wref}
+        onPointerLeave={() => {
+          tip.hide();
+          setHover(null);
+        }}
+      >
         {width > 0 && (
           <svg width={width} height={height} role="img" className="block">
             <YAxis max={max} height={H} top={T} width={width} />
+            {hover !== null && (
+              <rect
+                x={AXIS_W + hover * bw + gap / 2}
+                y={T}
+                width={Math.max(1, bw - gap)}
+                height={H}
+                rx={4}
+                fill="var(--foreground)"
+                opacity={0.045}
+              />
+            )}
             {labels.map((_, i) => {
               let y = T + H;
               const w = Math.max(1, bw - gap);
               const left = x(i) - w / 2;
               const visible = series.filter((s) => (s.values[i] ?? 0) > 0);
+              const baseOpacity = partial && i === n - 1 ? 0.45 : 1;
               return (
-                <g key={i} opacity={partial && i === n - 1 ? 0.45 : 1}>
+                <g
+                  key={i}
+                  opacity={hover !== null && hover !== i ? baseOpacity * 0.42 : baseOpacity}
+                  className="bar-grow-y transition-opacity duration-150"
+                  style={{ animationDelay: `${Math.min(i * 18, 180)}ms` }}
+                >
                   {visible.map((s, k) => {
                     const h = ((s.values[i] ?? 0) / max) * H;
                     y -= h;
@@ -189,7 +213,8 @@ export function StackedBars({
                 width={bw}
                 height={H}
                 fill="transparent"
-                onPointerMove={(e) =>
+                onPointerMove={(e) => {
+                  setHover(i);
                   tip.show(
                     e,
                     <>
@@ -202,8 +227,8 @@ export function StackedBars({
                           <TipRow key={s.key} color={s.color} name={s.name} value={format(s.values[i])} />
                         ))}
                     </>,
-                  )
-                }
+                  );
+                }}
               />
             ))}
           </svg>
@@ -271,26 +296,44 @@ export function LineChart({
             {hover !== null && <line x1={x(hover)} x2={x(hover)} y1={T} y2={T + H} stroke="var(--border)" />}
             {series.map((s) => {
               const d = s.values.map((v, i) => `${i ? "L" : "M"}${x(i)},${y(v)}`).join("");
+              const cx = x(hover ?? n - 1);
+              const cy = y(s.values[hover ?? n - 1] ?? 0);
               return (
                 <g key={s.key}>
                   {series.length === 1 && (
-                    <path d={`${d}L${x(n - 1)},${T + H}L${x(0)},${T + H}Z`} fill={s.color} opacity={0.12} />
+                    <path
+                      d={`${d}L${x(n - 1)},${T + H}L${x(0)},${T + H}Z`}
+                      fill={s.color}
+                      opacity={0.12}
+                      className="area-fade"
+                    />
                   )}
                   <path
                     d={d}
+                    pathLength={1}
                     fill="none"
                     stroke={s.color}
                     strokeWidth={2}
                     strokeLinejoin="round"
                     strokeLinecap="round"
+                    className="line-draw"
                   />
                   <circle
-                    cx={x(hover ?? n - 1)}
-                    cy={y(s.values[hover ?? n - 1] ?? 0)}
-                    r={3.5}
+                    cx={cx}
+                    cy={cy}
+                    r={hover !== null ? 7.5 : 0}
+                    fill={s.color}
+                    opacity={0.18}
+                    className="transition-all duration-150 ease-out"
+                  />
+                  <circle
+                    cx={cx}
+                    cy={cy}
+                    r={hover !== null ? 4 : 3.5}
                     fill={s.color}
                     stroke="var(--card)"
                     strokeWidth={2}
+                    className="transition-all duration-150 ease-out"
                   />
                 </g>
               );
@@ -348,8 +391,21 @@ export function Sparkline({
     <div ref={ref} className={cn("w-full", className)} style={{ height }} aria-hidden>
       {width > 0 && n > 1 && (
         <svg width={width} height={height} className="block overflow-visible">
-          <path d={`${d}L${last[0]},${height}L${pts[0][0]},${height}Z`} fill={color} opacity={0.13} />
-          <path d={d} fill="none" stroke={color} strokeWidth={1.6} strokeLinejoin="round" />
+          <path
+            d={`${d}L${last[0]},${height}L${pts[0][0]},${height}Z`}
+            fill={color}
+            opacity={0.13}
+            className="area-fade"
+          />
+          <path
+            d={d}
+            pathLength={1}
+            fill="none"
+            stroke={color}
+            strokeWidth={1.6}
+            strokeLinejoin="round"
+            className="line-draw"
+          />
           <circle cx={last[0]} cy={last[1]} r={2.5} fill={color} />
         </svg>
       )}
@@ -362,18 +418,30 @@ export type Share = { key: string; name: string; color: string; value: number };
 /** %100 yatay pay çubuğu; dilimler arası ince boşluk. */
 export function ShareBar({ items, format = formatDuration }: { items: Share[]; format?: (v: number) => string }) {
   const tip = useTip();
+  const [hover, setHover] = useState<string | null>(null);
   const total = items.reduce((s, i) => s + i.value, 0) || 1;
   return (
     <div ref={tip.ref} className="relative">
-      <div className="flex h-2.5 gap-0.5 overflow-hidden rounded-full bg-muted" onPointerLeave={tip.hide}>
+      <div
+        className="flex h-2.5 gap-0.5 overflow-hidden rounded-full bg-muted"
+        onPointerLeave={() => {
+          tip.hide();
+          setHover(null);
+        }}
+      >
         {items
           .filter((i) => i.value > 0)
           .map((i) => (
             <i
               key={i.key}
-              className="block h-full"
-              style={{ width: `${(i.value / total) * 100}%`, background: i.color }}
-              onPointerMove={(e) =>
+              className="bar-grow-x block h-full transition-[width,opacity] duration-300 ease-out"
+              style={{
+                width: `${(i.value / total) * 100}%`,
+                background: i.color,
+                opacity: hover && hover !== i.key ? 0.42 : 1,
+              }}
+              onPointerMove={(e) => {
+                setHover(i.key);
                 tip.show(
                   e,
                   <TipRow
@@ -381,8 +449,8 @@ export function ShareBar({ items, format = formatDuration }: { items: Share[]; f
                     name={i.name}
                     value={`${format(i.value)} · %${Math.round((i.value / total) * 100)}`}
                   />,
-                )
-              }
+                );
+              }}
             />
           ))}
       </div>
@@ -405,7 +473,7 @@ export function RankList({
   const max = Math.max(...items.map((i) => i.value), 1);
   return (
     <ul className="space-y-2">
-      {items.map((i) => (
+      {items.map((i, idx) => (
         <li key={i.key} className="space-y-1" title={i.title}>
           <div className="flex items-baseline gap-2 text-xs">
             <i className="size-2 shrink-0 self-center rounded-full" style={{ background: i.color }} />
@@ -417,8 +485,12 @@ export function RankList({
           </div>
           <div className="h-1 overflow-hidden rounded-full bg-muted">
             <i
-              className="block h-full rounded-full"
-              style={{ width: `${(i.value / max) * 100}%`, background: i.color }}
+              className="bar-grow-x block h-full rounded-full transition-[width] duration-500 ease-out"
+              style={{
+                width: `${(i.value / max) * 100}%`,
+                background: i.color,
+                animationDelay: `${Math.min(idx * 25, 175)}ms`,
+              }}
             />
           </div>
         </li>
@@ -461,7 +533,7 @@ export function Heatmap({ start, days, color }: { start: Date; days: number[]; c
             return (
               <span
                 key={i}
-                className="aspect-square rounded-[3px] bg-muted"
+                className="aspect-square rounded-[3px] bg-muted transition-[transform,box-shadow] duration-150 hover:z-10 hover:scale-125 hover:ring-1 hover:ring-foreground/30"
                 style={v > 0 ? { background: `color-mix(in srgb, ${color} ${pct}%, var(--muted))` } : undefined}
                 onPointerMove={(e) =>
                   tip.show(
@@ -500,6 +572,7 @@ export function Heatmap({ start, days, color }: { start: Date; days: number[]; c
 export function HourBars({ hours: secs, color, height = 110 }: { hours: number[]; color: string; height?: number }) {
   const [wref, width] = useWidth<HTMLDivElement>();
   const tip = useTip();
+  const [hover, setHover] = useState<number | null>(null);
   const active = secs.map((v, i) => (v > 0 ? i : -1)).filter((i) => i >= 0);
   const from = Math.min(8, active[0] ?? 8);
   const to = Math.max(18, active[active.length - 1] ?? 18);
@@ -511,7 +584,13 @@ export function HourBars({ hours: secs, color, height = 110 }: { hours: number[]
   const bw = width / Math.max(1, shown.length);
   return (
     <div ref={tip.ref} className="relative">
-      <div ref={wref} onPointerLeave={tip.hide}>
+      <div
+        ref={wref}
+        onPointerLeave={() => {
+          tip.hide();
+          setHover(null);
+        }}
+      >
         {width > 0 && (
           <svg width={width} height={height} role="img" className="block">
             {shown.map((v, i) => {
@@ -521,7 +600,15 @@ export function HourBars({ hours: secs, color, height = 110 }: { hours: number[]
               const hour = from + i;
               return (
                 <g key={i}>
-                  {h > 0 && <path d={roundTop(x, 4 + H - h, w, h, Math.min(3, w / 2, h))} fill={color} />}
+                  {h > 0 && (
+                    <path
+                      d={roundTop(x, 4 + H - h, w, h, Math.min(3, w / 2, h))}
+                      fill={color}
+                      opacity={hover !== null && hover !== i ? 0.35 : 1}
+                      className="bar-grow-y transition-opacity duration-150"
+                      style={{ animationDelay: `${Math.min(i * 16, 180)}ms` }}
+                    />
+                  )}
                   {(i % 2 === 0 || bw > 28) && (
                     <text
                       x={x + w / 2}
@@ -538,7 +625,8 @@ export function HourBars({ hours: secs, color, height = 110 }: { hours: number[]
                     width={bw}
                     height={height}
                     fill="transparent"
-                    onPointerMove={(e) =>
+                    onPointerMove={(e) => {
+                      setHover(i);
                       tip.show(
                         e,
                         <>
@@ -549,8 +637,8 @@ export function HourBars({ hours: secs, color, height = 110 }: { hours: number[]
                             {formatDuration(v)} · %{Math.round((v / total) * 100)}
                           </div>
                         </>,
-                      )
-                    }
+                      );
+                    }}
                   />
                 </g>
               );
@@ -586,6 +674,7 @@ export function BurnChart({
 }) {
   const [wref, width] = useWidth<HTMLDivElement>();
   const tip = useTip();
+  const [hover, setHover] = useState<number | null>(null);
   const day = (dayHours || 8) * 3600;
   // Nokta i: i. haftanın sonundaki kümülatif harcama (son nokta: şimdi).
   const cum: number[] = [];
@@ -615,7 +704,13 @@ export function BurnChart({
   const step = (width - AXIS_W) / total;
   return (
     <div ref={tip.ref} className="relative">
-      <div ref={wref} onPointerLeave={tip.hide}>
+      <div
+        ref={wref}
+        onPointerLeave={() => {
+          tip.hide();
+          setHover(null);
+        }}
+      >
         {width > 0 && (
           <svg width={width} height={height} role="img" className="block">
             {Array.from({ length: tickCount(max / day) + 1 }, (_, i) => {
@@ -634,8 +729,17 @@ export function BurnChart({
                 </g>
               );
             })}
-            <path d={`${d}L${x(n - 1)},${T + H}L${x(0)},${T + H}Z`} fill={color} opacity={0.12} />
-            <path d={d} fill="none" stroke={color} strokeWidth={2} strokeLinejoin="round" />
+            {hover !== null && <line x1={x(hover)} x2={x(hover)} y1={T} y2={T + H} stroke="var(--border)" />}
+            <path d={`${d}L${x(n - 1)},${T + H}L${x(0)},${T + H}Z`} fill={color} opacity={0.12} className="area-fade" />
+            <path
+              d={d}
+              pathLength={1}
+              fill="none"
+              stroke={color}
+              strokeWidth={2}
+              strokeLinejoin="round"
+              className="line-draw"
+            />
             {rate > 0 && (
               <path
                 d={forecast.map((v, i) => `${i ? "L" : "M"}${x(n - 1 + i)},${y(v)}`).join("")}
@@ -643,6 +747,7 @@ export function BurnChart({
                 stroke={color}
                 strokeWidth={2}
                 strokeDasharray="4 4"
+                className="area-fade"
               />
             )}
             <line
@@ -677,7 +782,8 @@ export function BurnChart({
                 width={step}
                 height={H}
                 fill="transparent"
-                onPointerMove={(e) =>
+                onPointerMove={(e) => {
+                  setHover(i);
                   tip.show(
                     e,
                     i < n ? (
@@ -695,8 +801,8 @@ export function BurnChart({
                         </div>
                       </>
                     ),
-                  )
-                }
+                  );
+                }}
               />
             ))}
           </svg>

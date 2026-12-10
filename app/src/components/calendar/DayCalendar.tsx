@@ -334,7 +334,7 @@ export function DayCalendar({
       )}
       <div className="sticky top-(--cal-head) z-20 bg-card pb-2">
         {planHere && (plan.drafts.length > 0 || plan.canUndoSuggestions || plan.hasStoredSuggestions) && (
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/25 bg-primary/8 px-3 py-1.5 text-xs">
+          <div className="card-enter mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/25 bg-primary/8 px-3 py-1.5 text-xs">
             <div className="flex min-w-0 items-center gap-2">
               <span className="size-2 shrink-0 rounded-full bg-primary" aria-hidden />
               <span className="truncate font-medium text-foreground">

@@ -168,7 +168,7 @@ export function MicroProjectsSummary({
               </div>
               <div className="h-1.5 overflow-hidden rounded-full bg-muted">
                 <div
-                  className="h-full rounded-full"
+                  className="bar-grow-x h-full rounded-full transition-[width] duration-500 ease-[var(--ease-out-expo)]"
                   style={{
                     width: `${r.seconds > 0 ? Math.max(3, r.share * 100) : 0}%`,
                     background: `var(--c${r.micro.color})`,
@@ -439,7 +439,7 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
                       <div className="mt-1 flex items-center gap-2">
                         <div className="h-1.5 w-32 overflow-hidden rounded-full bg-muted">
                           <div
-                            className="h-full rounded-full"
+                            className="bar-grow-x h-full rounded-full transition-[width] duration-500 ease-[var(--ease-out-expo)]"
                             style={{
                               width: `${r.seconds > 0 ? Math.max(4, r.share * 100) : 0}%`,
                               background: `var(--c${r.micro.color})`,

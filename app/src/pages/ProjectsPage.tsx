@@ -400,7 +400,7 @@ function ProjectCard({
     // içinde başka düğme olduğundan kartın kendisi düğme olmaz).
     <div
       onClick={() => onOpen("overview")}
-      className="group flex cursor-default flex-col gap-2.5 rounded-xl border bg-card px-4 py-3.5 text-left shadow-xs transition-colors outline-none hover:border-foreground/15 has-[[data-card-open]:focus-visible]:ring-2 has-[[data-card-open]:focus-visible]:ring-ring/50"
+      className="interactive-card group flex cursor-default flex-col gap-2.5 rounded-xl border bg-card px-4 py-3.5 text-left shadow-xs outline-none hover:border-foreground/15 has-[[data-card-open]:focus-visible]:ring-2 has-[[data-card-open]:focus-visible]:ring-ring/50"
     >
       <div className="flex items-center gap-2">
         <i className="size-2.5 shrink-0 rounded-full" style={{ background: color }} />

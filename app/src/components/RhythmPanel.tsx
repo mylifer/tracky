@@ -10,6 +10,7 @@ import {
 } from "../api";
 import { Badge } from "./ui/badge";
 import { Tabs, TabsList, TabsTrigger } from "./ui/tabs";
+import { useAnimatedNumber } from "../lib/motion";
 import { tagColor } from "../lib/tags";
 import { cn } from "../lib/utils";
 
@@ -79,19 +80,11 @@ export function RhythmPanel({
     return { map: m, hours: hrs, maxVal: peak };
   }, [rhythm, metric]);
 
-  if (!rhythm) {
-    return (
-      <div className="rounded-xl border bg-card p-6 text-center text-xs text-muted-foreground">
-        Çalışma ritmi hesaplanıyor…
-      </div>
-    );
-  }
-
-  const deepPct = rhythm.totalSeconds > 0 ? Math.round((rhythm.deepSeconds / rhythm.totalSeconds) * 100) : 0;
+  const deepPct = rhythm && rhythm.totalSeconds > 0 ? Math.round((rhythm.deepSeconds / rhythm.totalSeconds) * 100) : 0;
 
   // Toplantı yükü, maliyeti ve Derin Çalışma Koruma Skoru (0..100).
   const activeMeetings = meetings.filter((m) => !m.ignored && m.attendance?.status !== "skipped");
-  const peakSet = new Set(rhythm.peakHours);
+  const peakSet = new Set(rhythm?.peakHours ?? []);
   let meetingSeconds = 0;
   let peakMeetingSeconds = 0;
   const costByCurrency = new Map<string, number>();
@@ -115,13 +108,27 @@ export function RhythmPanel({
   }
 
   const meetingSharePct =
-    rhythm.totalSeconds > 0 ? Math.min(100, Math.round((meetingSeconds / rhythm.totalSeconds) * 100)) : 0;
+    rhythm && rhythm.totalSeconds > 0 ? Math.min(100, Math.round((meetingSeconds / rhythm.totalSeconds) * 100)) : 0;
   const peakIntrusionPenalty = meetingSeconds > 0 ? Math.round((peakMeetingSeconds / meetingSeconds) * 25) : 0;
-  const protectionScore = Math.max(
-    0,
-    Math.min(100, Math.round(deepPct * 0.75 + Math.max(0, 100 - meetingSharePct * 2) * 0.25 - peakIntrusionPenalty)),
-  );
+  const protectionScore = rhythm
+    ? Math.max(
+        0,
+        Math.min(
+          100,
+          Math.round(deepPct * 0.75 + Math.max(0, 100 - meetingSharePct * 2) * 0.25 - peakIntrusionPenalty),
+        ),
+      )
+    : 0;
+  const animatedScore = useAnimatedNumber(protectionScore, 550);
   const costEntries = [...costByCurrency.entries()];
+
+  if (!rhythm) {
+    return (
+      <div className="rounded-xl border bg-card p-6 text-center text-xs text-muted-foreground">
+        Çalışma ritmi hesaplanıyor…
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4">
@@ -133,12 +140,12 @@ export function RhythmPanel({
               <ShieldCheck className="size-3.5 text-emerald-500" />
               Derin Çalışma Koruma Skoru
             </span>
-            <span className="tabular font-semibold text-foreground">{protectionScore} / 100</span>
+            <span className="font-semibold text-foreground tabular">{Math.round(animatedScore)} / 100</span>
           </div>
           <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-muted">
             <div
               className={cn(
-                "h-full rounded-full",
+                "bar-grow-x h-full rounded-full transition-[width,background-color] duration-500 ease-[var(--ease-out-expo)]",
                 protectionScore >= 70 ? "bg-emerald-500" : protectionScore >= 45 ? "bg-amber-500" : "bg-destructive",
               )}
               style={{ width: `${protectionScore}%` }}
@@ -243,7 +250,9 @@ export function RhythmPanel({
                     <div
                       key={h}
                       title={title}
-                      className={cn("h-6 rounded-[4px] border border-border/40 transition-opacity")}
+                      className={cn(
+                        "h-6 rounded-[4px] border border-border/40 transition-[background-color,opacity,transform,box-shadow] duration-200 ease-out hover:z-10 hover:scale-110 hover:ring-1 hover:ring-foreground/30",
+                      )}
                       style={{
                         background:
                           ratio === 0
