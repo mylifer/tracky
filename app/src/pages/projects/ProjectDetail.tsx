@@ -34,6 +34,7 @@ export default function ProjectDetail({
   tab,
   onTab,
   apps,
+  microCount = 0,
   run,
   error,
   onBack,
@@ -45,6 +46,7 @@ export default function ProjectDetail({
   tab: DetailTab;
   onTab: (t: DetailTab) => void;
   apps: UsageTotal[];
+  microCount?: number;
   run: Run;
   error: string | null;
   onBack: () => void;
@@ -73,8 +75,13 @@ export default function ProjectDetail({
           <TabsTrigger value="overview" className="px-3">
             Genel bakış
           </TabsTrigger>
-          <TabsTrigger value="micro" className="px-3">
-            Mikro projeler
+          <TabsTrigger value="micro" className="gap-1.5 px-3">
+            <span>Alt projeler</span>
+            {microCount > 0 && (
+              <span className="rounded-full bg-primary/15 px-1.5 py-px text-[10px] font-semibold text-primary tabular">
+                {microCount}
+              </span>
+            )}
           </TabsTrigger>
           <TabsTrigger value="blocks" className="px-3">
             Zaman blokları

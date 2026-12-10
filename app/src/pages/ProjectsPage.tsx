@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArchiveRestore, ChevronRight, FolderKanban, Plus, Search, Settings2 } from "lucide-react";
-import { api, formatDuration, type Suggestions, type Tag, type UsageTotal } from "../api";
+import { ArchiveRestore, ChevronRight, FolderKanban, Layers, Plus, Search, Settings2 } from "lucide-react";
+import { api, formatDuration, type MicroProject, type Suggestions, type Tag, type UsageTotal } from "../api";
 import { SuggestionsCard } from "../components/SuggestionsCard";
 import { BudgetMeter } from "../components/Budget";
 import { Delta, PeriodTabs, Sparkline } from "../components/charts";
@@ -11,7 +11,7 @@ import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { budgetRatio } from "../lib/budget";
-import { friendlyError, notifyChanged, undoable } from "../lib/feedback";
+import { friendlyError, notifyChanged, undoable, useChanged } from "../lib/feedback";
 import { change, formatMain, periodWord, useInsights, type Insights, type Period } from "../lib/insights";
 import { clientColor, NO_CLIENT, tagColor } from "../lib/tags";
 import { cn } from "../lib/utils";
@@ -37,19 +37,26 @@ const SEARCH_FROM = 9;
  */
 export default function ProjectsPage({
   open,
+  initialTab = "overview",
   onOpen,
   onSuggestions,
 }: {
   open: string | null;
+  initialTab?: DetailTab;
   onOpen: (id: string | null) => void;
   onSuggestions?: (s: Suggestions) => void;
 }) {
   const [period, setPeriod] = useState<Period>("week");
   const { data, error: loadError } = useInsights(period);
-  const [tab, setTab] = useState<DetailTab>("overview");
+  const [tab, setTab] = useState<DetailTab>(initialTab);
   const [apps, setApps] = useState<UsageTotal[]>([]);
+  const [microMap, setMicroMap] = useState<Record<string, MicroProject[]>>({});
   const [suggestions, setSuggestions] = useState<Suggestions>({ projects: [], categories: [] });
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) setTab(initialTab);
+  }, [open, initialTab]);
 
   const loadSuggestions = () =>
     api.suggestions().then(
@@ -59,10 +66,13 @@ export default function ProjectsPage({
       },
       () => {},
     );
+  const loadMicro = () => api.microProjects().then(setMicroMap, () => {});
   useEffect(() => {
     api.knownApps().then(setApps, () => {});
     loadSuggestions();
+    loadMicro();
   }, []);
+  useChanged(loadMicro);
 
   const changed = () => {
     notifyChanged();
@@ -96,6 +106,7 @@ export default function ProjectsPage({
         tab={tab}
         onTab={setTab}
         apps={apps}
+        microCount={(microMap[project.id] ?? []).length}
         run={run}
         error={error ?? loadError}
         onBack={() => {
@@ -112,6 +123,7 @@ export default function ProjectsPage({
         data={data}
         period={period}
         onPeriod={setPeriod}
+        microMap={microMap}
         suggestions={suggestions}
         onChanged={changed}
         error={error ?? loadError}
@@ -131,6 +143,7 @@ function ProjectList({
   data,
   period,
   onPeriod,
+  microMap,
   suggestions,
   onChanged,
   error,
@@ -141,6 +154,7 @@ function ProjectList({
   data: Insights | null;
   period: Period;
   onPeriod: (p: Period) => void;
+  microMap: Record<string, MicroProject[]>;
   suggestions: Suggestions;
   onChanged: () => void;
   error: string | null;
@@ -293,7 +307,14 @@ function ProjectList({
           />
           <div className="grid grid-cols-[repeat(auto-fill,minmax(250px,1fr))] gap-3">
             {shown.map((p) => (
-              <ProjectCard key={p.id} project={p} data={data} period={period} onOpen={(t) => onOpen(p.id, t)} />
+              <ProjectCard
+                key={p.id}
+                project={p}
+                data={data}
+                period={period}
+                micros={microMap[p.id] ?? []}
+                onOpen={(t) => onOpen(p.id, t)}
+              />
             ))}
           </div>
         </>
@@ -378,11 +399,13 @@ function ProjectCard({
   project: p,
   data,
   period,
+  micros,
   onOpen,
 }: {
   project: Tag;
   data: Insights;
   period: Period;
+  micros: MicroProject[];
   onOpen: (tab: DetailTab) => void;
 }) {
   const cur = data.cur.get(p.id) ?? 0;
@@ -448,6 +471,31 @@ function ProjectCard({
         )}
       </div>
       {budget && <BudgetMeter usage={budget} dayHours={data.budgets?.dayHours ?? 8} color={color} />}
+      {micros.length > 0 && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpen("micro");
+          }}
+          className="mt-0.5 flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/40 px-2.5 py-1.5 text-[11px] font-medium text-foreground/90 transition-colors hover:border-primary/40 hover:bg-primary/8"
+        >
+          <span className="flex min-w-0 items-center gap-1.5">
+            <Layers className="size-3 shrink-0 text-primary" />
+            <span className="truncate">
+              {micros.length} alt proje ·{" "}
+              <span className="font-normal text-muted-foreground">
+                {micros
+                  .slice(0, 2)
+                  .map((m) => m.name)
+                  .join(", ")}
+                {micros.length > 2 ? "…" : ""}
+              </span>
+            </span>
+          </span>
+          <ChevronRight className="size-3 shrink-0 text-muted-foreground" />
+        </button>
+      )}
     </div>
   );
 }

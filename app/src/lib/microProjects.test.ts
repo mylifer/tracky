@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MicroProject, PlanBlock } from "../api";
-import { aggregateMicroProjects, matchMicroProject, suggestMicroProjects } from "./microProjects";
+import { aggregateMicroProjects, buildMicroSeries, matchMicroProject, suggestMicroProjects } from "./microProjects";
 
 const MICRO: MicroProject[] = [
   { id: "m1", name: "Pitchdeck", keywords: ["sunum", "deck"], color: 1 },
@@ -98,5 +98,42 @@ describe("microProjects", () => {
     expect(rep.totalSeconds).toBe(3 * 3600);
     expect(rep.rows.find((r) => r.micro.id === "m3")?.seconds).toBe(2 * 3600);
     expect(rep.rows.find((r) => r.micro.id === "m2")?.seconds).toBe(1 * 3600);
+  });
+
+  it("builds weekly and monthly series including the current active week and month", () => {
+    const now = new Date(2026, 11, 10); // 10 Aralık 2026 Perşembe (hafta başı: 7 Aralık)
+    const blocks = [
+      // Güncel hafta (7–13 Ara)
+      blk(
+        "1",
+        new Date(2026, 11, 10, 9, 0).toISOString(),
+        new Date(2026, 11, 10, 11, 0).toISOString(),
+        "SD App ana ekran",
+      ),
+      // Önceki hafta (30 Kas–6 Ara)
+      blk("2", new Date(2026, 11, 2, 10, 0).toISOString(), new Date(2026, 11, 2, 11, 30).toISOString(), "Pitchdeck"),
+      // Önceki ay (Kasım)
+      blk(
+        "3",
+        new Date(2026, 10, 18, 14, 0).toISOString(),
+        new Date(2026, 10, 18, 16, 0).toISOString(),
+        "Trumore Charging",
+      ),
+    ];
+
+    const weekly = buildMicroSeries(blocks, [], "trumore", MICRO, "week", 4, now);
+    expect(weekly.buckets).toHaveLength(4);
+    expect(weekly.buckets[3].current).toBe(true);
+    expect(weekly.buckets[3].key).toBe("2026-12-07");
+    expect(weekly.currentTotal).toBe(2 * 3600);
+    expect(weekly.previousTotal).toBe(5400);
+    expect(weekly.rows[0]).toMatchObject({ id: "m2", current: 2 * 3600, total: 2 * 3600 });
+
+    const monthly = buildMicroSeries(blocks, [], "trumore", MICRO, "month", 3, now);
+    expect(monthly.buckets).toHaveLength(3);
+    expect(monthly.buckets[2].current).toBe(true);
+    expect(monthly.buckets[2].key).toBe("2026-12");
+    expect(monthly.currentTotal).toBe(2 * 3600 + 5400);
+    expect(monthly.previousTotal).toBe(2 * 3600);
   });
 });

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Plus, Search as SearchIcon, Sparkles } from "lucide-react";
+import { Layers, Plus, Search as SearchIcon, Sparkles } from "lucide-react";
 import {
   api,
   formatDuration,
@@ -8,11 +8,13 @@ import {
   type CalendarMeeting,
   type Client,
   type ClientContract,
+  type MicroProject,
   type RhythmReport,
   type Tag,
   type TrendSeries,
   type Trends as TrendsData,
 } from "../api";
+import { MicroProjectsBreakdown } from "../components/MicroProjectsPanel";
 import { RhythmPanel } from "../components/RhythmPanel";
 import { WeeklyTempoCard } from "../components/WeeklyTempoCard";
 import { ErrorText, Page } from "../components/settings";
@@ -28,7 +30,7 @@ import { formatHours, timesheetWeekly, weekPeriodStarts } from "../lib/insights"
 import { answerSmartQuery, type SmartAnswer } from "../lib/smartQuery";
 
 const WEEK_OPTIONS = [8, 12, 26] as const;
-type Kind = "projects" | "categories" | "rhythm";
+type Kind = "projects" | "micro" | "categories" | "rhythm";
 
 /**
  * Eğilimler: proje ve kategorilerin son haftalardaki süresi. Her satır kendi renginde küçük bir
@@ -119,12 +121,16 @@ export function prefetchTrends(weeks = 8): void {
 export default function Trends({
   onSearch,
   onAddProject,
+  onOpenProjectMicro,
 }: {
   onSearch: (query: string) => void;
   onAddProject: () => void;
+  onOpenProjectMicro?: (projectId: string) => void;
 }) {
   const [weeks, setWeeks] = useState<number>(8);
   const [kind, setKind] = useState<Kind | null>(null);
+  const [microMap, setMicroMap] = useState<Record<string, MicroProject[]>>({});
+  const [microProjectId, setMicroProjectId] = useState<string | null>(null);
   const initial = trendsCache.get(weeks);
   const [data, setData] = useState<TrendsData | null>(() => initial?.data ?? null);
   const [rawProjects, setRawProjects] = useState<TrendSeries[]>(() => initial?.rawProjects ?? []);
@@ -259,6 +265,29 @@ export default function Trends({
       live = false;
     };
   }, [shownKind, weeks, tick]);
+
+  useEffect(() => {
+    let live = true;
+    api.microProjects().then(
+      (m) => live && setMicroMap(m),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [tick]);
+
+  const microProjectsList = useMemo(
+    () =>
+      Object.entries(microMap)
+        .filter(([, list]) => list.length > 0)
+        .map(([id, list]) => ({ project: tags.get(id), list }))
+        .filter((x): x is { project: Tag; list: MicroProject[] } => !!x.project)
+        .sort((a, b) => b.list.length - a.list.length || a.project.name.localeCompare(b.project.name, "tr")),
+    [microMap, tags],
+  );
+  const activeMicro = microProjectsList.find((x) => x.project.id === microProjectId) ?? microProjectsList[0] ?? null;
+
   const series = data ? (shownKind === "projects" ? data.projects : data.categories) : [];
   const max = useMemo(() => Math.max(1, ...series.flatMap((s) => s.seconds)), [series]);
 
@@ -270,6 +299,14 @@ export default function Trends({
             <TabsTrigger value="projects" className="px-3">
               Projeler
             </TabsTrigger>
+            <TabsTrigger value="micro" className="gap-1.5 px-3">
+              <span>Alt projeler</span>
+              {microProjectsList.length > 0 && (
+                <span className="rounded-full bg-primary/15 px-1.5 py-px text-[10px] font-semibold text-primary tabular">
+                  {microProjectsList.reduce((s, x) => s + x.list.length, 0)}
+                </span>
+              )}
+            </TabsTrigger>
             <TabsTrigger value="categories" className="px-3">
               Kategoriler
             </TabsTrigger>
@@ -278,19 +315,21 @@ export default function Trends({
             </TabsTrigger>
           </TabsList>
         </Tabs>
-        <Tabs value={String(weeks)} onValueChange={(v) => setWeeks(Number(v))}>
-          <TabsList aria-label="Dönem">
-            {WEEK_OPTIONS.map((w) => (
-              <TabsTrigger key={w} value={String(w)} className="px-3">
-                {w} hafta
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        </Tabs>
+        {shownKind !== "micro" && (
+          <Tabs value={String(weeks)} onValueChange={(v) => setWeeks(Number(v))}>
+            <TabsList aria-label="Dönem">
+              {WEEK_OPTIONS.map((w) => (
+                <TabsTrigger key={w} value={String(w)} className="px-3">
+                  {w} hafta
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
+        )}
       </div>
       <ErrorText>{error}</ErrorText>
       <LocalAnalystBar />
-      {data && shownKind !== "rhythm" && (
+      {data && shownKind !== "rhythm" && shownKind !== "micro" && (
         <WeeklyTempoCard
           periods={data.periods}
           series={shownKind === "projects" ? data.projects : data.categories}
@@ -299,7 +338,55 @@ export default function Trends({
           asHours={shownKind === "projects" && sheet}
         />
       )}
-      {shownKind === "rhythm" ? (
+      {shownKind === "micro" ? (
+        activeMicro ? (
+          <div className="space-y-3">
+            {microProjectsList.length > 1 && (
+              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Ana proje">
+                {microProjectsList.map(({ project, list }) => {
+                  const active = project.id === activeMicro.project.id;
+                  return (
+                    <button
+                      key={project.id}
+                      type="button"
+                      onClick={() => setMicroProjectId(project.id)}
+                      className={cn(
+                        "inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors",
+                        active ? "border-transparent bg-foreground text-background" : "bg-card hover:bg-accent",
+                      )}
+                    >
+                      <i className="size-2 rounded-full" style={{ background: tagColor(project) }} />
+                      <span>{project.name}</span>
+                      <span className={cn("text-[11px] tabular", active ? "opacity-75" : "text-muted-foreground")}>
+                        {list.length}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            <MicroProjectsBreakdown
+              project={activeMicro.project}
+              items={activeMicro.list}
+              onManage={onOpenProjectMicro ? () => onOpenProjectMicro(activeMicro.project.id) : undefined}
+            />
+          </div>
+        ) : (
+          <div className="space-y-3 rounded-xl border border-dashed bg-card/50 p-6 text-center">
+            <Layers className="mx-auto size-6 text-muted-foreground/70" />
+            <div className="space-y-1">
+              <div className="text-sm font-medium">Henüz alt proje (subkategori) tanımlanmadı</div>
+              <p className="mx-auto max-w-md text-xs text-muted-foreground">
+                Projeler sayfasından bir projeye (ör. Trumore) girip <b>Alt projeler</b> sekmesinden subkategorilerini
+                eklediğinde burada haftalık ve aylık zaman dağılımını güncel hafta dahil takip edebilirsin.
+              </p>
+            </div>
+            <Button size="sm" variant="outline" onClick={onAddProject}>
+              Projeler’e git
+            </Button>
+          </div>
+        )
+      ) : shownKind === "rhythm" ? (
         <RhythmPanel
           rhythm={rhythmWeeks === weeks ? rhythm : null}
           tags={tags}

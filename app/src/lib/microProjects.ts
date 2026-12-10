@@ -1,5 +1,5 @@
 import type { MicroProject, PlanBlock, TimesheetEntry } from "../api";
-import { isoDate, parseIsoDate } from "./dates";
+import { addDays, addMonths, formatDate, isoDate, parseIsoDate, startOfMonth, startOfWeek, today } from "./dates";
 import { fold } from "./search";
 
 export type MatchedBlock = {
@@ -35,6 +35,154 @@ export type MicroSuggestion = {
   seconds: number;
   blockCount: number;
 };
+
+export type MicroGranularity = "week" | "month";
+
+export type MicroBucket = {
+  key: string;
+  startMs: number;
+  endMs: number;
+  label: string;
+  tipLabel: string;
+  current: boolean;
+};
+
+export type MicroSeriesRow = {
+  id: string;
+  name: string;
+  color: string;
+  /** Her dönemdeki süre (saniye), eskiden yeniye; son öğe güncel hafta/ay. */
+  values: number[];
+  total: number;
+  current: number;
+  previous: number;
+  avg: number;
+};
+
+export type MicroSeriesReport = {
+  granularity: MicroGranularity;
+  buckets: MicroBucket[];
+  rows: MicroSeriesRow[];
+  totals: number[];
+  grandTotal: number;
+  currentTotal: number;
+  previousTotal: number;
+};
+
+const shortMonthFmt = new Intl.DateTimeFormat("tr-TR", { month: "short" });
+const longMonthFmt = new Intl.DateTimeFormat("tr-TR", { month: "long", year: "numeric" });
+
+function capTr(s: string): string {
+  return s ? s.charAt(0).toLocaleUpperCase("tr-TR") + s.slice(1) : s;
+}
+
+/**
+ * Seçilen projenin alt projelerini (subkategorilerini) haftalık veya aylık dilimlere böler;
+ * son dilim her zaman güncel hafta veya güncel ayı (bugün dahil) kapsar.
+ */
+export function buildMicroSeries(
+  blocks: PlanBlock[],
+  tsEntries: TimesheetEntry[],
+  projectId: string,
+  microProjects: MicroProject[],
+  granularity: MicroGranularity,
+  count: number,
+  nowDate: Date = today(),
+): MicroSeriesReport {
+  const n = Math.max(1, count);
+  const buckets: MicroBucket[] = [];
+
+  if (granularity === "week") {
+    const curStart = startOfWeek(nowDate);
+    for (let i = 0; i < n; i++) {
+      const s = addDays(curStart, (i - (n - 1)) * 7);
+      const e = addDays(s, 7);
+      const isCurrent = i === n - 1;
+      buckets.push({
+        key: isoDate(s),
+        startMs: +s,
+        endMs: +e,
+        label: isCurrent ? "Bu hf" : formatDate(s),
+        tipLabel: isCurrent
+          ? `${formatDate(s)} – ${formatDate(addDays(s, 6))} (Bu hafta)`
+          : `${formatDate(s)} – ${formatDate(addDays(s, 6))}`,
+        current: isCurrent,
+      });
+    }
+  } else {
+    const curStart = startOfMonth(nowDate);
+    for (let i = 0; i < n; i++) {
+      const s = addMonths(curStart, i - (n - 1));
+      const e = addMonths(s, 1);
+      const isCurrent = i === n - 1;
+      buckets.push({
+        key: `${s.getFullYear()}-${String(s.getMonth() + 1).padStart(2, "0")}`,
+        startMs: +s,
+        endMs: +e,
+        label: capTr(shortMonthFmt.format(s)),
+        tipLabel: isCurrent ? `${capTr(longMonthFmt.format(s))} (Bu ay)` : capTr(longMonthFmt.format(s)),
+        current: isCurrent,
+      });
+    }
+  }
+
+  const fromMs = buckets[0].startMs;
+  const toMs = buckets[n - 1].endMs;
+  const merged = mergeBlocks(blocks, tsEntries, projectId, fromMs, toMs);
+
+  const map = new Map<string, { id: string; name: string; color: string; values: number[] }>();
+  for (const mp of microProjects) {
+    map.set(mp.id, {
+      id: mp.id,
+      name: mp.name,
+      color: `var(--c${mp.color})`,
+      values: new Array<number>(n).fill(0),
+    });
+  }
+  const otherValues = new Array<number>(n).fill(0);
+  const totals = new Array<number>(n).fill(0);
+
+  for (const b of merged) {
+    // Bloğu başlangıç anının düştüğü dönem dilimine ekle (hafta/ay sınırında bölünürse kes).
+    const hit = matchMicroProject(b.note, microProjects);
+    for (let i = 0; i < n; i++) {
+      const a = Math.max(b.start, buckets[i].startMs);
+      const z = Math.min(b.end, buckets[i].endMs);
+      if (z <= a) continue;
+      const secs = Math.round((z - a) / 1000);
+      if (secs <= 0) continue;
+      totals[i] += secs;
+      if (hit) {
+        map.get(hit.id)!.values[i] += secs;
+      } else {
+        otherValues[i] += secs;
+      }
+    }
+  }
+
+  const toRow = (entry: { id: string; name: string; color: string; values: number[] }): MicroSeriesRow => {
+    const total = entry.values.reduce((s, v) => s + v, 0);
+    const current = entry.values[n - 1] ?? 0;
+    const previous = n >= 2 ? (entry.values[n - 2] ?? 0) : 0;
+    const firstActive = entry.values.findIndex((v) => v > 0);
+    const done = firstActive < 0 ? [] : entry.values.slice(firstActive, n - 1);
+    const avg = done.length > 0 ? Math.round(done.reduce((s, v) => s + v, 0) / done.length) : 0;
+    return { ...entry, total, current, previous, avg };
+  };
+
+  const rows: MicroSeriesRow[] = [...map.values()]
+    .map(toRow)
+    .sort((a, b) => b.current - a.current || b.total - a.total || a.name.localeCompare(b.name, "tr"));
+
+  const otherRow = toRow({ id: "__other__", name: "Diğer / Genel", color: "var(--c0)", values: otherValues });
+  if (otherRow.total > 0) rows.push(otherRow);
+
+  const grandTotal = totals.reduce((s, v) => s + v, 0);
+  const currentTotal = totals[n - 1] ?? 0;
+  const previousTotal = n >= 2 ? (totals[n - 2] ?? 0) : 0;
+
+  return { granularity, buckets, rows, totals, grandTotal, currentTotal, previousTotal };
+}
 
 const GENERIC_NOTES = new Set([
   "toplanti",

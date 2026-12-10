@@ -1,14 +1,24 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, Layers, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
 import { api, formatDuration, type MicroProject, type PlanBlock, type Tag, type TimesheetEntry } from "../api";
-import { addDays, formatDate, formatTime, today } from "../lib/dates";
+import { addDays, addMonths, formatDate, formatTime, startOfMonth, startOfWeek, today } from "../lib/dates";
 import { friendlyError, notifyChanged, useChanged } from "../lib/feedback";
 import { periodRanges, periodWord, timesheetRows, type Period } from "../lib/insights";
-import { aggregateMicroProjects, suggestMicroProjects, type MatchedBlock } from "../lib/microProjects";
+import {
+  aggregateMicroProjects,
+  buildMicroSeries,
+  suggestMicroProjects,
+  type MatchedBlock,
+  type MicroGranularity,
+  type MicroSeriesRow,
+} from "../lib/microProjects";
+import { useAnimatedNumber } from "../lib/motion";
 import { cn } from "../lib/utils";
+import { StackedBars } from "./charts";
 import { ErrorText } from "./settings";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import { Tabs, TabsList, TabsTrigger } from "./ui/tabs";
 
 const COLORS = [1, 2, 3, 4, 5, 6, 7, 8] as const;
 
@@ -129,7 +139,294 @@ function useMicroProjectData(projectId: string, period: Period, includeSuggestio
   return { items, report, suggestions, loading, error, versus: ranges.versus, save };
 }
 
-/** Proje detayı "Genel bakış" sekmesinde kompakt mikro proje özeti. */
+/**
+ * Seçilen projenin alt projeleri için haftalık (8 / 12 hafta) veya aylık (6 / 12 ay) dağılım:
+ * güncel hafta / güncel ay dahil yığılmış grafik + alt proje satır listesi.
+ */
+export function MicroProjectsBreakdown({
+  project,
+  items,
+  onManage,
+}: {
+  project: Tag;
+  items: MicroProject[];
+  onManage?: () => void;
+}) {
+  const [granularity, setGranularity] = useState<MicroGranularity>("week");
+  const [span, setSpan] = useState<number>(8);
+  const [blocks, setBlocks] = useState<PlanBlock[]>([]);
+  const [tsEntries, setTsEntries] = useState<TimesheetEntry[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [version, setVersion] = useState(0);
+  useChanged(() => setVersion((v) => v + 1));
+
+  const count = granularity === "week" ? (span === 12 ? 12 : 8) : span === 12 ? 12 : 6;
+
+  useEffect(() => {
+    let live = true;
+    const now = today();
+    const start =
+      granularity === "week" ? addDays(startOfWeek(now), -(count - 1) * 7) : startOfMonth(addMonths(now, -(count - 1)));
+    const end = addDays(now, 1);
+    const days = Math.max(1, Math.round((+end - +start) / 86_400_000));
+    setLoading(true);
+    Promise.all([
+      api.getPlan(start.toISOString(), end.toISOString()),
+      timesheetRows(start, days).catch(() => [] as TimesheetEntry[]),
+    ]).then(
+      ([b, ts]) => {
+        if (!live) return;
+        setBlocks(b);
+        setTsEntries(ts);
+        setError(null);
+        setLoading(false);
+      },
+      (e) => {
+        if (!live) return;
+        setError(friendlyError(e));
+        setLoading(false);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [project.id, granularity, count, version]);
+
+  const seriesReport = useMemo(
+    () => buildMicroSeries(blocks, tsEntries, project.id, items, granularity, count),
+    [blocks, tsEntries, project.id, items, granularity, count],
+  );
+
+  const animCurrent = useAnimatedNumber(seriesReport.currentTotal);
+  const animGrand = useAnimatedNumber(seriesReport.grandTotal);
+  const currentLabel = granularity === "week" ? "Bu hafta" : "Bu ay";
+  const prevLabel = granularity === "week" ? "Geçen hafta" : "Geçen ay";
+  const topCurrent = seriesReport.rows.find((r) => r.id !== "__other__" && r.current > 0) ?? seriesReport.rows[0];
+  const diff = seriesReport.currentTotal - seriesReport.previousTotal;
+  const maxVal = useMemo(() => Math.max(1, ...seriesReport.rows.flatMap((r) => r.values)), [seriesReport.rows]);
+  const chartSeries = useMemo(
+    () =>
+      seriesReport.rows
+        .filter((r) => r.total > 0)
+        .map((r) => ({ key: r.id, name: r.name, color: r.color, values: r.values })),
+    [seriesReport.rows],
+  );
+
+  return (
+    <section className="space-y-4 rounded-xl border bg-card p-4 shadow-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-xs font-semibold">
+          <Layers className="size-3.5 text-primary" />
+          <span>{project.name} · Alt proje zaman dağılımı</span>
+          <span className="font-normal text-muted-foreground">({currentLabel.toLocaleLowerCase("tr")} dahil)</span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Tabs
+            value={granularity}
+            onValueChange={(v) => {
+              const g = v as MicroGranularity;
+              setGranularity(g);
+              setSpan(g === "week" ? 8 : 6);
+            }}
+          >
+            <TabsList className="h-7" aria-label="Dönem türü">
+              <TabsTrigger value="week" className="px-2.5 text-[11px]">
+                Haftalık
+              </TabsTrigger>
+              <TabsTrigger value="month" className="px-2.5 text-[11px]">
+                Aylık
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
+          <Tabs value={String(count)} onValueChange={(v) => setSpan(Number(v))}>
+            <TabsList className="h-7" aria-label="Süre aralığı">
+              {(granularity === "week" ? [8, 12] : [6, 12]).map((opt) => (
+                <TabsTrigger key={opt} value={String(opt)} className="px-2 text-[11px]">
+                  {opt} {granularity === "week" ? "hf" : "ay"}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
+          {onManage && (
+            <Button variant="outline" size="sm" className="h-7 px-2.5 text-[11px]" onClick={onManage}>
+              Yönet
+              <ChevronRight className="size-3" />
+            </Button>
+          )}
+        </div>
+      </div>
+
+      <ErrorText>{error}</ErrorText>
+
+      {/* 3 Özet Kart: Bu hafta/ay, En yoğun alt proje, Dönem toplamı */}
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+        <div className="rounded-lg border bg-background/60 p-3">
+          <div className="text-[11px] text-muted-foreground">{currentLabel} (güncel)</div>
+          <div className="mt-1 text-xl font-bold tracking-tight tabular">{formatDuration(Math.round(animCurrent))}</div>
+          <div className="mt-1 text-[11px] text-muted-foreground tabular">
+            {seriesReport.previousTotal > 0 ? (
+              <>
+                {prevLabel}: {formatDuration(seriesReport.previousTotal)}{" "}
+                <span
+                  className={
+                    diff >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"
+                  }
+                >
+                  ({diff >= 0 ? "+" : "−"}
+                  {formatDuration(Math.abs(diff))})
+                </span>
+              </>
+            ) : (
+              `${prevLabel} kayıt yok`
+            )}
+          </div>
+        </div>
+
+        <div className="rounded-lg border bg-background/60 p-3">
+          <div className="text-[11px] text-muted-foreground">{currentLabel} en yoğun alt proje</div>
+          {topCurrent && topCurrent.current > 0 ? (
+            <>
+              <div className="mt-1 flex items-center gap-2 text-base font-bold tracking-tight">
+                <i className="size-2.5 shrink-0 rounded-full" style={{ background: topCurrent.color }} />
+                <span className="truncate">{topCurrent.name}</span>
+              </div>
+              <div className="mt-1 text-[11px] text-muted-foreground tabular">
+                {formatDuration(topCurrent.current)}
+                {seriesReport.currentTotal > 0
+                  ? ` · ${currentLabel.toLocaleLowerCase("tr")} payı %${Math.round((topCurrent.current / seriesReport.currentTotal) * 100)}`
+                  : ""}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="mt-1 text-base font-semibold text-muted-foreground">—</div>
+              <div className="mt-1 text-[11px] text-muted-foreground">{currentLabel} kayıtlı blok yok</div>
+            </>
+          )}
+        </div>
+
+        <div className="rounded-lg border bg-background/60 p-3">
+          <div className="text-[11px] text-muted-foreground">
+            Son {count} {granularity === "week" ? "hafta" : "ay"} toplamı
+          </div>
+          <div className="mt-1 text-xl font-bold tracking-tight tabular">{formatDuration(Math.round(animGrand))}</div>
+          <div className="mt-1 text-[11px] text-muted-foreground tabular">{items.length} tanımlı alt proje</div>
+        </div>
+      </div>
+
+      {/* Yığılmış Dönem Grafiği */}
+      {loading && seriesReport.grandTotal === 0 ? (
+        <div className="skeleton h-44 rounded-lg" />
+      ) : chartSeries.length > 0 ? (
+        <div className="space-y-1.5">
+          <StackedBars
+            labels={seriesReport.buckets.map((b) => b.label)}
+            tipLabels={seriesReport.buckets.map((b) => b.tipLabel)}
+            series={chartSeries}
+            height={176}
+            partial
+          />
+          <p className="text-[11px] text-muted-foreground">
+            Soluk son sütun süren {granularity === "week" ? "güncel haftayı" : "güncel ayı"} gösterir; üzerine gelerek
+            alt proje dökümünü görebilirsin.
+          </p>
+        </div>
+      ) : (
+        <p className="rounded-lg border border-dashed py-6 text-center text-xs text-muted-foreground">
+          Son {count} {granularity === "week" ? "haftada" : "ayda"} {project.name} için kayıtlı blok bulunamadı.
+        </p>
+      )}
+
+      {/* Alt Proje Satır Listesi (Mini çubuklar + Güncel + Toplam) */}
+      {seriesReport.rows.length > 0 && (
+        <div className="space-y-1.5 pt-1">
+          <div className="grid grid-cols-[minmax(0,1.2fr)_minmax(0,2fr)_80px_80px] items-end gap-3 px-2 text-[11px] text-muted-foreground">
+            <span>Alt proje</span>
+            <span className="flex justify-between tabular">
+              <span>{seriesReport.buckets[0]?.label}</span>
+              <span>{currentLabel.toLocaleLowerCase("tr")}</span>
+            </span>
+            <span className="text-right">{currentLabel}</span>
+            <span className="text-right">Toplam</span>
+          </div>
+          <ul className="divide-y rounded-lg border bg-background/50">
+            {seriesReport.rows.map((row) => (
+              <MicroSeriesListRow key={row.id} row={row} buckets={seriesReport.buckets} max={maxVal} />
+            ))}
+          </ul>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function MicroSeriesListRow({
+  row,
+  buckets,
+  max,
+}: {
+  row: MicroSeriesRow;
+  buckets: { label: string; tipLabel: string; current: boolean }[];
+  max: number;
+}) {
+  const [hover, setHover] = useState<number | null>(null);
+  const last = row.values.length - 1;
+  return (
+    <li className="grid grid-cols-[minmax(0,1.2fr)_minmax(0,2fr)_80px_80px] items-center gap-3 px-3 py-2">
+      <span className="flex min-w-0 items-center gap-2">
+        <i className="size-2 shrink-0 rounded-full" style={{ background: row.color }} />
+        <span className="truncate text-xs font-medium">{row.name}</span>
+      </span>
+      <span className="flex h-7 items-end gap-[2px]" onMouseLeave={() => setHover(null)}>
+        {row.values.map((v, i) => (
+          <span
+            key={i}
+            className="flex h-full min-w-0 flex-1 items-end"
+            onMouseEnter={() => setHover(i)}
+            aria-label={`${buckets[i]?.tipLabel}: ${formatDuration(v)}`}
+          >
+            <span
+              className={cn(
+                "bar-grow-y block w-full rounded-t-[3px] transition-[height,opacity,transform] duration-200 ease-out",
+                i === last && "opacity-55",
+                hover !== null && hover !== i && "opacity-25",
+                hover === i && "scale-y-[1.08] brightness-110",
+              )}
+              style={{
+                height: v > 0 ? `${Math.max(8, (v / max) * 100)}%` : 0,
+                background: row.color,
+                animationDelay: `${Math.min(i * 15, 150)}ms`,
+              }}
+            />
+          </span>
+        ))}
+      </span>
+      {hover !== null ? (
+        <span className="col-span-2 truncate text-right text-[11px] tabular">
+          <span className="text-muted-foreground">{buckets[hover]?.label} · </span>
+          <span className="font-medium text-foreground">{formatDuration(row.values[hover] ?? 0)}</span>
+        </span>
+      ) : (
+        <>
+          <span
+            className={cn(
+              "text-right text-xs font-semibold tabular",
+              row.current === 0 && "font-normal text-muted-foreground",
+            )}
+          >
+            {row.current > 0 ? formatDuration(row.current) : "—"}
+          </span>
+          <span className="text-right text-xs text-muted-foreground tabular">
+            {row.total > 0 ? formatDuration(row.total) : "—"}
+          </span>
+        </>
+      )}
+    </li>
+  );
+}
+
+/** Proje detayı "Genel bakış" sekmesinde kompakt alt proje özeti. */
 export function MicroProjectsSummary({
   project,
   period,
@@ -146,11 +443,11 @@ export function MicroProjectsSummary({
     <div className="space-y-3 rounded-xl border bg-card p-4 shadow-xs">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-xs font-semibold">
-          <Layers className="size-3.5 text-muted-foreground" />
-          <span>Mikro projeler · {periodWord(period)}</span>
+          <Layers className="size-3.5 text-primary" />
+          <span>Alt projeler · {periodWord(period)}</span>
         </div>
         <Button variant="ghost" size="sm" className="h-6 px-2 text-[11px] text-muted-foreground" onClick={onOpenTab}>
-          Yönet
+          Haftalık / aylık dağılım
           <ChevronRight className="size-3" />
         </Button>
       </div>
@@ -297,11 +594,14 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
     <div className="space-y-4">
       <ErrorText>{error}</ErrorText>
 
-      {/* Mikro proje ekleme / düzenleme formu */}
+      {/* Haftalık / Aylık Alt Proje Dağılımı (güncel hafta / ay dahil) */}
+      {items.length > 0 && <MicroProjectsBreakdown project={project} items={items} />}
+
+      {/* Alt proje ekleme / düzenleme formu */}
       <form onSubmit={submit} className="space-y-3 rounded-xl border bg-card p-4 shadow-xs">
         <div className="flex items-center justify-between gap-2">
           <div className="text-xs font-semibold">
-            {editingId ? "Mikro projeyi düzenle" : `${project.name} altına mikro proje ekle`}
+            {editingId ? "Alt projeyi düzenle" : `${project.name} altına alt proje (subkategori) ekle`}
           </div>
           {editingId && (
             <Button type="button" variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={resetForm}>
