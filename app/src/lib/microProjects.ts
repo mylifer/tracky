@@ -653,6 +653,7 @@ export function buildMicroSeries(
   count: number,
   nowDate: Date = today(),
   projectName?: string,
+  partial = true,
 ): MicroSeriesReport {
   const n = Math.max(1, count);
   const buckets: MicroBucket[] = [];
@@ -662,7 +663,7 @@ export function buildMicroSeries(
     for (let i = 0; i < n; i++) {
       const s = addDays(curStart, (i - (n - 1)) * 7);
       const e = addDays(s, 7);
-      const isCurrent = i === n - 1;
+      const isCurrent = partial && i === n - 1;
       buckets.push({
         key: isoDate(s),
         startMs: +s,
@@ -679,7 +680,7 @@ export function buildMicroSeries(
     for (let i = 0; i < n; i++) {
       const s = addMonths(curStart, i - (n - 1));
       const e = addMonths(s, 1);
-      const isCurrent = i === n - 1;
+      const isCurrent = partial && i === n - 1;
       buckets.push({
         key: `${s.getFullYear()}-${String(s.getMonth() + 1).padStart(2, "0")}`,
         startMs: +s,

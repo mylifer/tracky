@@ -149,6 +149,23 @@ describe("microProjects", () => {
     expect(monthly.buckets[2].key).toBe("2026-12");
     expect(monthly.currentTotal).toBe(2 * 3600 + 5400);
     expect(monthly.previousTotal).toBe(2 * 3600);
+
+    // Geçen ay görünümü (partial = false): son dilim Kasım olur, güncel etiketlenmez
+    const lastMonth = buildMicroSeries(
+      blocks,
+      [],
+      "trumore",
+      MICRO,
+      "month",
+      3,
+      new Date(2026, 10, 1),
+      "Trumore",
+      false,
+    );
+    expect(lastMonth.buckets[2].key).toBe("2026-11");
+    expect(lastMonth.buckets[2].current).toBe(false);
+    expect(lastMonth.buckets[2].tipLabel).not.toContain("Bu ay");
+    expect(lastMonth.currentTotal).toBe(2 * 3600);
   });
 
   it("merges multiple suggestions into a new or existing micro-project without duplicate keywords", () => {
