@@ -1,6 +1,6 @@
 import { planApplies } from "../../lib/plan";
 import { useMemo, useState } from "react";
-import { CalendarDays, Copy, Loader2, RotateCcw, Sparkles, WandSparkles } from "lucide-react";
+import { ArrowUpRight, CalendarDays, Copy, Loader2, RotateCcw, Sparkles, WandSparkles } from "lucide-react";
 import {
   api,
   formatDuration,
@@ -145,6 +145,7 @@ export function DayCard({
   const sheetProjects = sheet.projects
     .map((m) => projects.find((p) => p.id === m.projectId))
     .filter((p): p is Tag => !!p);
+  const hasRowActions = missing || (ai && open.length > 0) || touched || sheetProjects.length > 0;
 
   const addRow = (projectId: string) =>
     guardAdd(
@@ -191,33 +192,14 @@ export function DayCard({
             {signedHours(diff)}
           </Badge>
         )}
-        {planApplies(date) && !exported && day.date <= isoDate(today()) && (
+        {!planApplies(date) && day.unassignedSeconds >= UNASSIGNED_MIN && (
           <button
             className="rounded text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
-            onClick={() => onOpenDay(day.date)}
-            title="Bu günün satırları Gün görünümündeki Plan sütununda onayladığın bloklardan gelir"
+            onClick={() => onReviewDay(day.date)}
+            title="Gözden geçir: atanmamış süreyi site ve uygulamaya göre projeye ata"
           >
-            Plan'da onayla · takvim
+            Atanmamış {formatDuration(day.unassignedSeconds)} · gözden geçir
           </button>
-        )}
-        {!planApplies(date) && day.unassignedSeconds >= UNASSIGNED_MIN && (
-          <span className="flex items-center gap-1 text-xs text-muted-foreground">
-            <button
-              className="rounded underline-offset-2 hover:text-foreground hover:underline"
-              onClick={() => onReviewDay(day.date)}
-              title="Gözden geçir: atanmamış süreyi site ve uygulamaya göre projeye ata"
-            >
-              Atanmamış {formatDuration(day.unassignedSeconds)} · gözden geçir
-            </button>
-            <span aria-hidden>·</span>
-            <button
-              className="rounded underline-offset-2 hover:text-foreground hover:underline"
-              onClick={() => onOpenDay(day.date)}
-              title="Takvimde aç: blokları ya da aralıkları projeye ata"
-            >
-              takvim
-            </button>
-          </span>
         )}
         {day.hidden > 0 && (
           <button
@@ -231,7 +213,7 @@ export function DayCard({
             {day.hidden} silinmiş · geri getir
           </button>
         )}
-        <span className="ml-auto flex items-center gap-1.5">
+        <span className="ml-auto flex flex-wrap items-center gap-1.5">
           {missing && (
             <Button
               size="sm"
@@ -304,6 +286,20 @@ export function DayCard({
               onChange={addRow}
             />
           )}
+          {hasRowActions && <span aria-hidden className="mx-0.5 h-4 w-px bg-border" />}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="gap-1.5"
+            onClick={() => onOpenDay(day.date)}
+            title={`${dayFmt.format(date)} gününü Gün takviminde aç`}
+            aria-label={`${dayFmt.format(date)} gününü takvimde aç`}
+          >
+            <CalendarDays className="size-3.5 text-muted-foreground" />
+            <span>Takvimde aç</span>
+            <ArrowUpRight className="size-3 text-muted-foreground" />
+          </Button>
         </span>
       </div>
       {lines.length > 0 && (
