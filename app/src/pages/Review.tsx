@@ -143,6 +143,8 @@ export default function Review({
     if (shown.current !== key) {
       hidden.current.clear();
       setData(null);
+      setWorked(0);
+      setProjectSeconds({});
     }
     api.unassigned(start, days).then(
       (u) => {
@@ -173,7 +175,11 @@ export default function Review({
       () => current() && setSuggestions([]),
     );
     api.pendingTimesheetDays().then(
-      (list) => current() && setPending(list),
+      (list) => {
+        if (!current()) return;
+        const todayIso = isoDate(today());
+        setPending(list.filter((d) => d < todayIso));
+      },
       () => current() && setPending([]),
     );
   }, [start, days]);

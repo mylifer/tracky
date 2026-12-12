@@ -204,9 +204,9 @@ pub struct Coach {
     goals_notified: HashSet<String>,
     goals_week: Option<NaiveDate>,
     summary_sent_on: Option<NaiveDate>,
-    /// Odak koruması: dikkat dağıtıcıda gerçekten geçirilen birikimli süre ve son durumlar.
-    distractor_secs: i64,
-    distractor_last_nudge_secs: i64,
+    /// Odak koruması: dikkat dağıtıcıda gerçekten geçirilen birikimli süre (ms) ve son durumlar.
+    distractor_ms: i64,
+    distractor_last_nudge_ms: i64,
     distractor_last_seen: Option<DateTime<Utc>>,
     distractor_last_tick: Option<DateTime<Utc>>,
 }
@@ -389,8 +389,8 @@ impl Coach {
     }
 
     fn reset_focus_guard(&mut self) {
-        self.distractor_secs = 0;
-        self.distractor_last_nudge_secs = 0;
+        self.distractor_ms = 0;
+        self.distractor_last_nudge_ms = 0;
         self.distractor_last_seen = None;
         self.distractor_last_tick = None;
     }
@@ -431,25 +431,25 @@ impl Coach {
                     .distractor_last_seen
                     .is_some_and(|last| now < last || now - last >= Duration::minutes(2))
                 {
-                    self.distractor_secs = 0;
-                    self.distractor_last_nudge_secs = 0;
+                    self.distractor_ms = 0;
+                    self.distractor_last_nudge_ms = 0;
                     self.distractor_last_seen = None;
                 }
-                // Yalnızca önceki adımda da dikkat dağıtıcıdaysa geçen süreyi ekle:
-                // arada başka işte geçen süre dikkat dağıtıcıya sayılmaz.
+                // Yalnızca önceki adımda da dikkat dağıtıcıdaysa geçen süreyi ekle (milisaniye hassasiyetinde):
+                // arada başka işte geçen süre dikkat dağıtıcıya sayılmaz, 995ms gibi kısalan adımlar kaybolmaz.
                 if let (Some(prev), Some(last)) = (prev_tick, self.distractor_last_seen)
                     && prev == last
                     && now > prev
                 {
-                    self.distractor_secs += (now - prev).num_seconds().clamp(0, 60);
+                    self.distractor_ms += (now - prev).num_milliseconds().clamp(0, 60_000);
                 }
                 self.distractor_last_seen = Some(now);
-                let interval = i64::from(fg.threshold_minutes) * 60;
-                if self.distractor_secs - self.distractor_last_nudge_secs >= interval {
-                    self.distractor_last_nudge_secs = self.distractor_secs;
+                let interval_ms = i64::from(fg.threshold_minutes) * 60_000;
+                if self.distractor_ms - self.distractor_last_nudge_ms >= interval_ms {
+                    self.distractor_last_nudge_ms = self.distractor_ms;
                     return Some(Nudge::FocusGuard {
                         target,
-                        minutes: (self.distractor_secs / 60).max(i64::from(fg.threshold_minutes)),
+                        minutes: (self.distractor_ms / 60_000).max(i64::from(fg.threshold_minutes)),
                     });
                 }
                 None
@@ -780,5 +780,35 @@ mod tests {
                 .is_none()
             );
         }
+    }
+
+    #[test]
+    fn focus_guard_accumulates_subsecond_ticks_in_milliseconds() {
+        let mut c = Coach::new();
+        let mut g = goals(60);
+        g.focus_guard.enabled = true;
+        g.focus_guard.threshold_minutes = 1;
+        g.focus_guard.work_hours_only = false;
+        g.focus_guard.distractors = vec!["youtube.com".into()];
+
+        // 990ms aralıklı 62 adım (~61.38 sn) 1 dakikalık eşiği aşmalı (num_seconds() olsaydı 0 kalırdı).
+        let mut now = t(0);
+        let mut nudged = None;
+        for _ in 0..63 {
+            if let Some(n) =
+                c.observe_focus_guard(&g, now, 14, Some(("Safari", "Video", Some("youtube.com"))))
+            {
+                nudged = Some(n);
+                break;
+            }
+            now += Duration::milliseconds(990);
+        }
+        assert_eq!(
+            nudged,
+            Some(Nudge::FocusGuard {
+                target: "youtube.com".into(),
+                minutes: 1,
+            })
+        );
     }
 }

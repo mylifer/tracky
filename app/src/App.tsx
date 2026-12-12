@@ -73,14 +73,20 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   useTheme(status?.theme ?? "system");
 
+  const refreshSeqRef = useRef(0);
   const refresh = useCallback(() => {
+    const seq = ++refreshSeqRef.current;
     setError(null);
     api.status().then(
       (s) => {
+        if (seq !== refreshSeqRef.current) return;
         applyPlatform(s.platform, s.effect);
         setStatus(s);
       },
-      (e) => setError(friendlyError(e)),
+      (e) => {
+        if (seq !== refreshSeqRef.current) return;
+        setError(friendlyError(e));
+      },
     );
   }, []);
 
@@ -176,10 +182,15 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
   // Uygulama genelinde arka plan otomatik yönlendirme: tanımlı alt projelerle kesin eşleşen
   // projesiz onaylı blokları kullanıcıya sormadan doğrudan ilgili projeye atar.
   const autoRouteBusyRef = useRef(false);
+  const autoRoutePendingRef = useRef(false);
   const autoRouteSeenRef = useRef(new Set<string>());
   const runAutoRoute = useCallback(() => {
-    if (autoRouteBusyRef.current) return;
+    if (autoRouteBusyRef.current) {
+      autoRoutePendingRef.current = true;
+      return;
+    }
     autoRouteBusyRef.current = true;
+    autoRoutePendingRef.current = false;
     const from = addDays(today(), -180);
     const to = addDays(today(), 1);
     Promise.all([
@@ -204,8 +215,10 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
         let totalMoved = 0;
         const movedProjects: string[] = [];
         for (const g of groups) {
-          for (const id of g.blockIds) autoRouteSeenRef.current.add(id);
-          const moved = await api.assignPlanBlocksProject(g.blockIds, g.projectId).catch(() => 0);
+          const moved = await api.assignPlanBlocksProject(g.blockIds, g.projectId).catch(() => -1);
+          if (moved >= 0) {
+            for (const id of g.blockIds) autoRouteSeenRef.current.add(id);
+          }
           if (moved > 0) {
             totalMoved += moved;
             movedProjects.push(g.projectName);
@@ -218,6 +231,10 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
       })
       .finally(() => {
         autoRouteBusyRef.current = false;
+        if (autoRoutePendingRef.current) {
+          autoRoutePendingRef.current = false;
+          runAutoRoute();
+        }
       });
   }, []);
   useEffect(runAutoRoute, [runAutoRoute]);
@@ -411,52 +428,54 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
 
   // Klavye: ←/→ önceki/sonraki dönem, T bugün, 1/2/3 Gün/Hafta/Ay, / arama;
   // ⌘K palet, ⌘F arama, ⌘, ayarlar, ⌘1…5 sayfalar (Mac'te menü de aynı isteği gönderir).
-  useEffect(() => {
-    function onKey(e: KeyboardEvent) {
-      if (e.defaultPrevented) return;
-      const mod = e.metaKey || e.ctrlKey;
-      // ⌥⌘Z / Ctrl+Alt+Z: değişiklik geçmişi (Mac'te Düzen menüsü de aynı isteği gönderir).
-      if (mod && e.altKey && e.code === "KeyZ") {
-        e.preventDefault();
-        setHistory(true);
-        return;
-      }
-      if (e.altKey) return;
-      if (mod) {
-        const target = (
-          {
-            k: "palette",
-            f: "search",
-            ",": "settings",
-            "1": "day",
-            "2": "week",
-            "3": "month",
-            "4": "timesheet",
-            "5": "review",
-            t: "today",
-          } as Record<string, string>
-        )[e.key.toLowerCase()];
-        if (!target || e.shiftKey) return;
-        e.preventDefault();
-        navigate(target);
-        return;
-      }
-      const el = e.target as HTMLElement | null;
-      if (el?.closest("input, textarea, select, [contenteditable], [role=dialog], [role=listbox], [role=menu]")) return;
-      const report = view === "day" || view === "week" || view === "month";
-      if (e.key === "1") selectMode("day");
-      else if (e.key === "2") selectMode("week");
-      else if (e.key === "3") selectMode("month");
-      else if (report && e.key === "ArrowLeft") step(-1);
-      else if (report && e.key === "ArrowRight") step(1);
-      else if (report && (e.key === "t" || e.key === "T")) goToday();
-      else if (e.key === "/") setView("search");
-      else return;
+  const onKeyRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  onKeyRef.current = (e: KeyboardEvent) => {
+    if (e.defaultPrevented) return;
+    const mod = e.metaKey || e.ctrlKey;
+    // ⌥⌘Z / Ctrl+Alt+Z: değişiklik geçmişi (Mac'te Düzen menüsü de aynı isteği gönderir).
+    if (mod && e.altKey && e.code === "KeyZ") {
       e.preventDefault();
+      setHistory(true);
+      return;
     }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  });
+    if (e.altKey) return;
+    if (mod) {
+      const target = (
+        {
+          k: "palette",
+          f: "search",
+          ",": "settings",
+          "1": "day",
+          "2": "week",
+          "3": "month",
+          "4": "timesheet",
+          "5": "review",
+          t: "today",
+        } as Record<string, string>
+      )[e.key.toLowerCase()];
+      if (!target || e.shiftKey) return;
+      e.preventDefault();
+      navigate(target);
+      return;
+    }
+    const el = e.target as HTMLElement | null;
+    if (el?.closest("input, textarea, select, [contenteditable], [role=dialog], [role=listbox], [role=menu]")) return;
+    const report = view === "day" || view === "week" || view === "month";
+    if (e.key === "1") selectMode("day");
+    else if (e.key === "2") selectMode("week");
+    else if (e.key === "3") selectMode("month");
+    else if (report && e.key === "ArrowLeft") step(-1);
+    else if (report && e.key === "ArrowRight") step(1);
+    else if (report && (e.key === "t" || e.key === "T")) goToday();
+    else if (e.key === "/") setView("search");
+    else return;
+    e.preventDefault();
+  };
+  useEffect(() => {
+    const listener = (e: KeyboardEvent) => onKeyRef.current(e);
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, []);
 
   async function changeTheme(t: ThemePref) {
     await api.setTheme(t).catch(() => {});
@@ -641,8 +660,8 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
                     <ProjectsPage
                       open={openProject}
                       initialTab={openProjectTab}
-                      onOpen={(id) => {
-                        if (!id) setOpenProjectTab("overview");
+                      onOpen={(id, tab) => {
+                        setOpenProjectTab(id ? (tab ?? "overview") : "overview");
                         setOpenProject(id);
                       }}
                       onSuggestions={onSuggestions}

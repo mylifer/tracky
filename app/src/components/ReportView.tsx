@@ -10,7 +10,7 @@ import {
   type Tag,
   type WorkBlock,
 } from "../api";
-import { addDays, addMonths, daysInMonth, isoDate, parseIsoDate, today } from "../lib/dates";
+import { addDays, addMonths, daysBetween, daysInMonth, isoDate, parseIsoDate, today } from "../lib/dates";
 import { tagMap } from "../lib/tags";
 import { useTauriEvent } from "../lib/useTauriEvent";
 import { friendlyError, notifyChanged, toast, undoable, useChanged } from "../lib/feedback";
@@ -99,11 +99,11 @@ export default function ReportView(p: Props) {
   // çizilmesin. Dönem değişirken (aynı görünüm) yenisi gelene kadar eskisi görünür kalır.
   const [loaded, setLoaded] = useState<{ mode: Props["mode"]; report: Report } | null>(null);
   const report = loaded?.mode === p.mode ? loaded.report : null;
-  const [previous, setPrevious] = useState<Report | null>(null);
+  const [previousOf, setPreviousOf] = useState<{ key: string; report: Report } | null>(null);
   // Bilgisayar filtresi; `null`: tüm bilgisayarlar.
   const [device, setDevice] = useState<string | null>(null);
   // Gözden geçir'in önerdiği atanmamış süre (15 dakikadan kısa parçalar sayılmaz).
-  const [review, setReview] = useState<{ seconds: number; idle: number } | null>(null);
+  const [reviewOf, setReviewOf] = useState<{ key: string; seconds: number; idle: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [dailyHours, setDailyHours] = useState(8);
   const [limits, setLimits] = useState<CategoryLimit[]>([]);
@@ -157,16 +157,17 @@ export default function ReportView(p: Props) {
     let until: string | undefined;
     if (live) {
       const nowDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-      const dayOffset = Math.min(fullPrev - 1, Math.max(0, Math.round((+nowDay - +start) / 86_400_000)));
+      const dayOffset = Math.min(fullPrev - 1, Math.max(0, daysBetween(start, nowDay)));
       const prevCut = addDays(prevStart, dayOffset);
       prevCut.setHours(now.getHours(), now.getMinutes(), now.getSeconds(), now.getMilliseconds());
       until = prevCut.toISOString();
     }
-    api.report(isoDate(prevStart), fullPrev, false, until, device).then(
-      (r) => current() && setPrevious(r),
-      () => current() && setPrevious(null),
-    );
     const key = `${p.start}/${days}`;
+    const prevKey = `${key}/${device ?? ""}`;
+    api.report(isoDate(prevStart), fullPrev, false, until, device).then(
+      (r) => current() && setPreviousOf({ key: prevKey, report: r }),
+      () => current() && setPreviousOf(null),
+    );
     Promise.all([
       timesheetTotal(start, days),
       timesheetTotal(prevStart, fullPrev, until ? new Date(until) : undefined).catch(() => null),
@@ -175,8 +176,8 @@ export default function ReportView(p: Props) {
       () => current() && setSheetOf(null),
     );
     api.unassigned(p.start, days).then(
-      (u) => current() && setReview({ seconds: u.totalSeconds, idle: u.idleSeconds }),
-      () => current() && setReview(null),
+      (u) => current() && setReviewOf({ key, seconds: u.totalSeconds, idle: u.idleSeconds }),
+      () => current() && setReviewOf(null),
     );
     const day = p.start;
     dayEntries(day, days).then(
@@ -854,14 +855,14 @@ export default function ReportView(p: Props) {
               )}
               <Summary
                 report={report}
-                previous={previous}
+                previous={previousOf?.key === `${p.start}/${days}/${device ?? ""}` ? previousOf.report : null}
                 sheet={!device && sheetOf?.key === `${p.start}/${days}` ? sheetOf : null}
                 tags={tags}
                 days={days}
                 dailyHours={dailyHours}
                 limits={p.mode === "day" ? limits : []}
                 projectGoals={p.mode === "week" ? projectGoals : []}
-                unassigned={review}
+                unassigned={reviewOf?.key === `${p.start}/${days}` ? reviewOf : null}
                 mode={p.mode}
                 title={isLive ? mode.current : mode.summary}
                 onReview={p.onReview}

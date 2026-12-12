@@ -85,12 +85,11 @@ export function AssignRecentDialog({
     if (!project) return;
     setBusy(true);
     try {
-      const now = new Date();
       await undoable(
-        api.setRangeProject(start.toISOString(), now.toISOString(), project.id),
+        api.setRangeProject(start.toISOString(), end.toISOString(), project.id),
         `Son ${label(minutes)} → ${project.name}`,
       );
-      announceAssigned({ start: +start, end: +now, projectId: project.id });
+      announceAssigned({ start: +start, end: +end, projectId: project.id });
       notifyChanged();
       onClose();
       if (fromOutside) await getCurrentWindow().hide();

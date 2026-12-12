@@ -215,6 +215,13 @@ fn resolve_overlaps(meetings: &[Meeting], out: &mut [Attendance], ev: &Evidence)
                     "O sırada görüşmede “{}” vardı",
                     meetings[i].subject.trim()
                 ));
+            } else if lose.0 < win.0 && win.1 < lose.1 {
+                // Kazanan toplantı kaybedenin tam ortasına düştü: daha uzun kalan yarıyı koru.
+                if win.0 - lose.0 >= lose.1 - win.1 {
+                    lose_ref.end = win.0;
+                } else {
+                    lose_ref.start = win.1;
+                }
             } else if lose.0 < win.0 {
                 lose_ref.end = win.0;
             } else {
@@ -482,5 +489,26 @@ mod tests {
         let out = apply(vec![(m, "p".into()), (n, "p".into())], &att);
         assert_eq!(out.len(), 1);
         assert_eq!((out[0].0.start, out[0].0.end), (t(60), t(95)));
+    }
+
+    #[test]
+    fn inner_winning_meeting_keeps_longer_surviving_half_of_outer_meeting() {
+        // 09:00–11:00 uzun toplantı; 09:15–09:45 kazanınca kalan parçalar 15 dk ve 75 dk -> 75 dk korunmalı.
+        let m = [
+            meeting("outer", "All Hands", 0, 120),
+            meeting("inner", "Urgent Sync", 15, 45),
+        ];
+        let mut c = Case::new();
+        c.calls = vec![(t(0), t(120))];
+        c.windows = vec![((t(16), t(44)), "Urgent Sync | Microsoft Teams".into())];
+        let a = c.run(&m);
+        assert_eq!(
+            (a[1].status, a[1].start, a[1].end),
+            (Status::Attended, t(15), t(45))
+        );
+        assert_eq!(
+            (a[0].status, a[0].start, a[0].end),
+            (Status::Attended, t(45), t(120))
+        );
     }
 }

@@ -17,6 +17,7 @@ import { api, formatDuration, type MicroProject, type PlanBlock, type Tag, type 
 import {
   addDays,
   addMonths,
+  daysBetween,
   formatDate,
   formatTime,
   parseIsoDate,
@@ -85,6 +86,7 @@ function useMicroProjectData(projectId: string, projectName: string, period: Per
   const [recentBlocks, setRecentBlocks] = useState<PlanBlock[]>([]);
   const [recentTs, setRecentTs] = useState<TimesheetEntry[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadedProjectId, setLoadedProjectId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
   useChanged(() => setVersion((v) => v + 1));
@@ -101,6 +103,7 @@ function useMicroProjectData(projectId: string, projectName: string, period: Per
 
   useEffect(() => {
     let live = true;
+    setLoading(true);
     const start180 = addDays(today(), -180);
     const endTomorrow = addDays(today(), 1);
     const soft = <T,>(p: Promise<T>, fb: T) => p.catch(() => fb);
@@ -126,6 +129,7 @@ function useMicroProjectData(projectId: string, projectName: string, period: Per
         setPrevTs(pTs);
         setRecentBlocks(rec);
         setRecentTs(recTs);
+        setLoadedProjectId(projectId);
         setLoading(false);
         setError(null);
       },
@@ -140,13 +144,17 @@ function useMicroProjectData(projectId: string, projectName: string, period: Per
     };
   }, [projectId, ranges, includeSuggestions, version]);
 
+  const isCurrentProject = loadedProjectId === projectId;
+  const effectiveItems = isCurrentProject ? items : [];
+  const effectiveLoading = loading || !isCurrentProject;
+
   const report = useMemo(
     () =>
       aggregateMicroProjects(
         curBlocks,
         prevBlocks,
         projectId,
-        items,
+        effectiveItems,
         +ranges.curStart,
         +ranges.curEnd,
         +ranges.prevStart,
@@ -155,32 +163,46 @@ function useMicroProjectData(projectId: string, projectName: string, period: Per
         prevTs,
         projectName,
       ),
-    [curBlocks, prevBlocks, curTs, prevTs, projectId, projectName, items, ranges],
+    [curBlocks, prevBlocks, curTs, prevTs, projectId, projectName, effectiveItems, ranges],
   );
 
   const analysis = useMemo(
     () =>
-      includeSuggestions ? analyzeMicroProjects(recentBlocks, projectId, items, recentTs, projectName) : EMPTY_ANALYSIS,
-    [includeSuggestions, recentBlocks, recentTs, projectId, projectName, items],
+      includeSuggestions && isCurrentProject
+        ? analyzeMicroProjects(recentBlocks, projectId, effectiveItems, recentTs, projectName)
+        : EMPTY_ANALYSIS,
+    [includeSuggestions, isCurrentProject, recentBlocks, recentTs, projectId, projectName, effectiveItems],
   );
 
   const suggestions = analysis.newClusters;
 
   const save = useCallback(
-    async (next: MicroProject[]) => {
+    async (next: MicroProject[]): Promise<boolean> => {
       setError(null);
       try {
         const all = await api.saveMicroProjects(projectId, next);
         setItems(all[projectId] ?? []);
+        setLoadedProjectId(projectId);
         notifyChanged();
+        return true;
       } catch (e) {
         setError(friendlyError(e));
+        return false;
       }
     },
     [projectId],
   );
 
-  return { items, report, analysis, suggestions, loading, error, versus: ranges.versus, save };
+  return {
+    items: effectiveItems,
+    report,
+    analysis,
+    suggestions,
+    loading: effectiveLoading,
+    error,
+    versus: ranges.versus,
+    save,
+  };
 }
 
 function periodBreakdownPreset(period: Period | undefined): {
@@ -205,15 +227,18 @@ function periodBreakdownPreset(period: Period | undefined): {
     return { granularity: "month", span: 12, anchorMode: "now", focusTotal: true };
   }
   // Özel aralık
-  const s = parseIsoDate(period.start);
-  const e = parseIsoDate(period.end);
-  const days = Math.max(1, Math.round((+e - +s) / 86_400_000) + 1);
+  const rawS = parseIsoDate(period.start);
+  const rawE = parseIsoDate(period.end);
+  const [s, e] = rawE < rawS ? [rawE, rawS] : [rawS, rawE];
+  const days = Math.max(1, daysBetween(s, e) + 1);
   if (days <= 56) {
-    const weeks = Math.max(2, Math.min(12, Math.ceil(days / 7)));
+    const startWk = startOfWeek(s);
+    const endWk = startOfWeek(e);
+    const weeks = Math.max(1, Math.min(12, Math.floor(daysBetween(startWk, endWk) / 7) + 1));
     return { granularity: "week", span: weeks, anchorMode: "custom", focusTotal: true };
   }
   const months = Math.max(
-    2,
+    1,
     Math.min(12, (e.getFullYear() - s.getFullYear()) * 12 + (e.getMonth() - s.getMonth()) + 1),
   );
   return { granularity: "month", span: months, anchorMode: "custom", focusTotal: true };
@@ -258,15 +283,23 @@ export function MicroProjectsBreakdown({
   const isLastMonth = effectiveAnchorMode === "lastMonth";
   const isCustom = effectiveAnchorMode === "custom" && typeof period === "object" && period !== null;
   const focusTotal = !manualOverride && preset.focusTotal;
-  const isPartial = !isLastMonth && (!isCustom || parseIsoDate(period.end) >= today());
+  const customBounds = useMemo(() => {
+    if (!isCustom) return null;
+    const rawS = parseIsoDate(period.start);
+    const rawE = parseIsoDate(period.end);
+    const [s, e] = rawE < rawS ? [rawE, rawS] : [rawS, rawE];
+    return { start: s, end: e, fromMs: +s, toMs: +addDays(e, 1) };
+  }, [isCustom, period]);
+
+  const isPartial = !isLastMonth && (!customBounds || customBounds.end >= today());
   const count = Math.max(1, span);
 
   const anchorDate = useMemo(() => {
     const now = today();
     if (isLastMonth) return addMonths(startOfMonth(now), -1);
-    if (isCustom) return parseIsoDate(period.end);
+    if (customBounds) return customBounds.end;
     return now;
-  }, [isLastMonth, isCustom, period]);
+  }, [isLastMonth, customBounds]);
 
   useEffect(() => {
     let live = true;
@@ -275,8 +308,8 @@ export function MicroProjectsBreakdown({
       granularity === "week"
         ? addDays(startOfWeek(anchorDate), -(count - 1) * 7)
         : startOfMonth(addMonths(anchorDate, -(count - 1)));
-    const end = isLastMonth ? startOfMonth(now) : isCustom ? addDays(parseIsoDate(period.end), 1) : addDays(now, 1);
-    const days = Math.max(1, Math.round((+end - +start) / 86_400_000));
+    const end = isLastMonth ? startOfMonth(now) : customBounds ? addDays(customBounds.end, 1) : addDays(now, 1);
+    const days = Math.max(1, daysBetween(start, end));
     setLoading(true);
     Promise.all([
       api.getPlan(start.toISOString(), end.toISOString()),
@@ -298,12 +331,23 @@ export function MicroProjectsBreakdown({
     return () => {
       live = false;
     };
-  }, [project.id, granularity, count, anchorDate, isLastMonth, isCustom, period, version]);
+  }, [project.id, granularity, count, anchorDate, isLastMonth, customBounds, version]);
 
   const seriesReport = useMemo(
     () =>
-      buildMicroSeries(blocks, tsEntries, project.id, items, granularity, count, anchorDate, project.name, isPartial),
-    [blocks, tsEntries, project.id, project.name, items, granularity, count, anchorDate, isPartial],
+      buildMicroSeries(
+        blocks,
+        tsEntries,
+        project.id,
+        items,
+        granularity,
+        count,
+        anchorDate,
+        project.name,
+        isPartial,
+        customBounds ? { fromMs: customBounds.fromMs, toMs: customBounds.toMs } : undefined,
+      ),
+    [blocks, tsEntries, project.id, project.name, items, granularity, count, anchorDate, isPartial, customBounds],
   );
 
   // Son 3 ay / Son 12 ay / özel aralık seçiliyken satırları dönem toplamına göre sırala.
@@ -459,7 +503,7 @@ export function MicroProjectsBreakdown({
 
         <div className="rounded-lg border bg-background/60 p-3">
           <div className="text-[11px] text-muted-foreground">
-            {focusTotal ? `${currentColLabel} (güncel)` : totalColLabel}
+            {focusTotal ? `${currentColLabel}${isPartial ? " (güncel)" : ""}` : totalColLabel}
           </div>
           <div className="mt-1 text-xl font-bold tracking-tight tabular">
             {formatDuration(Math.round(focusTotal ? seriesReport.currentTotal : animGrand))}
@@ -705,34 +749,28 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
   );
 
   function toggleMergeMode() {
-    setMergeMode((prev) => {
-      const next = !prev;
-      setSelectedSug([]);
-      setMergeName("");
-      setMergeTarget(items.length > 0 && suggestions.length < 2 ? "existing" : "new");
-      setMergeIntoId(items[0]?.id ?? "");
-      return next;
-    });
+    setMergeMode((prev) => !prev);
+    setSelectedSug([]);
+    setMergeName("");
+    setMergeTarget(items.length > 0 && suggestions.length < 2 ? "existing" : "new");
+    setMergeIntoId(items[0]?.id ?? "");
   }
 
   function toggleSuggestionPick(s: MicroSuggestion) {
-    setSelectedSug((prev) => {
-      const has = prev.includes(s.name);
-      const next = has ? prev.filter((n) => n !== s.name) : [...prev, s.name];
-      const nextSugs = suggestions.filter((x) => next.includes(x.name));
-      if (!mergeName.trim() || nextSugs.every((x) => x.name !== mergeName.trim())) {
-        // En uzun süreye sahip seçili öneriyi varsayılan ad yap.
-        const lead = [...nextSugs].sort((a, b) => b.seconds - a.seconds)[0];
-        setMergeName(lead?.name ?? "");
-      }
-      if (next.length === 1 && items.length > 0) {
-        setMergeTarget("existing");
-        if (!mergeIntoId) setMergeIntoId(items[0]?.id ?? "");
-      } else if (next.length >= 2 && mergeTarget === "existing" && !mergeIntoId) {
-        setMergeTarget("new");
-      }
-      return next;
-    });
+    const has = selectedSug.includes(s.name);
+    const next = has ? selectedSug.filter((n) => n !== s.name) : [...selectedSug, s.name];
+    setSelectedSug(next);
+    const nextSugs = suggestions.filter((x) => next.includes(x.name));
+    if (!mergeName.trim() || nextSugs.every((x) => x.name !== mergeName.trim())) {
+      const lead = [...nextSugs].sort((a, b) => b.seconds - a.seconds)[0];
+      setMergeName(lead?.name ?? "");
+    }
+    if (next.length === 1 && items.length > 0) {
+      setMergeTarget("existing");
+      if (!mergeIntoId) setMergeIntoId(items[0]?.id ?? "");
+    } else if (next.length >= 2 && mergeTarget === "existing" && !mergeIntoId) {
+      setMergeTarget("new");
+    }
   }
 
   async function applyMerge(e: React.FormEvent) {
@@ -743,10 +781,12 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
       if (!targetId) return;
       setSaving(true);
       try {
-        await save(mergeSuggestionsIntoExisting(items, targetId, selectedSuggestions));
-        setSelectedSug([]);
-        setMergeName("");
-        setMergeMode(false);
+        const ok = await save(mergeSuggestionsIntoExisting(items, targetId, selectedSuggestions));
+        if (ok) {
+          setSelectedSug([]);
+          setMergeName("");
+          setMergeMode(false);
+        }
       } finally {
         setSaving(false);
       }
@@ -761,10 +801,12 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
         nextMicroColor(items),
         crypto.randomUUID(),
       );
-      await save([...items, merged]);
-      setSelectedSug([]);
-      setMergeName("");
-      setMergeMode(false);
+      const ok = await save([...items, merged]);
+      if (ok) {
+        setSelectedSug([]);
+        setMergeName("");
+        setMergeMode(false);
+      }
     } finally {
       setSaving(false);
     }
@@ -816,8 +858,7 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
         budgetHours: budget,
       };
       const next = editingId ? items.map((m) => (m.id === editingId ? entry : m)) : [...items, entry];
-      await save(next);
-      resetForm();
+      if (await save(next)) resetForm();
     } finally {
       setSaving(false);
     }
@@ -857,9 +898,10 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
     setSaving(true);
     (async () => {
       try {
-        const notices = [...plan.summary];
+        const notices: string[] = [];
         if (plan.nextItems) {
-          await save(plan.nextItems);
+          const ok = await save(plan.nextItems);
+          if (ok) notices.push(...plan.summary);
         }
         if (plan.transferBlockIds.length > 0) {
           const moved = await api.assignPlanBlocksProject(plan.transferBlockIds, project.id);
@@ -892,8 +934,9 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
     if (saving) return;
     setSaving(true);
     try {
-      await save(applyAbsorbSuggestion(items, absorb));
-      toast(`${absorb.variants.join(", ")} → ${absorb.targetName} alt projesine katıldı`);
+      if (await save(applyAbsorbSuggestion(items, absorb))) {
+        toast(`${absorb.variants.join(", ")} → ${absorb.targetName} alt projesine katıldı`);
+      }
     } finally {
       setSaving(false);
     }
@@ -908,11 +951,12 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
         { ...analysis, existingMerges: [], absorbSuggestions: manualAbsorbs, unassignedTransfers: [] },
         nextMicroColor,
       );
-      await save(next);
-      const parts: string[] = [];
-      if (manualAbsorbs.length > 0) parts.push(`${manualAbsorbs.length} başlık mevcuta katıldı`);
-      if (analysis.newClusters.length > 0) parts.push(`${analysis.newClusters.length} alt proje eklendi`);
-      if (parts.length > 0) toast(`Uygulandı: ${parts.join(", ")}`);
+      if (await save(next)) {
+        const parts: string[] = [];
+        if (manualAbsorbs.length > 0) parts.push(`${manualAbsorbs.length} başlık mevcuta katıldı`);
+        if (analysis.newClusters.length > 0) parts.push(`${analysis.newClusters.length} alt proje eklendi`);
+        if (parts.length > 0) toast(`Uygulandı: ${parts.join(", ")}`);
+      }
     } catch (e) {
       toast(friendlyError(e), { tone: "error" });
     } finally {
@@ -929,9 +973,10 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
       const next = items.map((m) =>
         m.id === targetId ? { ...m, keywords: mergeMicroKeywords(m.name, m.keywords, [kw]) } : m,
       );
-      await save(next);
-      const target = items.find((m) => m.id === targetId);
-      if (target) toast(`"${kw}" → ${target.name} alt projesine bağlandı`);
+      if (await save(next)) {
+        const target = items.find((m) => m.id === targetId);
+        if (target) toast(`"${kw}" → ${target.name} alt projesine bağlandı`);
+      }
     } finally {
       setSaving(false);
     }
@@ -942,9 +987,10 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
     const target = items.find((m) => m.id === id);
     setSaving(true);
     try {
-      await save(items.filter((m) => m.id !== id));
-      if (editingId === id) resetForm();
-      if (target) toast(`"${target.name}" alt projesi silindi`);
+      if (await save(items.filter((m) => m.id !== id))) {
+        if (editingId === id) resetForm();
+        if (target) toast(`"${target.name}" alt projesi silindi`);
+      }
     } finally {
       setSaving(false);
     }

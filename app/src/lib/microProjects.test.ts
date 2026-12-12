@@ -387,4 +387,54 @@ describe("microProjects", () => {
     const routed = findUnassignedBlocksToAutoRoute(blocks, { trumore: existing }, new Map([["trumore", "Trumore"]]));
     expect(routed).toEqual([{ projectId: "trumore", projectName: "Trumore", blockIds: ["u1"] }]);
   });
+
+  it("enforces short-word boundaries, preserves distinct sub-projects, and clips custom series accurately", () => {
+    const subs: MicroProject[] = [
+      { id: "pro", name: "Pro", keywords: [], color: 1 },
+      { id: "c1", name: "Charging", keywords: [], color: 2 },
+      { id: "c2", name: "Home Charging", keywords: [], color: 3 },
+      { id: "c3", name: "Fleet Charging", keywords: [], color: 4 },
+    ];
+    // 3 harfli "Pro", "Project Kickoff" içinde sahte eşleşmemeli.
+    expect(matchMicroProject("Project Kickoff", subs)).toBeNull();
+    expect(matchMicroProject("Pro plan tasarımı", subs)?.id).toBe("pro");
+
+    // Farklı ayırt edici sözcüklü mevcut alt projeler ("Home Charging" / "Fleet Charging" / "Charging") otomatik birleştirilmemeli.
+    const analysis = analyzeMicroProjects([], "trumore", subs, [], "Trumore");
+    expect(analysis.existingMerges).toEqual([]);
+
+    // hasBoundedSubstring: ilk geçiş kelime ortasında olsa da ikinci bağımsız geçişi yakalamalı.
+    const unassigned: PlanBlock[] = [
+      {
+        id: "u-bound",
+        start: "2026-12-10T09:00:00Z",
+        end: "2026-12-10T10:00:00Z",
+        projectId: null,
+        note: "MyTrumore - Trumore Design",
+      },
+    ];
+    const routed = findUnassignedBlocksToAutoRoute(unassigned, { trumore: subs }, new Map([["trumore", "Trumore"]]));
+    expect(routed[0]?.blockIds).toEqual(["u-bound"]);
+
+    // buildMicroSeries: partial=false tamamlanmış son dönemi de ortalamaya katar; clipRange özel aralığı kırpar.
+    const blocks = [
+      blk("b1", new Date(2026, 10, 5, 10, 0).toISOString(), new Date(2026, 10, 5, 12, 0).toISOString(), "Charging"),
+      blk("b2", new Date(2026, 10, 20, 10, 0).toISOString(), new Date(2026, 10, 20, 14, 0).toISOString(), "Charging"),
+    ];
+    const fullNov = buildMicroSeries(blocks, [], "trumore", subs, "month", 1, new Date(2026, 10, 15), "Trumore", false);
+    expect(fullNov.rows[0].avg).toBe(6 * 3600);
+    const clipped = buildMicroSeries(
+      blocks,
+      [],
+      "trumore",
+      subs,
+      "month",
+      1,
+      new Date(2026, 10, 15),
+      "Trumore",
+      false,
+      { fromMs: +new Date(2026, 10, 1), toMs: +new Date(2026, 10, 11) },
+    );
+    expect(clipped.grandTotal).toBe(2 * 3600);
+  });
 });

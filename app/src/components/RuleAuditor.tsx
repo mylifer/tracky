@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, ShieldAlert, Trash2 } from "lucide-react";
 import { api, type RuleAuditIssue, type RuleAuditReport, type RuleField, type Tag, type TagKind } from "../api";
 import { Button } from "./ui/button";
-import { friendlyError, toast, undoable } from "../lib/feedback";
+import { friendlyError, toast, undoable, useChanged } from "../lib/feedback";
 import { tagColor } from "../lib/tags";
 import { cn } from "../lib/utils";
 
@@ -35,6 +35,8 @@ export function RuleAuditor({
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState<Filter>("all");
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [rev, setRev] = useState(0);
+  useChanged(() => setRev((v) => v + 1));
 
   useEffect(() => {
     let live = true;
@@ -45,7 +47,7 @@ export function RuleAuditor({
     return () => {
       live = false;
     };
-  }, [rulesCount]);
+  }, [rulesCount, rev]);
 
   const tagMap = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags]);
 

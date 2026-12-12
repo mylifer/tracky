@@ -108,9 +108,9 @@ fn is_deep(b: &WorkBlock) -> bool {
 
 /// Çalışma bloklarından 7×24 hücreler, en verimli saatler ve proje parçalanma skorları.
 pub fn from_blocks(blocks: &[WorkBlock]) -> RhythmReport {
-    // (weekday 0..7, hour 0..24) -> (active_secs, deep_secs, switches)
-    let mut grid: HashMap<(u8, u8), (i64, i64, u32)> = HashMap::new();
-    let mut by_hour_deep = [0i64; 24];
+    // (weekday 0..7, hour 0..24) -> (active_secs_f64, deep_secs_f64, switches_f64)
+    let mut grid: HashMap<(u8, u8), (f64, f64, f64)> = HashMap::new();
+    let mut by_hour_deep = [0.0f64; 24];
     let mut total_seconds = 0i64;
     let mut deep_seconds = 0i64;
 
@@ -134,23 +134,20 @@ pub fn from_blocks(blocks: &[WorkBlock]) -> RhythmReport {
             entry.2 += b.switches;
         }
 
-        // Bloğu yerel saat diliminde saat dilimlerine bölerek dağıt.
+        // Bloğu yerel saat diliminde saat dilimlerine bölerek dağıt; yaz saati geri
+        // alınmasında (belirsiz saat) `with_minute(0)` başarısız olmasın diye saatin kalan
+        // milisaniyesi üzerinden ilerle.
         let wall_ms = (b.end - b.start).num_milliseconds().max(1) as f64;
         let mut cursor = b.start;
         while cursor < b.end {
             let local = cursor.with_timezone(&Local);
-            let next_hour_local = local
-                .with_minute(0)
-                .and_then(|t| t.with_second(0))
-                .and_then(|t| t.with_nanosecond(0))
-                .map(|t| t + Duration::hours(1));
-            let slice_end = next_hour_local
-                .map(|t| t.with_timezone(&Utc))
-                .filter(|t| *t > cursor)
-                .map_or(b.end, |t| t.min(b.end));
+            let past_ms = i64::from(local.minute() * 60 + local.second()) * 1000
+                + i64::from(local.nanosecond() / 1_000_000);
+            let step_ms = (3_600_000 - past_ms).max(1);
+            let slice_end = (cursor + Duration::milliseconds(step_ms)).min(b.end);
             let share = (slice_end - cursor).num_milliseconds().max(0) as f64 / wall_ms;
-            let secs = (b.active_seconds as f64 * share).round() as i64;
-            let sw = (b.switches as f64 * share).round() as u32;
+            let secs = b.active_seconds as f64 * share;
+            let sw = f64::from(b.switches) * share;
             let wd = local.weekday().num_days_from_monday() as u8;
             let hr = local.hour() as u8;
             let cell = grid.entry((wd, hr)).or_default();
@@ -166,16 +163,19 @@ pub fn from_blocks(blocks: &[WorkBlock]) -> RhythmReport {
 
     let mut cells: Vec<RhythmCell> = grid
         .into_iter()
-        .filter(|(_, (a, _, _))| *a > 0)
-        .map(
-            |((weekday, hour), (active_seconds, deep_seconds, switches))| RhythmCell {
+        .filter_map(|((weekday, hour), (a, d, sw))| {
+            let active_seconds = a.round() as i64;
+            if active_seconds <= 0 {
+                return None;
+            }
+            Some(RhythmCell {
                 weekday,
                 hour,
                 active_seconds,
-                deep_seconds,
-                switches,
-            },
-        )
+                deep_seconds: d.round() as i64,
+                switches: sw.round() as u32,
+            })
+        })
         .collect();
     cells.sort_by_key(|c| (c.weekday, c.hour));
 
@@ -183,8 +183,8 @@ pub fn from_blocks(blocks: &[WorkBlock]) -> RhythmReport {
     let mut ranked_hours: Vec<(u8, i64)> = by_hour_deep
         .iter()
         .enumerate()
-        .filter(|(_, s)| **s > 0)
-        .map(|(h, s)| (h as u8, *s))
+        .map(|(h, &s)| (h as u8, s.round() as i64))
+        .filter(|(_, s)| *s > 0)
         .collect();
     ranked_hours.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     let mut peak_hours: Vec<u8> = ranked_hours.into_iter().take(3).map(|(h, _)| h).collect();

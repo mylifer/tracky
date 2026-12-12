@@ -437,6 +437,18 @@ function hasBoundary(haystack: string, idx: number, len: number): boolean {
   return !/[a-z0-9]/.test(before) && !/[a-z0-9]/.test(after);
 }
 
+function hasBoundedSubstring(haystack: string, needle: string): boolean {
+  if (!needle) return false;
+  let from = 0;
+  while (from <= haystack.length - needle.length) {
+    const idx = haystack.indexOf(needle, from);
+    if (idx < 0) return false;
+    if (hasBoundary(haystack, idx, needle.length)) return true;
+    from = idx + 1;
+  }
+  return false;
+}
+
 type NeedleSpec = {
   text: string;
   compactKey: string;
@@ -469,7 +481,7 @@ function compileMicroProjects(microProjects: MicroProject[], parentProjectName?:
         tokens: toks,
         distinctive: distinctiveTokens(cleaned, parentSet),
         kind,
-        strictBoundary: strictBoundary || cleaned.length < 3,
+        strictBoundary: strictBoundary || cleaned.length <= 4,
         effectiveLen,
       });
     };
@@ -553,12 +565,13 @@ function scoreNoteAgainstCompiled(
     for (const needle of needles) {
       const kindBonus = needle.kind === "explicit" ? 20 : needle.kind === "core" ? 10 : 0;
 
-      // 1) Doğrudan alt dize eşleşmesi (kelime sınırı + konu başı konumu bonusu)
+      // 1) Doğrudan alt dize eşleşmesi (kelime başı zorunlu + kelime sınırı + konu başı konumu bonusu)
       let from = 0;
       while (from <= hay.length - needle.text.length) {
         const idx = hay.indexOf(needle.text, from);
         if (idx < 0) break;
         from = idx + 1;
+        if (idx > 0 && /[a-z0-9]/.test(hay[idx - 1])) continue;
         const exact = hasBoundary(hay, idx, needle.text.length);
         if (needle.strictBoundary && !exact) continue;
         const inLead = idx === 0 || idx < leadEnd;
@@ -654,6 +667,7 @@ export function buildMicroSeries(
   nowDate: Date = today(),
   projectName?: string,
   partial = true,
+  clipRange?: { fromMs: number; toMs: number },
 ): MicroSeriesReport {
   const n = Math.max(1, count);
   const buckets: MicroBucket[] = [];
@@ -692,9 +706,9 @@ export function buildMicroSeries(
     }
   }
 
-  const fromMs = buckets[0].startMs;
-  const toMs = buckets[n - 1].endMs;
-  const merged = mergeBlocks(blocks, tsEntries, projectId, fromMs, toMs);
+  const fromMs = clipRange ? Math.max(buckets[0].startMs, clipRange.fromMs) : buckets[0].startMs;
+  const toMs = clipRange ? Math.min(buckets[n - 1].endMs, clipRange.toMs) : buckets[n - 1].endMs;
+  const merged = toMs > fromMs ? mergeBlocks(blocks, tsEntries, projectId, fromMs, toMs) : [];
   const parentSet = buildParentTokenSet(projectName, microProjects);
   const compiled = compileMicroProjects(microProjects, projectName);
 
@@ -733,7 +747,8 @@ export function buildMicroSeries(
     const current = entry.values[n - 1] ?? 0;
     const previous = n >= 2 ? (entry.values[n - 2] ?? 0) : 0;
     const firstActive = entry.values.findIndex((v) => v > 0);
-    const done = firstActive < 0 ? [] : entry.values.slice(firstActive, n - 1);
+    const doneEnd = partial ? n - 1 : n;
+    const done = firstActive < 0 || firstActive >= doneEnd ? [] : entry.values.slice(firstActive, doneEnd);
     const avg = done.length > 0 ? Math.round(done.reduce((s, v) => s + v, 0) / done.length) : 0;
     return { ...entry, total, current, previous, avg };
   };
@@ -766,6 +781,7 @@ function clipBlocks(blocks: PlanBlock[], projectId: string, fromMs: number, toMs
 }
 
 function timesheetEntryToBlock(e: TimesheetEntry, idx: number, fromMs: number, toMs: number): MatchedBlock | null {
+  if (!Number.isFinite(e.hours) || e.hours <= 0) return null;
   const secs = Math.round(e.hours * 3600);
   if (secs <= 0) return null;
   const day = parseIsoDate(e.date);
@@ -778,13 +794,17 @@ function timesheetEntryToBlock(e: TimesheetEntry, idx: number, fromMs: number, t
       m = Number(match[2]);
     }
   }
-  const start = +new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, m, 0);
-  if (start < fromMs || start >= toMs) return null;
+  const rawStart = +new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, m, 0);
+  const rawEnd = rawStart + secs * 1000;
+  const start = Math.max(rawStart, fromMs);
+  const end = Math.min(rawEnd, toMs);
+  const clippedSecs = Math.round((end - start) / 1000);
+  if (clippedSecs <= 0) return null;
   return {
     id: `ts-${e.date}-${idx}`,
     start,
-    end: start + secs * 1000,
-    seconds: secs,
+    end,
+    seconds: clippedSecs,
     note: (e.details ?? "").trim(),
   };
 }
@@ -798,7 +818,11 @@ function mergeBlocks(
 ): MatchedBlock[] {
   const plan = clipBlocks(blocks, projectId, fromMs, toMs);
   if (tsEntries.length === 0) return plan;
-  const planDates = new Set(plan.map((b) => isoDate(new Date(b.start))));
+  const planDates = new Set<string>();
+  for (const b of plan) {
+    planDates.add(isoDate(new Date(b.start)));
+    if (b.end > b.start) planDates.add(isoDate(new Date(b.end - 1)));
+  }
   const extra: MatchedBlock[] = [];
   for (let i = 0; i < tsEntries.length; i++) {
     const e = tsEntries[i];
@@ -1027,21 +1051,40 @@ function areCandidatesSimilar(aLabel: string, bLabel: string, parentSet: Set<str
   return false;
 }
 
-/** Mevcut iki alt projenin çakışan/tekrar olup olmadığını sınar. */
+/** Mevcut iki alt projenin çakışan/tekrar olup olmadığını sınar (farklı ayırt edici kelimeleri ezmez). */
 function detectExistingOverlapReason(a: MicroProject, b: MicroProject, parentSet: Set<string>): string | null {
-  if (areCandidatesSimilar(a.name, b.name, parentSet)) {
-    const aFold = fold(a.name);
-    const bFold = fold(b.name);
-    const aAc = deriveAcronymsFromTokens(stripParentTokens(tokenize(aFold), parentSet)).map(compact);
-    const bAc = deriveAcronymsFromTokens(stripParentTokens(tokenize(bFold), parentSet)).map(compact);
-    if (
-      aAc.includes(compact(stripParentTokens(tokenize(bFold), parentSet).join(""))) ||
-      bAc.includes(compact(stripParentTokens(tokenize(aFold), parentSet).join("")))
-    ) {
-      return "Kısaltma ve tam ad aynı alt projeyi gösteriyor";
-    }
+  const aFold = fold(a.name);
+  const bFold = fold(b.name);
+  if (aFold === bFold) return "Benzer/tekrar alt proje adları";
+
+  const aCoreToks = stripParentTokens(tokenize(aFold), parentSet);
+  const bCoreToks = stripParentTokens(tokenize(bFold), parentSet);
+  const aCompact = aCoreToks.join("");
+  const bCompact = bCoreToks.join("");
+  if (aCompact.length >= 2 && aCompact === bCompact) {
     return "Benzer/tekrar alt proje adları";
   }
+  if (aCompact.length >= 5 && bCompact.length >= 5 && tokensFuzzyEqual(aCompact, bCompact)) {
+    return "Benzer/tekrar alt proje adları";
+  }
+
+  const aAc = deriveAcronymsFromTokens(aCoreToks).map(compact);
+  const bAc = deriveAcronymsFromTokens(bCoreToks).map(compact);
+  if (aAc.includes(bCompact) || bAc.includes(aCompact)) {
+    return "Kısaltma ve tam ad aynı alt projeyi gösteriyor";
+  }
+
+  const aDist = distinctiveTokens(aFold, parentSet);
+  const bDist = distinctiveTokens(bFold, parentSet);
+  if (
+    aDist.length > 0 &&
+    aDist.length === bDist.length &&
+    aDist.every((s) => bDist.some((l) => tokensFuzzyEqual(s, l))) &&
+    bDist.every((s) => aDist.some((l) => tokensFuzzyEqual(s, l)))
+  ) {
+    return "Benzer/tekrar alt proje adları";
+  }
+
   // Birinin adı diğerinin açık anahtar sözcükleri arasındaysa veya eşleşiyorsa
   const aAll = [a.name, ...a.keywords].map((s) => compact(fold(s))).filter((s) => s.length >= 3);
   const bAll = [b.name, ...b.keywords].map((s) => compact(fold(s))).filter((s) => s.length >= 3);
@@ -1165,6 +1208,8 @@ export function analyzeMicroProjects(
 
     if (b.projectId === projectId) {
       planDates.add(isoDate(new Date(startMs)));
+      const endMs = Date.parse(b.end);
+      if (endMs > startMs) planDates.add(isoDate(new Date(endMs - 1)));
       feedProjectNote(b.note ?? "", secs);
     } else if (b.projectId === null && b.projectId !== NO_PROJECT) {
       const note = (b.note ?? "").trim();
@@ -1182,20 +1227,17 @@ export function analyzeMicroProjects(
           matchedMicroName: hit.mp.name,
           matchedMicroColor: hit.mp.color,
         });
-      } else if (projectFold.length >= 4) {
-        const idx = hay.indexOf(projectFold);
-        if (idx >= 0 && hasBoundary(hay, idx, projectFold.length)) {
-          unassignedTransfers.push({
-            blockId: b.id,
-            start: b.start,
-            end: b.end,
-            note,
-            seconds: secs,
-            matchedMicroId: null,
-            matchedMicroName: projectName ?? "Proje",
-            matchedMicroColor: 1,
-          });
-        }
+      } else if (projectFold.length >= 4 && hasBoundedSubstring(hay, projectFold)) {
+        unassignedTransfers.push({
+          blockId: b.id,
+          start: b.start,
+          end: b.end,
+          note,
+          seconds: secs,
+          matchedMicroId: null,
+          matchedMicroName: projectName ?? "Proje",
+          matchedMicroColor: 1,
+        });
       }
     }
   }
@@ -1327,8 +1369,10 @@ export function analyzeMicroProjects(
 
     for (const mp of existing) {
       if (areCandidatesSimilar(canonical, mp.name, parentSet)) {
-        const core = stripParentTokens(tokenize(fold(canonical)), parentSet);
-        const kw = core.length > 0 && core.length < tokenize(fold(canonical)).length ? canonical : canonical;
+        const rawWords = canonical.split(/\s+/).filter(Boolean);
+        const strippedWords = rawWords.filter((w) => !parentSet.has(fold(w).replace(/[^a-z0-9]/g, "")));
+        const kw =
+          strippedWords.length > 0 && strippedWords.length < rawWords.length ? strippedWords.join(" ") : canonical;
         absorbTarget = { mp, keyword: kw, reason: `${mp.name} ile aynı konu tespit edildi`, confidence: "high" };
         break;
       }
@@ -1648,10 +1692,7 @@ export function findUnassignedBlocksToAutoRoute(
     let targetProjectId = routeWindowByMicroProjects(note, allMicroProjects, projectNames)?.projectId ?? null;
     if (!targetProjectId && projectList.length > 0) {
       const hay = fold(note);
-      const hits = projectList.filter((p) => {
-        const idx = hay.indexOf(p.folded);
-        return idx >= 0 && hasBoundary(hay, idx, p.folded.length);
-      });
+      const hits = projectList.filter((p) => hasBoundedSubstring(hay, p.folded));
       if (hits.length === 1) targetProjectId = hits[0].id;
     }
     if (!targetProjectId) continue;

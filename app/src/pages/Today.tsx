@@ -474,7 +474,10 @@ function Queue({
       key: "unassigned",
       icon: <Inbox />,
       tone: "brand",
-      title: `${formatDuration(u.totalSeconds)} projeye atanmamış${u.idleSeconds > 0 ? `, ${formatDuration(u.idleSeconds)} boşta` : ""}`,
+      title:
+        u.totalSeconds > 0
+          ? `${formatDuration(u.totalSeconds)} projeye atanmamış${u.idleSeconds > 0 ? `, ${formatDuration(u.idleSeconds)} boşta` : ""}`
+          : `${formatDuration(u.idleSeconds)} boşta süre atanmamış`,
       detail: top ? `En çok: ${top.label}${likely ? ` (önerilen: ${likely})` : ""}` : undefined,
       action: "Gözden geçir",
       run: () => onReview({ start: todayIso, days: 1 }),
@@ -499,6 +502,20 @@ function Queue({
     const clientName = data.clients.find((c) => c.id === b.id)?.name;
     if (!clientName) continue;
     const dayHours = data.budgets?.dayHours ?? 8;
+    if (b.period === "total") {
+      const state = budgetState(b);
+      if (state === "ok") continue;
+      tasks.push({
+        key: `pace-${b.id}`,
+        icon: <Wallet />,
+        tone: "warn",
+        title: `${clientName} toplam bütçesi ${state === "over" ? "aşıldı" : `%${Math.round(budgetRatio(b) * 100)} doldu`}`,
+        detail: `${formatDays(b.usedSeconds, dayHours)} / ${formatDays(b.budgetSeconds, dayHours)} adam-gün`,
+        action: "Bütçeler",
+        run: () => onNavigate("budgets"),
+      });
+      continue;
+    }
     const usedAg = b.usedSeconds / (dayHours * 3600);
     const pace = monthlyPace(usedAg, b.budgetDays);
     if (!pace || pace.status === "on_track") continue;

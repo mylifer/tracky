@@ -400,7 +400,7 @@ fn save_block_from_url(
     minutes: Option<u32>,
 ) {
     let now = Utc::now();
-    let today_date = Local::now().date_naive();
+    let today_date = now.with_timezone(&Local).date_naive();
     let day_start = local_midnight(today_date);
     if day_start < tracky_core::store::plan_since() {
         notify(
@@ -520,16 +520,25 @@ fn save_block_from_url(
     });
     updated.sort_by_key(|x| x.start);
 
-    let snap = match store.snapshot_range(fa, fb) {
-        Ok(s) => s,
-        Err(e) => {
-            log_error!("kum://save-block snapshot alınamadı: {e}");
-            return;
+    // 5 dakikalık ızgaraya yuvarlama yüzünden önceki projenin son dakikalarını çalmamak için
+    // ham oturum atamasını yalnızca `raw_start` sonrasına uygula.
+    let assign_a = fa.max(raw_start.max(day_start));
+    let snap = if fb > assign_a {
+        match store.snapshot_range(assign_a, fb) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                log_error!("kum://save-block snapshot alınamadı: {e}");
+                return;
+            }
         }
+    } else {
+        None
     };
     let previous = match store.atomic(|s| {
         let previous = s.replace_plan(day_start, day_end, &updated)?;
-        s.set_project_between(fa, fb, Some(&project_id))?;
+        if fb > assign_a {
+            s.set_project_between(assign_a, fb, Some(&project_id))?;
+        }
         Ok(previous)
     }) {
         Ok(res) => res,
@@ -540,14 +549,15 @@ fn save_block_from_url(
     };
     drop(store);
 
-    let ops = vec![
-        UndoOp::Sessions(snap),
-        UndoOp::Plan {
-            from: day_start,
-            to: day_end,
-            blocks: previous,
-        },
-    ];
+    let mut ops = Vec::with_capacity(2);
+    if let Some(snap) = snap {
+        ops.push(UndoOp::Sessions(snap));
+    }
+    ops.push(UndoOp::Plan {
+        from: day_start,
+        to: day_end,
+        blocks: previous,
+    });
     let undo = edits::record(app, ops);
     app.state::<UndoLog>()
         .label(undo, format!("{project_name} blok kaydedildi (kum://)"));

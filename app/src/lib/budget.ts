@@ -34,8 +34,12 @@ export function burnDown(budgetSeconds: number, usedSeconds: number, weekly: num
  */
 export function weeksLeft(remainingSeconds: number, weekly: number[]): number | null {
   if (remainingSeconds <= 0) return null;
-  const done = weekly.slice(0, -1).slice(-4);
-  const avg = done.reduce((a, b) => a + b, 0) / (done.length || 1);
+  const worked = weekly
+    .slice(0, -1)
+    .slice(-4)
+    .filter((v) => v > 0);
+  if (worked.length === 0) return null;
+  const avg = worked.reduce((a, b) => a + b, 0) / worked.length;
   return avg > 0 ? remainingSeconds / avg : null;
 }
 
@@ -102,7 +106,15 @@ export function monthlyPace(usedAg: number, budgetAg: number, now = new Date()):
   if (elapsedWorkdays >= 4 && remainingWorkdays > 0 && usedAg < expectedByNow * 0.78) {
     const behind = expectedByNow - usedAg;
     const remainingAg = Math.max(0, budgetAg - usedAg);
-    const neededPerWeek = Math.min(5, (remainingAg / remainingWorkdays) * 5);
+    if (remainingAg > remainingWorkdays) {
+      return {
+        status: "slow",
+        monthPct,
+        usedPct,
+        message: `Ay içi hedefin ${fmt(behind)} ag gerisindesin — kalan ${remainingWorkdays} iş gününde ${fmt(remainingAg)} ag gerekiyor (standart iş gününü aşıyor).`,
+      };
+    }
+    const neededPerWeek = (remainingAg / remainingWorkdays) * 5;
     return {
       status: "slow",
       monthPct,

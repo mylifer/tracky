@@ -48,6 +48,10 @@ pub enum UndoOp {
         to: DateTime<Utc>,
         blocks: Vec<tracky_core::store::PlanBlock>,
     },
+    /// Projesiz plan bloklarına otomatik/toplu proje ataması: geri alınınca projesiz yapılır.
+    PlanBlockProjects {
+        blocks: Vec<(String, DateTime<Utc>, DateTime<Utc>)>,
+    },
     /// Otomatik öğrenilen kural: geri alınınca kural silinir, `auto_learned_rule_ids`
     /// temizlenir ve aynı öneri anahtarı yoksayılır (tekrar öğrenmesin).
     AutoLearnedRule {
@@ -73,11 +77,20 @@ impl Entry {
         })
     }
 
-    fn plan_spans(&self) -> impl Iterator<Item = (DateTime<Utc>, DateTime<Utc>)> + '_ {
-        self.ops.iter().filter_map(|op| match op {
-            UndoOp::Plan { from, to, .. } => Some((*from, *to)),
-            _ => None,
-        })
+    fn plan_spans(&self) -> Vec<(DateTime<Utc>, DateTime<Utc>)> {
+        let mut out = Vec::new();
+        for op in &self.ops {
+            match op {
+                UndoOp::Plan { from, to, .. } => out.push((*from, *to)),
+                UndoOp::PlanBlockProjects { blocks } => {
+                    for (_, from, to) in blocks {
+                        out.push((*from, *to));
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
     }
 }
 
@@ -96,9 +109,12 @@ impl Entries {
             later
                 .snaps()
                 .any(|l| self.list[i].snaps().any(|s| s.touches(l)))
-                || later
-                    .plan_spans()
-                    .any(|(la, lb)| self.list[i].plan_spans().any(|(sa, sb)| sa < lb && la < sb))
+                || later.plan_spans().into_iter().any(|(la, lb)| {
+                    self.list[i]
+                        .plan_spans()
+                        .into_iter()
+                        .any(|(sa, sb)| sa < lb && la < sb)
+                })
         })
     }
 }
@@ -423,6 +439,10 @@ fn apply(store: &Store, op: &UndoOp) -> tracky_core::store::Result<()> {
         UndoOp::DeletedTag { id, at } => store.restore_tag(id, *at),
         UndoOp::Archived { id, previous } => store.set_tag_archived_at(id, *previous),
         UndoOp::Plan { from, to, blocks } => store.replace_plan(*from, *to, blocks).map(|_| ()),
+        UndoOp::PlanBlockProjects { blocks } => {
+            let ids: Vec<String> = blocks.iter().map(|(id, _, _)| id.clone()).collect();
+            store.clear_plan_blocks_project(&ids)
+        }
     }
 }
 
@@ -439,7 +459,14 @@ pub async fn undo(app: AppHandle, id: u64) -> CmdResult<()> {
     undo_ops(&store, &entry.ops).map_err(|e| {
         log.put_back(entry);
         err(e)
-    })
+    })?;
+    drop(store);
+    let _ = app
+        .state::<crate::Worker>()
+        .tx
+        .send(crate::tracking::Command::Refresh);
+    let _ = app.emit("changed", ());
+    Ok(())
 }
 
 /// Geri alma kaydına arayüzün gösterdiği iletiyi ekler (değişiklik geçmişinde görünür).

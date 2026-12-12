@@ -12,7 +12,7 @@
 //! Plan ham kayda ve başka hiçbir veriye yazmaz; 1 Kasım 2026'dan itibaren zaman çizelgesinin
 //! satırları doğrudan onaylı bloklardır ([`crate::timesheet::plan_pieces`], docs/gun-plani.md).
 
-use chrono::{DateTime, Local, TimeZone, Utc};
+use chrono::{DateTime, Utc};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -23,10 +23,8 @@ use super::{Result, Store, StoreError, from_ms, ms};
 /// blok görünümünde kalır: süreleri gün planıyla değişmez, plan kaydedilmez, varsa eski plan
 /// blokları zaman çizelgesini etkilemez.
 pub fn plan_since() -> DateTime<Utc> {
-    Local
-        .with_ymd_and_hms(2026, 11, 1, 0, 0, 0)
-        .earliest()
-        .map_or_else(Utc::now, |t| t.with_timezone(&Utc))
+    let date = chrono::NaiveDate::from_ymd_opt(2026, 11, 1).expect("2026-11-01 geçerli tarih");
+    crate::local_midnight_utc(date)
 }
 
 /// Plan bloğu: `[start, end)` aralığı, projesi (yoksa projesiz) ve notu.
@@ -66,7 +64,7 @@ impl Store {
     ) -> Result<Vec<PlanExample>> {
         let mut out: std::collections::HashMap<(String, String, String, String), i64> =
             std::collections::HashMap::new();
-        for b in self.plan_between(from, to)? {
+        for b in self.plan_between_non_overlapping(from, to)? {
             let Some(project) = b.project_id.filter(|p| p != crate::classify::NO_PROJECT) else {
                 continue;
             };
@@ -121,6 +119,70 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// `[from, to)` ile kesişen plan blokları, çakışmalar temizlenmiş (daha yeni `updated_at`
+    /// kazanır) ve `[from, to)` içine kırpılmış, başlangıca göre sıralı. Çizelge, menü çubuğu
+    /// toplamı ve öneri örnekleri çakışan eski/eşitlenmiş blokları çift saymamak için bunu kullanır.
+    pub fn plan_between_non_overlapping(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<Vec<PlanBlock>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, started_at, ended_at, project_id, note, updated_at FROM plan_blocks
+             WHERE deleted_at IS NULL AND started_at < ?2 AND ended_at > ?1
+             ORDER BY updated_at ASC, id ASC",
+        )?;
+        let rows: Vec<PlanBlock> = stmt
+            .query_map(params![ms(from), ms(to)], |r| {
+                let s = from_ms(r.get(1)?).max(from);
+                let e = from_ms(r.get(2)?).min(to);
+                Ok(PlanBlock {
+                    id: r.get(0)?,
+                    start: s,
+                    end: e,
+                    project_id: r.get(3)?,
+                    note: r.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .filter(|b| b.end > b.start)
+            .collect();
+
+        // Son güncellenen blok (sondaki) önceki çakışan blokları keser.
+        let mut out: Vec<PlanBlock> = Vec::with_capacity(rows.len());
+        for (i, b) in rows.iter().enumerate() {
+            let mut pieces = vec![(b.start, b.end)];
+            for newer in &rows[i + 1..] {
+                pieces = pieces
+                    .into_iter()
+                    .flat_map(|(a, z)| {
+                        if newer.end <= a || newer.start >= z {
+                            vec![(a, z)]
+                        } else {
+                            [(a, newer.start), (newer.end, z)]
+                                .into_iter()
+                                .filter(|(x, y)| y > x)
+                                .collect()
+                        }
+                    })
+                    .collect();
+                if pieces.is_empty() {
+                    break;
+                }
+            }
+            for (a, z) in pieces {
+                out.push(PlanBlock {
+                    start: a,
+                    end: z,
+                    ..b.clone()
+                });
+            }
+        }
+        out.sort_by(|a, b| a.start.cmp(&b.start).then(a.id.cmp(&b.id)));
+        Ok(out)
+    }
+
     /// `[from, to)`'daki plan bloklarını `blocks` yapar: listede olmayanlar silinir, kimliği
     /// olanlar güncellenir (silinmişse geri gelir), kimliksizler eklenir. Bloklar aralığın
     /// içinde olmalı ve üst üste binmemeli. Önceki bloklar döner (geri almak için aynı işlevle
@@ -157,11 +219,49 @@ impl Store {
         let tx = self.savepoint()?;
         for old in &previous {
             if !sorted.iter().any(|b| b.id == old.id) {
-                self.conn.execute(
-                    "UPDATE plan_blocks SET deleted_at = ?2, updated_at = MAX(?2, updated_at + 1)
-                     WHERE id = ?1",
-                    params![old.id, now],
-                )?;
+                // Gece yarısını aşan (ör. başka saat diliminden eşitlenmiş) bloğun komşu gündeki
+                // kuyruklarını silmek yerine koru.
+                let before = old.start < from;
+                let after = old.end > to;
+                if before || after {
+                    if before && after {
+                        self.conn.execute(
+                            "UPDATE plan_blocks SET ended_at = ?2, updated_at = MAX(?3, updated_at + 1)
+                             WHERE id = ?1",
+                            params![old.id, ms(from), now],
+                        )?;
+                        self.conn.execute(
+                            "INSERT INTO plan_blocks (id, started_at, ended_at, project_id, note, updated_at)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                            params![
+                                Uuid::new_v4().to_string(),
+                                ms(to),
+                                ms(old.end),
+                                old.project_id,
+                                old.note,
+                                now
+                            ],
+                        )?;
+                    } else if before {
+                        self.conn.execute(
+                            "UPDATE plan_blocks SET ended_at = ?2, updated_at = MAX(?3, updated_at + 1)
+                             WHERE id = ?1",
+                            params![old.id, ms(from), now],
+                        )?;
+                    } else {
+                        self.conn.execute(
+                            "UPDATE plan_blocks SET started_at = ?2, updated_at = MAX(?3, updated_at + 1)
+                             WHERE id = ?1",
+                            params![old.id, ms(to), now],
+                        )?;
+                    }
+                } else {
+                    self.conn.execute(
+                        "UPDATE plan_blocks SET deleted_at = ?2, updated_at = MAX(?2, updated_at + 1)
+                         WHERE id = ?1",
+                        params![old.id, now],
+                    )?;
+                }
             }
         }
         for b in sorted {
@@ -200,7 +300,16 @@ impl Store {
             }
         }
         tx.commit()?;
-        Ok(previous)
+        // Geri alma `replace_plan(from, to, &previous)` ile çağrıldığında aralık dışına taşmasın.
+        let clipped_previous = previous
+            .into_iter()
+            .filter_map(|mut b| {
+                b.start = b.start.max(from);
+                b.end = b.end.min(to);
+                (b.end > b.start).then_some(b)
+            })
+            .collect();
+        Ok(clipped_previous)
     }
 
     /// Yalnızca projesiz (`project_id IS NULL`) seçili plan bloklarını ilgili projeye atar.
@@ -211,13 +320,26 @@ impl Store {
         block_ids: &[String],
         project_id: &str,
     ) -> Result<usize> {
+        Ok(self
+            .assign_plan_blocks_project_tracked(block_ids, project_id)?
+            .len())
+    }
+
+    /// [`Self::assign_plan_blocks_project`] ile aynı; geri alma kaydı için gerçekten atanan
+    /// blokların `(id, start, end)` bilgilerini döndürür.
+    #[allow(clippy::type_complexity)]
+    pub fn assign_plan_blocks_project_tracked(
+        &self,
+        block_ids: &[String],
+        project_id: &str,
+    ) -> Result<Vec<(String, DateTime<Utc>, DateTime<Utc>)>> {
         if block_ids.is_empty() {
-            return Ok(0);
+            return Ok(Vec::new());
         }
         self.require_tag(project_id, crate::classify::TagKind::Project)?;
         let now = ms(Utc::now());
         let tx = self.savepoint()?;
-        let mut updated = 0usize;
+        let mut moved = Vec::new();
         for id in block_ids {
             let span: Option<(i64, i64)> = match self.conn.query_row(
                 "SELECT started_at, ended_at FROM plan_blocks
@@ -239,12 +361,33 @@ impl Store {
                 params![id, project_id, now],
             )?;
             if n > 0 {
-                updated += n;
-                self.forget_dismissed(project_id, from_ms(start_ms), from_ms(end_ms))?;
+                let s = from_ms(start_ms);
+                let e = from_ms(end_ms);
+                self.forget_dismissed(project_id, s, e)?;
+                moved.push((id.clone(), s, e));
             }
         }
         tx.commit()?;
-        Ok(updated)
+        Ok(moved)
+    }
+
+    /// Geri alma için seçili plan bloklarını yeniden projesiz (`project_id = NULL`) yapar.
+    pub fn clear_plan_blocks_project(&self, block_ids: &[String]) -> Result<()> {
+        if block_ids.is_empty() {
+            return Ok(());
+        }
+        let now = ms(Utc::now());
+        let tx = self.savepoint()?;
+        for id in block_ids {
+            self.conn.execute(
+                "UPDATE plan_blocks
+                 SET project_id = NULL, updated_at = MAX(?2, updated_at + 1)
+                 WHERE id = ?1 AND deleted_at IS NULL",
+                params![id, now],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 }
 
@@ -459,5 +602,57 @@ mod tests {
         let all = store.plan_between(t(0), t(300)).unwrap();
         let b = all.iter().find(|x| x.id == "b-unassigned").unwrap();
         assert_eq!(b.project_id.as_deref(), Some(project.id.as_str()));
+    }
+
+    #[test]
+    fn plan_between_non_overlapping_and_midnight_replace_preserve_tails() {
+        let store = Store::open_in_memory().unwrap();
+        let p1 = store.accept_project_suggestion("Alpha").unwrap();
+        let p2 = store.accept_project_suggestion("Beta").unwrap();
+
+        // Çakışan iki blok: daha yeni olan ortak aralığı kazanır, toplam süre şişmez.
+        store
+            .conn
+            .execute(
+                "INSERT INTO plan_blocks (id, started_at, ended_at, project_id, note, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params!["old", ms(t(60)), ms(t(180)), p1.id.as_str(), "Old", 1000],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO plan_blocks (id, started_at, ended_at, project_id, note, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params!["new", ms(t(120)), ms(t(240)), p2.id.as_str(), "New", 2000],
+            )
+            .unwrap();
+        let clean = store.plan_between_non_overlapping(t(0), t(300)).unwrap();
+        let total_mins: i64 = clean.iter().map(|b| (b.end - b.start).num_minutes()).sum();
+        assert_eq!(total_mins, 180);
+
+        // Gece yarısını aşan bloğun ertesi güne taşan kuyruğu bugünü kaydederken silinmemeli.
+        let store2 = Store::open_in_memory().unwrap();
+        let p = store2.accept_project_suggestion("Night").unwrap();
+        store2
+            .conn
+            .execute(
+                "INSERT INTO plan_blocks (id, started_at, ended_at, project_id, note, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    "span",
+                    ms(t(1380)),
+                    ms(t(1500)),
+                    p.id.as_str(),
+                    "Gece",
+                    1000
+                ],
+            )
+            .unwrap();
+        // Bugün [0, 1440) temizlendiğinde ertesi güne [1440, 1500) kuyruğu kalmalı.
+        store2.replace_plan(t(0), t(1440), &[]).unwrap();
+        let next_day = store2.plan_between(t(1440), t(2880)).unwrap();
+        assert_eq!(next_day.len(), 1);
+        assert_eq!((next_day[0].start, next_day[0].end), (t(1440), t(1500)));
     }
 }

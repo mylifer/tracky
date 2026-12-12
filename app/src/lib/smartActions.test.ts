@@ -193,4 +193,12 @@ describe("parseSmartAction", () => {
       minutes: 30,
     });
   });
+
+  it("strips Turkish apostrophe and suffix on project name when building block note", () => {
+    expect(parseSmartAction("14-15 Trumore'a sprint toplantı", PROJECTS, NOW)).toMatchObject({
+      kind: "add-plan",
+      project: { id: "p1" },
+      note: "sprint toplantı",
+    });
+  });
 });

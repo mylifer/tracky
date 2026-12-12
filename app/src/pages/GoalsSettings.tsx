@@ -298,7 +298,7 @@ function ProjectGoalsBlock({
         <div className="text-[13px]">Proje hedefleri</div>
         <p className="text-xs text-muted-foreground">
           {projects.length === 0
-            ? "Önce Kategoriler sayfasından bir proje ekle."
+            ? "Önce Projeler sayfasından bir proje ekle."
             : "Hafta içinde hedef dolunca bildirim gösterilir; ilerleme Eğilimler ve hafta özetinde görünür."}
         </p>
       </div>

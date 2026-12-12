@@ -1,4 +1,5 @@
 import type { Client, Tag } from "../api";
+import { fold } from "./search";
 import { NO_CLIENT } from "./tags";
 
 /** Son seçilen projeler (bu cihazda). */
@@ -40,8 +41,6 @@ export function quickProjects(projects: Tag[], recent: string[] = readRecent()):
   const byName = [...byId.values()].sort((a, b) => a.name.localeCompare(b.name, "tr"));
   return [...new Set([...recent, ...byName.map((p) => p.id)])].flatMap((id) => byId.get(id) ?? []).slice(0, QUICK_MAX);
 }
-
-const fold = (s: string) => s.toLocaleLowerCase("tr-TR");
 
 /**
  * Seçicinin seçenek grupları: en üstte son kullanılanlar (süzme yokken ve liste kısa değilse),

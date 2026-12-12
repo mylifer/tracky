@@ -84,7 +84,7 @@ function fmtMoney(amount: number, currency: string): string {
 }
 
 function monthlyGrossOf(c: ClientContract | undefined): number {
-  if (!c) return 0;
+  if (!c || c.period === "total") return 0;
   const days = c.totalDays ?? (c.weeklyDays ? round1(c.weeklyDays * WEEKS_PER_MONTH) : null);
   const base = c.monthlyInvoice ?? (c.dailyRate && days ? c.dailyRate * days : 0);
   const extras = (c.extraItems ?? []).reduce((s, it) => s + (it.amount || 0), 0);
@@ -160,6 +160,7 @@ export default function BudgetsPage({
       setContracts(cached.contracts);
       setReport(cached.report);
       setReportYear(year);
+      setError(null);
       setLoading(false);
       if (cached.version === budgetsVersion && Date.now() - cached.at < BUDGETS_FRESH_MS) return;
     } else {
@@ -204,7 +205,9 @@ export default function BudgetsPage({
     return clients
       .map((client: Client) => {
         const contract = contracts[client.id];
-        const monthlyBudget = client.budgetDays ?? contract?.totalDays ?? 0;
+        const isTotalContract = contract?.period === "total";
+        const budgetDays = client.budgetDays ?? contract?.totalDays ?? 0;
+        const monthlyBudget = isTotalContract ? 0 : budgetDays;
         const linked = projects.filter((p) => projectClients[p.id] === client.id);
         const sheetArr = activeReport.sheetClients[client.id];
 
@@ -222,7 +225,7 @@ export default function BudgetsPage({
         const start = Math.min(clientStartMonth, endMonth);
         const activeMonths = Array.from({ length: endMonth - start + 1 }, (_, i) => start + i);
         const periodUsed = activeMonths.reduce((s, m) => s + monthlyUsed[m], 0);
-        const periodBudget = monthlyBudget * activeMonths.length;
+        const periodBudget = isTotalContract ? budgetDays : monthlyBudget * activeMonths.length;
         const gross = monthlyGrossOf(contract);
         const currency = contract?.currency || "TRY";
 
@@ -256,8 +259,10 @@ export default function BudgetsPage({
           projectRows,
         };
       })
-      .filter((r) => r.monthlyBudget > 0 || r.periodUsed > 0.04 || r.gross > 0)
-      .sort((a, b) => b.monthlyBudget - a.monthlyBudget || b.periodUsed - a.periodUsed);
+      .filter((r) => r.monthlyBudget > 0 || r.periodBudget > 0 || r.periodUsed > 0.04 || r.gross > 0)
+      .sort(
+        (a, b) => b.monthlyBudget - a.monthlyBudget || b.periodBudget - a.periodBudget || b.periodUsed - a.periodUsed,
+      );
   }, [taxonomy, contracts, activeReport, daySeconds, endMonth, globalStartMonth]);
 
   const summary = useMemo(() => {
@@ -309,9 +314,13 @@ export default function BudgetsPage({
     try {
       await api.fixInvalidSheetHours(inv.timesheetId, inv.row, inv.date, hours);
       toast(`${inv.company} · Satır ${inv.row} düzeltildi (${fmtNum(hours)} sa)`, { tone: "success" });
+      setFixDrafts((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
       budgetsCache.delete(year);
       notifyChanged();
-      reload();
     } catch (e) {
       toast(friendlyError(e), { tone: "error" });
     } finally {
@@ -336,9 +345,9 @@ export default function BudgetsPage({
     try {
       const count = await api.fixAllInvalidSheetHours(fixes);
       toast(`${count} satır tek seferde düzeltildi`, { tone: "success" });
+      setFixDrafts({});
       budgetsCache.delete(year);
       notifyChanged();
-      reload();
     } catch (e) {
       toast(friendlyError(e), { tone: "error" });
     } finally {
@@ -354,9 +363,9 @@ export default function BudgetsPage({
         dups.map((d) => ({ timesheetId: d.timesheetId, row: d.row, date: d.date, details: d.details })),
       );
       toast(count === 1 ? `Satır ${dups[0].row} silindi` : `${count} çift satır silindi`, { tone: "success" });
+      setFixDrafts({});
       budgetsCache.delete(year);
       notifyChanged();
-      reload();
     } catch (e) {
       toast(friendlyError(e), { tone: "error" });
     } finally {

@@ -292,6 +292,17 @@ fn run(
                     tracker.set_privacy(p);
                 }
                 Command::SetPause { privacy, until } => {
+                    // Duraklatmadan önce henüz diske yazılmamış aktif oturuma sabitlenmiş projeyi
+                    // yaz ki `set_privacy` sabitlemeyi temizlediğinde son saniyeler kaybolmasın.
+                    if privacy.paused
+                        && let Some(pid) = tracker.sticky_project().map(str::to_string)
+                    {
+                        let shared = app.state::<Shared>();
+                        let store = shared.store.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Ok(Some(id)) = tracker.flush_current(&store) {
+                            let _ = store.set_project_for(&[id], Some(&pid));
+                        }
+                    }
                     *awaiting_call = mark_call_detection(&app, &privacy);
                     tracker.set_privacy(privacy);
                     *pause_until = until;
@@ -319,28 +330,56 @@ fn run(
                         let retro_from = retro_minutes
                             .filter(|&m| m > 0)
                             .map(|m| now - chrono::Duration::minutes(i64::from(m.min(180))));
-                        let sticky_start = match (cur_start, retro_from) {
-                            (Some(a), Some(b)) => Some(a.min(b)),
-                            (Some(a), None) => Some(a),
-                            (None, Some(b)) => Some(b),
-                            (None, None) => Some(now),
+                        let same_sticky =
+                            !clearing && tracker.sticky_project() == project_id.as_deref();
+                        // Aynı proje geriye dönük süre olmadan yeniden seçildiyse `AdvanceStickyStart`
+                        // ile ileri alınan başlangıcı geri çekme.
+                        let sticky_start = if same_sticky && retro_from.is_none() {
+                            None
+                        } else {
+                            match (cur_start, retro_from) {
+                                (Some(a), Some(b)) => Some(a.min(b)),
+                                (Some(a), None) => Some(a),
+                                (None, Some(b)) => Some(b),
+                                (None, None) => Some(now),
+                            }
                         };
                         match tracker.flush_current(&store) {
                             Ok(Some(id)) => {
                                 if let Some(from) = retro_from {
-                                    let snap_from = cur_start.map_or(from, |c| c.min(from));
+                                    let snap_from = if cur_start.is_some_and(|c| c < from) {
+                                        from
+                                    } else {
+                                        cur_start.map_or(from, |c| c.min(from))
+                                    };
                                     undo_snap = store.snapshot_range(snap_from, now).ok();
                                 }
-                                let assign_res =
-                                    store.set_project_for(&[id], project_id.as_deref());
-                                let retro_res = match (assign_res, retro_from) {
-                                    (Ok(_), Some(from)) => store
-                                        .set_project_between(from, now, project_id.as_deref())
-                                        .map(|_| ()),
-                                    (Ok(_), None) => Ok(()),
-                                    (Err(e), _) => Err(e),
-                                };
-                                retro_res
+                                let write_res = store.atomic(|s| {
+                                    match retro_from {
+                                        // Mevcut oturum `retro_from`'dan önce başladıysa yalnızca
+                                        // `[retro_from, now)` dilimini bölüp ata (tüm eski oturumu ezme).
+                                        Some(from) if cur_start.is_some_and(|c| c < from) => {
+                                            s.set_project_between(
+                                                from,
+                                                now,
+                                                project_id.as_deref(),
+                                            )?;
+                                        }
+                                        Some(from) => {
+                                            s.set_project_for(&[id], project_id.as_deref())?;
+                                            s.set_project_between(
+                                                from,
+                                                now,
+                                                project_id.as_deref(),
+                                            )?;
+                                        }
+                                        None => {
+                                            s.set_project_for(&[id], project_id.as_deref())?;
+                                        }
+                                    }
+                                    Ok(())
+                                });
+                                write_res
                                     .map(|()| {
                                         tracker
                                             .set_sticky_project(project_id.clone(), sticky_start);
@@ -390,6 +429,7 @@ fn run(
                     }
                 }
                 Command::Refresh => {
+                    *tray_cache_at = None;
                     *force = true;
                 }
                 Command::Shutdown => return false,
@@ -485,7 +525,7 @@ fn run(
         let other_devices = store.other_active_devices(now, 5 * 60).unwrap_or_default();
         let project = tracker
             .current()
-            .and_then(|s| current_project(&store, s, tracker.sticky_project(), now));
+            .and_then(|s| current_project(&store, s, tracker.sticky_project(), day_start, now));
         let check_limits =
             !goals.limits.is_empty() && (!limits_primed || ticks.is_multiple_of(LIMITS_EVERY));
         let category_totals =
@@ -577,7 +617,7 @@ fn run(
             .is_some()
         {
             remember_day(&app, DAY_SUMMARY_SENT_KEY, today);
-            notify_day_summary(&app, &goals, now);
+            notify_day_summary(&app, &goals, day_start, now);
         }
         if goals.weekly_summary
             && status.today_seconds >= WEEKLY_AFTER_SECS
@@ -777,12 +817,16 @@ fn notify_budget(
 }
 
 /// Gün sonu özeti bildirimi; içerik bugünün raporundan.
-fn notify_day_summary(app: &AppHandle, goals: &Goals, now: DateTime<Utc>) {
+fn notify_day_summary(
+    app: &AppHandle,
+    goals: &Goals,
+    day_start: DateTime<Utc>,
+    now: DateTime<Utc>,
+) {
     let report = {
         let shared = app.state::<Shared>();
         let store = shared.store.lock().unwrap_or_else(|e| e.into_inner());
-        let start = start_of_today();
-        store.report(start, now, &[start], false)
+        store.report(day_start, now, &[day_start], false)
     };
     crate::navigate_on_focus(app, "day");
     let result = match report {
@@ -958,8 +1002,9 @@ fn week_summary_body(report: &Report, previous_seconds: i64) -> String {
 }
 
 /// Bugünün onaylanıp kaydedilmiş (projeli) zaman bloklarının toplam süresi (saniye).
+/// Çakışan bloklar iki kez sayılmaz (`plan_between_non_overlapping`).
 fn today_plan_seconds(store: &Store, day_start: DateTime<Utc>, day_end: DateTime<Utc>) -> i64 {
-    let Ok(blocks) = store.plan_between(day_start, day_end) else {
+    let Ok(blocks) = store.plan_between_non_overlapping(day_start, day_end) else {
         return 0;
     };
     let Ok(tags) = store.tags() else {
@@ -986,6 +1031,7 @@ fn current_project(
     store: &Store,
     session: &tracky_core::Session,
     sticky: Option<&str>,
+    day_start: DateTime<Utc>,
     now: DateTime<Utc>,
 ) -> Option<CurrentProject> {
     let tags = store.tags().ok()?;
@@ -1006,7 +1052,7 @@ fn current_project(
     let tag = tags.into_iter().find(|t| t.id == id)?;
     // Projesi olmayan oturumlarda bugünün oturumları yeniden sınıflandırılmaz.
     let seconds_today = store
-        .project_totals(start_of_today(), now)
+        .project_totals(day_start, now)
         .ok()?
         .get(&id)
         .copied()
@@ -1024,11 +1070,6 @@ fn app_seconds(totals: &[UsageTotal], app_id: &str) -> i64 {
         .iter()
         .find(|t| t.key == app_id)
         .map_or(0, |t| t.seconds)
-}
-
-/// Yerel saatle bugünün başlangıcı.
-pub fn start_of_today() -> DateTime<Utc> {
-    local_midnight(Local::now().date_naive())
 }
 
 /// Günün yerel başlangıcı. Gece yarısı yaz saati geçişine denk gelip hiç

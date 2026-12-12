@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Monitor } from "lucide-react";
 import { api } from "../api";
+import { CHANGED } from "../lib/feedback";
 import { cn } from "../lib/utils";
 
 /**
@@ -9,11 +10,24 @@ import { cn } from "../lib/utils";
  */
 let icons: Promise<Map<string, string>> | null = null;
 const loaded = new Map<string, string>();
+const knownIds = new Set<string>();
+if (typeof window !== "undefined") {
+  window.addEventListener(CHANGED, () => {
+    icons = null;
+  });
+}
 
-function loadIcons() {
+function loadIcons(forId?: string) {
+  if (forId && knownIds.size > 0 && !knownIds.has(forId)) {
+    icons = null;
+  }
   icons ??= api.listDevices().then(
     (devices) => {
-      for (const d of devices) if (d.icon) loaded.set(d.id, d.icon);
+      knownIds.clear();
+      for (const d of devices) {
+        knownIds.add(d.id);
+        if (d.icon) loaded.set(d.id, d.icon);
+      }
       return loaded;
     },
     () => {
@@ -29,7 +43,7 @@ function useDeviceImage(id: string | undefined) {
   useEffect(() => {
     if (!id) return;
     let live = true;
-    void loadIcons().then((m) => live && setSrc(m.get(id)));
+    void loadIcons(id).then((m) => live && setSrc(m.get(id)));
     return () => {
       live = false;
     };

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArchiveRestore, ChevronRight, FolderKanban, Layers, Plus, Search, Settings2 } from "lucide-react";
 import { api, formatDuration, type MicroProject, type Suggestions, type Tag, type UsageTotal } from "../api";
 import { SuggestionsCard } from "../components/SuggestionsCard";
@@ -43,7 +43,7 @@ export default function ProjectsPage({
 }: {
   open: string | null;
   initialTab?: DetailTab;
-  onOpen: (id: string | null) => void;
+  onOpen: (id: string | null, tab?: DetailTab) => void;
   onSuggestions?: (s: Suggestions) => void;
 }) {
   const [period, setPeriod] = useState<Period>("week");
@@ -53,26 +53,51 @@ export default function ProjectsPage({
   const [microMap, setMicroMap] = useState<Record<string, MicroProject[]>>({});
   const [suggestions, setSuggestions] = useState<Suggestions>({ projects: [], categories: [] });
   const [error, setError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const onSuggestionsRef = useRef(onSuggestions);
+  onSuggestionsRef.current = onSuggestions;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (open) setTab(initialTab);
   }, [open, initialTab]);
 
-  const loadSuggestions = () =>
-    api.suggestions().then(
+  const loadSuggestions = useCallback(() => {
+    void api.suggestions().then(
       (s) => {
+        if (!mountedRef.current) return;
         setSuggestions(s);
-        onSuggestions?.(s);
+        onSuggestionsRef.current?.(s);
       },
       () => {},
     );
-  const loadMicro = () => api.microProjects().then(setMicroMap, () => {});
+  }, []);
+  const loadMicro = useCallback(() => {
+    void api.microProjects().then(
+      (m) => {
+        if (mountedRef.current) setMicroMap(m);
+      },
+      () => {},
+    );
+  }, []);
   useEffect(() => {
-    api.knownApps().then(setApps, () => {});
+    api.knownApps().then(
+      (a) => {
+        if (mountedRef.current) setApps(a);
+      },
+      () => {},
+    );
     loadSuggestions();
     loadMicro();
-  }, []);
+  }, [loadSuggestions, loadMicro]);
   useChanged(loadMicro);
+  useChanged(loadSuggestions);
 
   const changed = () => {
     notifyChanged();
@@ -99,6 +124,7 @@ export default function ProjectsPage({
   if (project && data)
     return (
       <ProjectDetail
+        key={project.id}
         project={project}
         data={data}
         period={period}
@@ -132,7 +158,7 @@ export default function ProjectsPage({
         onOpen={(id, t) => {
           openedWith.current = data;
           setTab(t);
-          onOpen(id);
+          onOpen(id, t);
         }}
       />
     </div>

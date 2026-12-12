@@ -27,8 +27,10 @@ type MonthTotals = Map<string, number>;
  * değişince (atama, kayıt, eşitleme) boşaltılır.
  */
 const cache = new Map<string, MonthTotals>();
+let cacheGen = 0;
 if (typeof window !== "undefined") {
   window.addEventListener(CHANGED, () => {
+    cacheGen += 1;
     cache.clear();
   });
 }
@@ -39,6 +41,7 @@ async function monthTotals(source: Insights["source"], month: Date, now: Date): 
   const current = +month === +startOfMonth(now);
   const hit = cache.get(key);
   if (hit && !current) return hit;
+  const gen = cacheGen;
   const days = daysInMonth(month);
   const out: MonthTotals = new Map();
   if (source === "timesheet") {
@@ -51,7 +54,7 @@ async function monthTotals(source: Insights["source"], month: Date, now: Date): 
     const r = await api.report(isoDate(month), days, false);
     for (const b of r.projects) if (b.id) out.set(b.id, b.seconds);
   }
-  if (!current) cache.set(key, out);
+  if (!current && gen === cacheGen) cache.set(key, out);
   return out;
 }
 
@@ -93,6 +96,7 @@ export function useGrainSeries(data: Insights | null, grain: Grain): GrainSeries
   const [loaded, setLoaded] = useState<{ key: string; series: GrainSeries } | null>(null);
   const [version, setVersion] = useState(0);
   useChanged(() => {
+    cacheGen += 1;
     cache.clear();
     setVersion((v) => v + 1);
   });

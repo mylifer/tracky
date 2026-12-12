@@ -506,12 +506,12 @@ impl SyncSummary {
     }
 }
 
-/// Tüm tabloları gönderir ve çeker. `user_id` gönderilen satırlara eklenir.
-pub fn run(
+/// Tüm tabloları gönderir ve çeker; kısmi hata olsa bile başarıyla aktarılan özeti döner.
+pub fn run_with_partial(
     store: &Mutex<Store>,
     remote: &mut dyn Remote,
     user_id: &str,
-) -> Result<SyncSummary, SyncError> {
+) -> (SyncSummary, Option<SyncError>) {
     // Bir tablodaki hata diğerlerini durdurmaz; ilk hata sonunda bildirilir.
     let mut summary = SyncSummary::default();
     let mut first_error = None;
@@ -569,6 +569,16 @@ pub fn run(
             }
         }
     }
+    (summary, first_error)
+}
+
+/// Tüm tabloları gönderir ve çeker. `user_id` gönderilen satırlara eklenir.
+pub fn run(
+    store: &Mutex<Store>,
+    remote: &mut dyn Remote,
+    user_id: &str,
+) -> Result<SyncSummary, SyncError> {
+    let (summary, first_error) = run_with_partial(store, remote, user_id);
     match first_error {
         Some(e) => Err(e),
         None => Ok(summary),
@@ -1255,13 +1265,29 @@ fn merge_auto_learned_rule_ids(
             added_from_remote = true;
         }
     }
-    let has_local_only = local.iter().any(|id| !remote.iter().any(|r| r == id));
-    if !added_from_remote && remote_updated <= local_updated {
+    // Geri alınmış / yumuşak silinmiş kuralların kimlikleri diğer cihazdan diriltilmesin.
+    let before_filter = union.len();
+    union.retain(|id| {
+        let deleted: Option<Option<i64>> = store
+            .conn()
+            .query_row(
+                "SELECT deleted_at FROM rules WHERE id = ?1",
+                [id.as_str()],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        !matches!(deleted, Some(Some(_)))
+    });
+    let pruned = union.len() != before_filter;
+    let has_local_only = union.iter().any(|id| !remote.iter().any(|r| r == id));
+    if !added_from_remote && !pruned && remote_updated <= local_updated {
         return Ok(0);
     }
     let merged = serde_json::to_string(&union).map_err(|e| SyncError::Invalid(e.to_string()))?;
-    // Yerelde olup sunucuda olmayan kimlik varsa `synced_at = NULL` ile sunucuya geri itilir.
-    let (new_updated, synced_at): (i64, Option<i64>) = if has_local_only {
+    // Yerelde olup sunucuda olmayan kimlik (veya silinmiş kural temizliği) varsa sunucuya geri itilir.
+    let (new_updated, synced_at): (i64, Option<i64>) = if has_local_only || pruned {
         (local_updated.max(remote_updated) + 1, None)
     } else {
         (local_updated.max(remote_updated), Some(remote_updated))

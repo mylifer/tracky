@@ -1,5 +1,5 @@
 import { api, formatDuration, type Budgets, type ClientContract, type Taxonomy } from "../api";
-import { addDays, daysInMonth, isoDate, startOfMonth, startOfWeek, today } from "./dates";
+import { addDays, daysBetween, daysInMonth, isoDate, startOfMonth, startOfWeek, today } from "./dates";
 import { fold } from "./search";
 
 export type SmartAnswer = {
@@ -33,7 +33,7 @@ function detectPeriod(q: string): PeriodSpec | null {
   }
   if (q.includes("bu yil") || q.includes("yillik")) {
     const jan1 = new Date(now.getFullYear(), 0, 1);
-    const days = Math.max(1, Math.round((+now - +jan1) / 86_400_000) + 1);
+    const days = Math.max(1, daysBetween(jan1, now) + 1);
     return { label: `${now.getFullYear()}`, start: isoDate(jan1), days };
   }
   return null;
@@ -136,7 +136,8 @@ export async function answerSmartQuery(raw: string): Promise<SmartAnswer | null>
 
   // 1. Fatura sorusu
   if (q.includes("fatura") || q.includes("gelir") || q.includes("kdv")) {
-    const totals = new Map<string, number>();
+    const monthlyTotals = new Map<string, number>();
+    const totalOnlyTotals = new Map<string, number>();
     const targetClients = matchedClient ? [matchedClient] : taxonomy.clients;
     for (const c of targetClients) {
       const ct = contracts[c.id];
@@ -147,19 +148,36 @@ export async function answerSmartQuery(raw: string): Promise<SmartAnswer | null>
       const gross = (base + extras) * (1 + (ct.vatRate ?? 20) / 100);
       if (gross > 0) {
         const cur = ct.currency || "TRY";
-        totals.set(cur, (totals.get(cur) ?? 0) + gross);
+        if (ct.period === "total") {
+          totalOnlyTotals.set(cur, (totalOnlyTotals.get(cur) ?? 0) + gross);
+        } else {
+          monthlyTotals.set(cur, (monthlyTotals.get(cur) ?? 0) + gross);
+        }
       }
     }
-    if (totals.size === 0) return null;
+    if (monthlyTotals.size === 0 && totalOnlyTotals.size === 0) return null;
+    if (monthlyTotals.size === 0) {
+      const val = [...totalOnlyTotals.entries()].map(([cur, amt]) => fmtMoney(amt, cur)).join(" + ");
+      return {
+        title: `${matchedClient ? `${matchedClient.name} · ` : ""}Toplam sözleşme tutarı (KDV dahil)`,
+        value: val,
+      };
+    }
     const isYearly = q.includes("yil");
     const mult = isYearly ? 12 : 1;
-    const val = [...totals.entries()].map(([cur, amt]) => fmtMoney(amt * mult, cur)).join(" + ");
+    const val = [...monthlyTotals.entries()].map(([cur, amt]) => fmtMoney(amt * mult, cur)).join(" + ");
+    const totalNote =
+      totalOnlyTotals.size > 0
+        ? ` · Tek seferlik sözleşme: ${[...totalOnlyTotals.entries()].map(([cur, amt]) => fmtMoney(amt, cur)).join(" + ")}`
+        : "";
     return {
       title: `${matchedClient ? `${matchedClient.name} · ` : ""}${isYearly ? "Yıllık" : "Aylık"} fatura (KDV dahil)`,
       value: val,
-      detail: isYearly
-        ? `Aylık: ${[...totals.entries()].map(([cur, amt]) => fmtMoney(amt, cur)).join(" + ")}`
-        : `Yıllık ×12: ${[...totals.entries()].map(([cur, amt]) => fmtMoney(amt * 12, cur)).join(" + ")}`,
+      detail:
+        (isYearly
+          ? `Aylık: ${[...monthlyTotals.entries()].map(([cur, amt]) => fmtMoney(amt, cur)).join(" + ")}`
+          : `Yıllık ×12: ${[...monthlyTotals.entries()].map(([cur, amt]) => fmtMoney(amt * 12, cur)).join(" + ")}`) +
+        totalNote,
     };
   }
 
@@ -171,20 +189,38 @@ export async function answerSmartQuery(raw: string): Promise<SmartAnswer | null>
       if (b) {
         const used = b.usedSeconds / (dayHours * 3600);
         const rem = b.budgetDays - used;
+        const periodLabel = b.period === "monthly" ? "Bu ayki bütçe" : "Toplam bütçe";
         return {
-          title: `${matchedProject.name} · Bu ayki bütçe`,
+          title: `${matchedProject.name} · ${periodLabel}`,
           value: `${fmtAg(used)} / ${fmtAg(b.budgetDays)} ag`,
           detail: rem >= 0 ? `${fmtAg(rem)} ag kaldı` : `${fmtAg(-rem)} ag aşıldı`,
         };
       }
+      const cid = taxonomy.projectClients[matchedProject.id];
+      const cb = cid ? budgets.clients.find((x) => x.id === cid) : undefined;
+      if (!cb) return null;
+      const used = cb.usedSeconds / (dayHours * 3600);
+      const rem = cb.budgetDays - used;
+      const periodLabel = cb.period === "monthly" ? "Bu ayki bütçe" : "Toplam bütçe";
+      const cname = taxonomy.clients.find((c) => c.id === cid)?.name ?? "Müşteri";
+      return {
+        title: `${matchedProject.name} (${cname}) · ${periodLabel}`,
+        value: `${fmtAg(used)} / ${fmtAg(cb.budgetDays)} ag`,
+        detail: rem >= 0 ? `${fmtAg(rem)} ag kaldı` : `${fmtAg(-rem)} ag aşıldı`,
+      };
     }
     const list = matchedClient ? budgets.clients.filter((x) => x.id === matchedClient.id) : budgets.clients;
     if (list.length === 0) return null;
     const usedTotal = list.reduce((s, b) => s + b.usedSeconds / (dayHours * 3600), 0);
     const budgetTotal = list.reduce((s, b) => s + b.budgetDays, 0);
     const rem = budgetTotal - usedTotal;
+    const allMonthly = list.every((b) => b.period === "monthly");
+    const allTotal = list.every((b) => b.period === "total");
+    const label = allMonthly ? "Bu ayki bütçe" : allTotal ? "Toplam bütçe" : "Bütçe";
     return {
-      title: matchedClient ? `${matchedClient.name} · Bu ayki bütçe` : "Bu ayki toplam müşteri bütçesi",
+      title: matchedClient
+        ? `${matchedClient.name} · ${label}`
+        : `Toplam müşteri bütçesi (${allMonthly ? "bu ay" : "karma"})`,
       value: `${fmtAg(usedTotal)} / ${fmtAg(budgetTotal)} ag`,
       detail:
         rem >= 0
@@ -301,8 +337,8 @@ export async function answerSmartQuery(raw: string): Promise<SmartAnswer | null>
     for (const m of meetings.filter((x) => !x.ignored && x.attendance?.status !== "skipped" && x.projectId)) {
       const cid = taxonomy.projectClients[m.projectId!];
       if (!cid) continue;
-      const startMs = Date.parse(m.start);
-      const endMs = Math.min(Date.parse(m.end), nowMs);
+      const startMs = Date.parse(m.attendance?.start ?? m.start);
+      const endMs = Math.min(Date.parse(m.attendance?.end ?? m.end), nowMs);
       const d = (endMs - startMs) / 1000;
       if (d <= 0 || d > 8 * 3600) continue;
       const cur = meetByClient.get(cid) ?? { secs: 0, count: 0 };
@@ -383,15 +419,20 @@ export async function answerSmartQuery(raw: string): Promise<SmartAnswer | null>
       : matchedClient
         ? meetings.filter((m) => m.projectId && taxonomy.projectClients[m.projectId] === matchedClient.id)
         : meetings;
+    let validCount = 0;
     const secs = filtered.reduce((s, m) => {
-      const startMs = Date.parse(m.start);
-      const endMs = Math.min(Date.parse(m.end), nowMs);
+      const startMs = Date.parse(m.attendance?.start ?? m.start);
+      const endMs = Math.min(Date.parse(m.attendance?.end ?? m.end), nowMs);
       const d = (endMs - startMs) / 1000;
-      return s + (d > 0 && d <= 8 * 3600 ? d : 0);
+      if (d > 0 && d <= 8 * 3600) {
+        validCount += 1;
+        return s + d;
+      }
+      return s;
     }, 0);
     return {
       title: `${period.label}${matchedProject ? ` · ${matchedProject.name}` : matchedClient ? ` · ${matchedClient.name}` : ""} toplantıları`,
-      value: `${filtered.length} toplantı · ${secs > 0 ? formatDuration(secs) : "0 dk"}`,
+      value: `${validCount} toplantı · ${secs > 0 ? formatDuration(secs) : "0 dk"}`,
     };
   }
 

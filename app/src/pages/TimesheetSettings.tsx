@@ -137,7 +137,7 @@ function Timesheets({
 
 /** Dosya değişince (yeniden içe aktarma) alanlar yeni değerlerle açılsın. */
 function sheetKey(t: Timesheet) {
-  return `${t.id}|${t.filePath}|${t.sheetUrl}|${t.company}|${t.consultant}|${t.defaultParty}`;
+  return `${t.id}|${t.filePath ?? ""}|${t.sheetUrl ?? ""}`;
 }
 
 /** Yeni firmanın zaman çizelgesi: Excel dosyası ya da Google Sheets tablosu seçilir. */
@@ -431,10 +431,12 @@ function ColumnMapSetting({
   const current = sheet.columnMap ?? {};
   const setCol = (key: string, val: string) => {
     const trimmed = val.trim();
-    const next: Record<string, string> = { ...current };
-    if (trimmed) next[key] = trimmed;
-    else delete next[key];
-    onUpdate((t) => ({ ...t, columnMap: Object.keys(next).length > 0 ? next : null }));
+    onUpdate((t) => {
+      const next: Record<string, string> = { ...(t.columnMap ?? {}) };
+      if (trimmed) next[key] = trimmed;
+      else delete next[key];
+      return { ...t, columnMap: Object.keys(next).length > 0 ? next : null };
+    });
   };
   return (
     <div className="pt-2">

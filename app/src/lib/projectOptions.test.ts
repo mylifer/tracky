@@ -33,8 +33,9 @@ describe("proje seçicinin grupları", () => {
   it("süzme proje ya da müşteri adında arar, seçili proje kalır", () => {
     const groups = projectGroups(many, { clients, projectClients, recent: ["a"], filter: "acme", keep: "e" });
     expect(groups.map(ids)).toEqual([["b", "d"], ["e"]]);
-    // Türkçe büyük/küçük harf: "İç" → "iç".
+    // Türkçe büyük/küçük harf: "İç" → "iç", "I"/"i" ASCII katlama ile de eşleşir.
     expect(projectGroups(many, { filter: "iç" }).map(ids)).toEqual([["c"]]);
+    expect(projectGroups(many, { filter: "IC" }).map(ids)).toEqual([["c"]]);
     expect(projectGroups(many, { filter: "yok" })).toEqual([]);
   });
 

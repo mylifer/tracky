@@ -110,10 +110,10 @@ impl Store {
         Ok(crate::trends::trends(&sessions, &classifier, bounds))
     }
 
-    /// Tüm çalışma oturumlarının CSV dökümü (atanmamış boşta kayıtları hariç).
+    /// Tüm çalışma oturumlarının CSV dökümü (atanmamış boşta kayıtları hariç, cihazlar birleştirilmiş).
     pub fn export_csv(&self) -> Result<String> {
         let mut sessions =
-            self.sessions_between(DateTime::<Utc>::MIN_UTC, DateTime::<Utc>::MAX_UTC)?;
+            self.merged_sessions_between(DateTime::<Utc>::MIN_UTC, DateTime::<Utc>::MAX_UTC)?;
         sessions.retain(Session::counts_as_work);
         let tags = self.tags()?;
         let classifier = Classifier::new(&tags, &self.rules()?);
@@ -272,11 +272,11 @@ impl Store {
 
     /// Seçilen yılın 12 ayı (0 = Ocak .. 11 = Aralık) için proje bazlı toplam süreler (saniye).
     pub fn monthly_project_totals(&self, year: i32) -> Result<Vec<HashMap<String, i64>>> {
-        use chrono::{Datelike, Local, TimeZone};
+        use chrono::{Datelike, Local, NaiveDate};
 
         let mut month_bounds: Vec<(DateTime<Utc>, DateTime<Utc>)> = Vec::with_capacity(12);
         for m in 1..=12u32 {
-            let Some(start_local) = Local.with_ymd_and_hms(year, m, 1, 0, 0, 0).earliest() else {
+            let Some(start_date) = NaiveDate::from_ymd_opt(year, m, 1) else {
                 return Ok(vec![HashMap::new(); 12]);
             };
             let (ny, nm) = if m == 12 {
@@ -284,12 +284,12 @@ impl Store {
             } else {
                 (year, m + 1)
             };
-            let Some(end_local) = Local.with_ymd_and_hms(ny, nm, 1, 0, 0, 0).earliest() else {
+            let Some(end_date) = NaiveDate::from_ymd_opt(ny, nm, 1) else {
                 return Ok(vec![HashMap::new(); 12]);
             };
             month_bounds.push((
-                start_local.with_timezone(&Utc),
-                end_local.with_timezone(&Utc),
+                crate::local_midnight_utc(start_date),
+                crate::local_midnight_utc(end_date),
             ));
         }
 
@@ -328,20 +328,22 @@ impl Store {
 
     /// Seçilen yıldaki ilk takip oturumunun yerel tarihi (`YYYY-MM-DD`); yoksa `None`.
     pub fn earliest_session_date_in_year(&self, year: i32) -> Result<Option<String>> {
-        use chrono::{Local, TimeZone};
-        let Some(start) = Local.with_ymd_and_hms(year, 1, 1, 0, 0, 0).earliest() else {
+        use chrono::{Local, NaiveDate};
+        let Some(start_date) = NaiveDate::from_ymd_opt(year, 1, 1) else {
             return Ok(None);
         };
-        let Some(end) = Local.with_ymd_and_hms(year + 1, 1, 1, 0, 0, 0).earliest() else {
+        let Some(end_date) = NaiveDate::from_ymd_opt(year + 1, 1, 1) else {
             return Ok(None);
         };
+        let start = crate::local_midnight_utc(start_date);
+        let end = crate::local_midnight_utc(end_date);
         let ts: Option<i64> = self
             .conn
             .query_row(
                 "SELECT MIN(started_at) FROM sessions WHERE deleted_at IS NULL AND started_at >= ?1 AND started_at < ?2 AND app_id != ?3",
                 params![
-                    start.with_timezone(&Utc).timestamp_millis(),
-                    end.with_timezone(&Utc).timestamp_millis(),
+                    start.timestamp_millis(),
+                    end.timestamp_millis(),
                     IDLE_APP_ID,
                 ],
                 |r| r.get(0),

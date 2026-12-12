@@ -74,11 +74,19 @@ export function EntryRow({
     if (!hoursFocused.current && next.hours !== prev.hours) setHoursText(fmtHours(next.hours));
   }, [entryJson]);
   // Canlı satır ilk düzenlemede kaydedilir (aralıklarıyla); sonra kimliğiyle güncellenir.
-  // Aktarılmış satır önce dosyadaki satırına, sonra Kum'a yazılır.
-  const save = (next: EntryView) =>
-    entry.exported
-      ? runFile(() => api.saveTimesheetEntry(entry.id, next, fileRow))()
-      : run(() => api.saveTimesheetEntry(entry.id, next))();
+  // Aktarılmış satır önce dosyadaki satırına, sonra Kum'a yazılır. Hata olursa taslak geri döner.
+  const save = (next: EntryView) => {
+    const exec = async () => {
+      try {
+        await api.saveTimesheetEntry(entry.id, next, entry.exported ? fileRow : undefined);
+      } catch (e) {
+        setDraft(base.current);
+        setHoursText(fmtHours(base.current.hours));
+        throw e;
+      }
+    };
+    return entry.exported ? runFile(exec)() : run(exec)();
+  };
   const commit = () => {
     const parsedHours = Number(hoursText.trim().replace(",", "."));
     const validHours = Number.isFinite(parsedHours) && parsedHours > 0;

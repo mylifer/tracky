@@ -104,9 +104,14 @@ impl Session {
 /// son geçilen bilgisayara yazılır. Önceki oturum araya giren kısım kadar bölünür; parçalar
 /// aynı oturumun alanlarını taşır. Boşta kayıtları her zaman geri planda kalır: bir cihaz
 /// boştayken diğerinde çalışılan süre çalışma sayılır. Girdi başlangıca göre sıralı olmalı.
-pub fn merge_devices(sessions: Vec<Session>) -> Vec<Session> {
+pub fn merge_devices(mut sessions: Vec<Session>) -> Vec<Session> {
+    // Sıfır veya negatif süreli oturumlar `above` içinde bitiş sıralamasını bozup ikili
+    // aramayı (`partition_point`) yanıltabilir; birleştirmeden önce atılır.
+    sessions.retain(|s| s.ended_at > s.started_at);
+    // Projeye ya da kategoriye atanmış boşta kayıtları (ör. bilgisayar dışı toplantı)
+    // `counts_as_work() == true` olduğu için çalışmaya dahildir; pasif izleme onları ezmez.
     let (idle, rest): (Vec<Session>, Vec<Session>) =
-        sessions.into_iter().partition(Session::is_idle);
+        sessions.into_iter().partition(|s| !s.counts_as_work());
     let (passive, active): (Vec<Session>, Vec<Session>) = rest.into_iter().partition(|s| s.passive);
     let mut out = latest_wins(&active, &[]);
     // Her katman bir öncekinin altında kalır. `latest_wins` çıktısı çakışmasız; başlangıca
@@ -307,5 +312,31 @@ mod tests {
         away.category_id = Some("toplanti".into());
         assert!(away.counts_as_work());
         assert!(s("code", 0, 1).counts_as_work());
+    }
+
+    #[test]
+    fn merge_devices_ignores_zero_duration_and_preserves_assigned_idle() {
+        // Sıfır süreli oturum aradaki ikili aramayı (partition_point) bozmamalı ve çift sayıma yol açmamalı.
+        let zero = s("zero", 10, 10);
+        let merged = merge_devices(vec![s("code", 0, 30), zero, s("browser", 10, 20)]);
+        assert_eq!(
+            spans(&merged),
+            [
+                ("code".into(), 10),
+                ("browser".into(), 10),
+                ("code".into(), 10)
+            ]
+        );
+
+        // Projeye atanmış (yüz yüze toplantı gibi) boşta oturumu pasif video kaydının altına düşmemeli.
+        let mut meeting_away = s(IDLE_APP_ID, 0, 60);
+        meeting_away.app_name = IDLE_NAME.into();
+        meeting_away.project_id = Some("trumore".into());
+        let passive_video = Session {
+            passive: true,
+            ..s("video", 10, 50)
+        };
+        let merged = merge_devices(vec![meeting_away, passive_video]);
+        assert_eq!(spans(&merged), [(IDLE_APP_ID.into(), 60)]);
     }
 }

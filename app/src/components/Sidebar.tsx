@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Building2,
   Command as CommandIcon,
@@ -469,14 +469,22 @@ function SyncPill({ onOpenSync }: { onOpenSync: () => void }) {
   const [sync, setSync] = useState<SyncStatus | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [syncing, setSyncing] = useState(false);
+  const syncTimer = useRef<number | null>(null);
 
   useEffect(() => {
     api.syncStatus().then(setSync, () => {});
     const id = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(id);
+    return () => {
+      clearInterval(id);
+      if (syncTimer.current !== null) window.clearTimeout(syncTimer.current);
+    };
   }, []);
 
   useTauriEvent(api.onSync, (s) => {
+    if (syncTimer.current !== null) {
+      window.clearTimeout(syncTimer.current);
+      syncTimer.current = null;
+    }
     setSync(s);
     setNow(Date.now());
     setSyncing(false);
@@ -508,9 +516,20 @@ function SyncPill({ onOpenSync }: { onOpenSync: () => void }) {
       onOpenSync();
       return;
     }
+    if (syncing) return;
     setSyncing(true);
-    api.syncNow().catch(() => setSyncing(false));
-    window.setTimeout(() => setSyncing(false), 6_000);
+    if (syncTimer.current !== null) window.clearTimeout(syncTimer.current);
+    syncTimer.current = window.setTimeout(() => {
+      syncTimer.current = null;
+      setSyncing(false);
+    }, 6_000);
+    api.syncNow().catch(() => {
+      if (syncTimer.current !== null) {
+        window.clearTimeout(syncTimer.current);
+        syncTimer.current = null;
+      }
+      setSyncing(false);
+    });
   };
 
   return (

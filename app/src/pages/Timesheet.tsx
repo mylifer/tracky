@@ -32,7 +32,7 @@ import { CONNECTIONS_SECTION, fileName, TIMESHEET_SECTION } from "./TimesheetSet
 import { ErrorText } from "../components/settings";
 import { Button } from "../components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
-import { addDays, addMonths, daysInMonth, isoDate, parseIsoDate, today } from "../lib/dates";
+import { addDays, addMonths, daysBetween, daysInMonth, isoDate, parseIsoDate, today } from "../lib/dates";
 import { MonthBoard, WeekBoard } from "../components/TimesheetBoard";
 import MiniCalendar from "../components/MiniCalendar";
 import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
@@ -262,7 +262,7 @@ export default function Timesheet({
       try {
         const from = parseIsoDate(`${need[0]}-01`);
         const last = parseIsoDate(`${need[need.length - 1]}-01`);
-        const days = Math.round((+addDays(last, daysInMonth(last)) - +from) / 86_400_000);
+        const days = daysBetween(from, addDays(last, daysInMonth(last)));
         const data = await api.sheetRows(fileSheet.id, isoDate(from), days);
         if (seq !== fileSeq.current) return;
         for (const m of need)
@@ -358,11 +358,19 @@ export default function Timesheet({
    * yazılır; yazılırken üstte "tabloya yazılıyor" görünür. Ekrandaki satırları `f` kendisi
    * günceller ([patchFile]); dosya yeniden okunmaz.
    */
+  const fileQueue = useRef<Promise<unknown>>(Promise.resolve());
   const runFile: Run = (f) => async () => {
     setWriting((n) => n + 1);
+    const prev = fileQueue.current;
+    let release!: () => void;
+    fileQueue.current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     try {
+      await prev;
       await run(f)();
     } finally {
+      release();
       setWriting((n) => n - 1);
     }
   };
@@ -374,7 +382,7 @@ export default function Timesheet({
     setError(null);
     try {
       // Gönder'e basınca satırdan çıkılır ve düzenleme kaydedilir: yazılan hali gitsin.
-      await Promise.allSettled([...inFlight.current]);
+      await Promise.allSettled([...inFlight.current, fileQueue.current]);
       exported(await api.exportTimesheet(sheet.id, rows.map(toRef)));
       setSelected(new Set());
       after?.();

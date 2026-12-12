@@ -38,10 +38,28 @@ export function wallMs(t: number, dayStart: number): number {
   return t - dayStart - shiftMs(t, dayStart);
 }
 
-/** `wallMs`'in tersi: günün duvar saatinden (ms) ana. */
+/** İki yerel takvim tarihi arasındaki tam gün farkı (DST geçişlerinden etkilenmez). */
+export function daysBetween(a: Date, b: Date): number {
+  const utcA = Date.UTC(a.getFullYear(), a.getMonth(), a.getDate());
+  const utcB = Date.UTC(b.getFullYear(), b.getMonth(), b.getDate());
+  return Math.round((utcB - utcA) / 86_400_000);
+}
+
+/** `wallMs`'in tersi: günün duvar saatinden (ms) ana (DST ileri alma boşluğunda monolitik). */
 export function fromWallMs(ms: number, dayStart: number): number {
   const t = dayStart + ms;
-  return t + shiftMs(t, dayStart);
+  const s1 = shiftMs(t, dayStart);
+  const cand = t + s1;
+  if (shiftMs(cand, dayStart) === s1) return cand;
+  // Yaz saati ileri alınmasında atlanan saat içindeki noktayı geçiş anına oturt.
+  let lo = Math.min(cand, t);
+  let hi = Math.max(cand, t);
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (shiftMs(mid, dayStart) === s1) hi = mid;
+    else lo = mid;
+  }
+  return hi;
 }
 
 export function today(): Date {
