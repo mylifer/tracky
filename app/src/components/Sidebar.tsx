@@ -485,7 +485,7 @@ function SyncPill({ onOpenSync }: { onOpenSync: () => void }) {
       window.clearTimeout(syncTimer.current);
       syncTimer.current = null;
     }
-    setSync(s);
+    if (s) setSync(s);
     setNow(Date.now());
     setSyncing(false);
   });

@@ -49,11 +49,12 @@ describe("kod tabanı değişmezleri (invariants)", () => {
     expect(violations).toEqual([]);
   });
 
-  it("gün farkı hesabında yaz saati geçişini bozan Math.floor(... / 86_400_000) kullanılmaz", () => {
+  it("gün farkı hesabında yaz saati geçişini bozan ham / 86_400_000 bölmesi kullanılmaz (daysBetween kullanılır)", () => {
     const violations: string[] = [];
-    const re = /Math\.floor\([^)]*\/\s*86_400_000\)/;
+    const re = /Math\.(?:floor|round)\([^)]*\/\s*86_400_000\)/;
     for (const file of SOURCE_FILES) {
       const rel = relative(SRC_ROOT, file);
+      if (rel === "lib/dates.ts") continue;
       const lines = readFileSync(file, "utf8").split("\n");
       lines.forEach((line, idx) => {
         if (re.test(line)) violations.push(`${rel}:${idx + 1}: ${line.trim()}`);
@@ -73,6 +74,34 @@ describe("kod tabanı değişmezleri (invariants)", () => {
       if (cacheDecl.test(text) && !text.includes("window.addEventListener(CHANGED")) {
         violations.push(rel);
       }
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it("sözleşme fatura ve para biçimleme formülleri yalnızca lib/money.ts içinde tanımlanır", () => {
+    const violations: string[] = [];
+    const re = /\b(?:function\s+(?:fmtMoney|monthlyGrossOf|hourlyRateOf)|const\s+WEEKS_PER_MONTH)\b/;
+    for (const file of SOURCE_FILES) {
+      const rel = relative(SRC_ROOT, file);
+      if (rel === "lib/money.ts") continue;
+      const lines = readFileSync(file, "utf8").split("\n");
+      lines.forEach((line, idx) => {
+        if (re.test(line)) violations.push(`${rel}:${idx + 1}: ${line.trim()}`);
+      });
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it("toplantı süresi hesabında tüm-gün sınırı (8 * 3600) yalnızca lib/attendance.ts içinde tanımlanır", () => {
+    const violations: string[] = [];
+    const re = /\b8\s*\*\s*3600(?:_000)?\b/;
+    for (const file of SOURCE_FILES) {
+      const rel = relative(SRC_ROOT, file);
+      if (rel === "lib/attendance.ts") continue;
+      const lines = readFileSync(file, "utf8").split("\n");
+      lines.forEach((line, idx) => {
+        if (re.test(line)) violations.push(`${rel}:${idx + 1}: ${line.trim()}`);
+      });
     }
     expect(violations).toEqual([]);
   });

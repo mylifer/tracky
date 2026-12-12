@@ -10,28 +10,11 @@ import {
 } from "../api";
 import { Badge } from "./ui/badge";
 import { Tabs, TabsList, TabsTrigger } from "./ui/tabs";
+import { effectiveMeetingBounds, meetingPeakOverlapSeconds } from "../lib/attendance";
+import { contractHourlyRate, formatCurrency } from "../lib/money";
 import { useAnimatedNumber } from "../lib/motion";
 import { tagColor } from "../lib/tags";
 import { cn } from "../lib/utils";
-
-function fmtMoney(amount: number, currency: string): string {
-  try {
-    return new Intl.NumberFormat("tr-TR", { style: "currency", currency, maximumFractionDigits: 0 }).format(amount);
-  } catch {
-    return `${Math.round(amount).toLocaleString("tr-TR")} ${currency}`;
-  }
-}
-
-function hourlyRateOf(c: ClientContract | undefined, dayHours: number): number | null {
-  if (!c) return null;
-  if (c.dailyRate && c.dailyRate > 0) return c.dailyRate / (dayHours || 8);
-  if (c.period === "total") return null;
-  const days = c.totalDays ?? (c.weeklyDays ? Math.round(c.weeklyDays * 4.33 * 10) / 10 : null);
-  if (c.monthlyInvoice && c.monthlyInvoice > 0 && days && days > 0) {
-    return c.monthlyInvoice / days / (dayHours || 8);
-  }
-  return null;
-}
 
 const DAYS = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"];
 type Metric = "deep" | "switches";
@@ -84,7 +67,6 @@ export function RhythmPanel({
   const deepPct = rhythm && rhythm.totalSeconds > 0 ? Math.round((rhythm.deepSeconds / rhythm.totalSeconds) * 100) : 0;
 
   // Toplantı yükü, maliyeti ve Derin Çalışma Koruma Skoru (0..100).
-  const activeMeetings = meetings.filter((m) => !m.ignored && m.attendance?.status !== "skipped");
   const peakSet = new Set(rhythm?.peakHours ?? []);
   const nowMs = Date.now();
   let countedMeetings = 0;
@@ -92,33 +74,19 @@ export function RhythmPanel({
   let peakMeetingSeconds = 0;
   const costByCurrency = new Map<string, number>();
 
-  for (const m of activeMeetings) {
-    const startMs = Date.parse(m.attendance?.start ?? m.start);
-    const rawEndMs = Math.min(Date.parse(m.attendance?.end ?? m.end), nowMs);
-    if (!(rawEndMs > startMs)) continue;
-    const endMs = Math.min(rawEndMs, startMs + 8 * 3600_000);
-    const secs = (endMs - startMs) / 1000;
+  for (const m of meetings) {
+    const bounds = effectiveMeetingBounds(m, nowMs);
+    if (!bounds) continue;
     countedMeetings += 1;
-    meetingSeconds += secs;
-
-    // Çok saatli toplantıları saat sınırlarından bölerek her saat dilimine düşen gerçek süreyi hesapla.
-    let cursor = startMs;
-    while (cursor < endMs) {
-      const d = new Date(cursor);
-      const nextHour = new Date(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours() + 1, 0, 0, 0).getTime();
-      const segEnd = Math.min(endMs, nextHour > cursor ? nextHour : cursor + 3600_000);
-      if (peakSet.has(d.getHours())) {
-        peakMeetingSeconds += (segEnd - cursor) / 1000;
-      }
-      cursor = segEnd;
-    }
+    meetingSeconds += bounds.seconds;
+    peakMeetingSeconds += meetingPeakOverlapSeconds(bounds.startMs, bounds.endMs, peakSet);
 
     const clientId = m.projectId ? links[m.projectId] : undefined;
     const contract = clientId ? contracts[clientId] : undefined;
-    const rate = hourlyRateOf(contract, dayHours);
+    const rate = contractHourlyRate(contract, dayHours);
     if (rate && contract) {
       const cur = contract.currency || "TRY";
-      costByCurrency.set(cur, (costByCurrency.get(cur) ?? 0) + (secs / 3600) * rate);
+      costByCurrency.set(cur, (costByCurrency.get(cur) ?? 0) + (bounds.seconds / 3600) * rate);
     }
   }
 
@@ -194,7 +162,7 @@ export function RhythmPanel({
             Toplantı efor maliyeti
           </div>
           <div className="mt-1 text-lg font-semibold tabular">
-            {costEntries.length > 0 ? costEntries.map(([cur, amt]) => fmtMoney(amt, cur)).join(" + ") : "—"}
+            {costEntries.length > 0 ? costEntries.map(([cur, amt]) => formatCurrency(amt, cur)).join(" + ") : "—"}
           </div>
           <p className="mt-0.5 text-[11px] text-muted-foreground">
             {costEntries.length > 0

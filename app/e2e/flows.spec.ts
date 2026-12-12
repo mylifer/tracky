@@ -150,7 +150,7 @@ test("Gün planı: öneriler Öner ile gelir, onaylanınca saklanır; büyütül
   await expect(drafts.nth(1)).toContainText("Hacker News");
   await expect(drafts.nth(2)).toContainText("Trumore");
 
-  await page.getByRole("button", { name: "Hepsini onayla" }).click();
+  await page.getByRole("button", { name: /^Tümünü onayla/ }).click();
   const blocks = page.locator("[data-plan=block]");
   await expect(blocks).toHaveCount(3);
   await expect(drafts).toHaveCount(0);
@@ -262,11 +262,11 @@ test("Gün planı: bloğa ad verilir; ad kaydedilir ve takvimde bloğun başlı�
   await app.open("Gün");
   await page.getByRole("button", { name: "Öner" }).click();
   await page.locator("[data-plan=draft]").first().click();
-  const name = page.getByRole("combobox", { name: "Blok adı" });
-  // Öneriler: bloğun pencere başlıkları, sonra zaman çizelgesindeki önceki açıklamalar.
-  const options = page.locator(`datalist[id="${await name.getAttribute("list")}"] option`);
-  await expect(options).toHaveCount(3);
-  await expect(options.nth(0)).toHaveAttribute("value", "portal — api.ts");
+  const name = page.getByRole("textbox", { name: "Blok adı" });
+  // Öneriler: zaman çizelgesindeki önceki açıklamalar tıklanabilir çip olarak sunulur.
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("button", { name: "API entegrasyonu" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Sprint planlama" })).toBeVisible();
   await name.fill("API entegrasyonu");
   await name.press("Enter");
   await expect.poll(async () => (await app.calls("save_plan")).length).toBe(1);
@@ -280,7 +280,7 @@ test("Gün planı: bloğa ad verilir; ad kaydedilir ve takvimde bloğun başlı�
 test("Gün planı: blok yalnızca menüden Böl ile, tıklanan yerden bölünür", async ({ app, page }) => {
   await app.open("Gün");
   await page.getByRole("button", { name: "Öner" }).click();
-  await page.getByRole("button", { name: "Hepsini onayla" }).click();
+  await page.getByRole("button", { name: /^Tümünü onayla/ }).click();
   const blocks = page.locator("[data-plan=block]");
   await expect(blocks).toHaveCount(3);
   // Çift tıklama bölmez (kural 8).

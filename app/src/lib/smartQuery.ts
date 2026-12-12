@@ -1,5 +1,8 @@
 import { api, formatDuration, type Budgets, type ClientContract, type Taxonomy } from "../api";
+import { effectiveMeetingBounds } from "./attendance";
+import { isMonthlyBudget, isTotalContract } from "./budget";
 import { addDays, daysBetween, daysInMonth, isoDate, startOfMonth, startOfWeek, today } from "./dates";
+import { contractGrossAmount, formatCurrency } from "./money";
 import { fold } from "./search";
 
 export type SmartAnswer = {
@@ -41,14 +44,6 @@ function detectPeriod(q: string): PeriodSpec | null {
 
 function fmtAg(v: number): string {
   return (Math.round(v * 10) / 10).toLocaleString("tr-TR", { maximumFractionDigits: 1 });
-}
-
-function fmtMoney(amount: number, currency: string): string {
-  try {
-    return new Intl.NumberFormat("tr-TR", { style: "currency", currency, maximumFractionDigits: 0 }).format(amount);
-  } catch {
-    return `${Math.round(amount).toLocaleString("tr-TR")} ${currency}`;
-  }
 }
 
 /** Sorgunun doğal dil sorusu olma ihtimali var mı (gereksiz IPC'yi önler). */
@@ -142,13 +137,10 @@ export async function answerSmartQuery(raw: string): Promise<SmartAnswer | null>
     for (const c of targetClients) {
       const ct = contracts[c.id];
       if (!ct) continue;
-      const days = ct.totalDays ?? (ct.weeklyDays ? Math.round(ct.weeklyDays * 4.33 * 10) / 10 : null);
-      const base = ct.monthlyInvoice ?? (ct.dailyRate && days ? ct.dailyRate * days : 0);
-      const extras = (ct.extraItems ?? []).reduce((s, it) => s + (it.amount || 0), 0);
-      const gross = (base + extras) * (1 + (ct.vatRate ?? 20) / 100);
+      const gross = contractGrossAmount(ct);
       if (gross > 0) {
         const cur = ct.currency || "TRY";
-        if (ct.period === "total") {
+        if (isTotalContract(ct)) {
           totalOnlyTotals.set(cur, (totalOnlyTotals.get(cur) ?? 0) + gross);
         } else {
           monthlyTotals.set(cur, (monthlyTotals.get(cur) ?? 0) + gross);
@@ -157,7 +149,7 @@ export async function answerSmartQuery(raw: string): Promise<SmartAnswer | null>
     }
     if (monthlyTotals.size === 0 && totalOnlyTotals.size === 0) return null;
     if (monthlyTotals.size === 0) {
-      const val = [...totalOnlyTotals.entries()].map(([cur, amt]) => fmtMoney(amt, cur)).join(" + ");
+      const val = [...totalOnlyTotals.entries()].map(([cur, amt]) => formatCurrency(amt, cur)).join(" + ");
       return {
         title: `${matchedClient ? `${matchedClient.name} · ` : ""}Toplam sözleşme tutarı (KDV dahil)`,
         value: val,
@@ -165,18 +157,18 @@ export async function answerSmartQuery(raw: string): Promise<SmartAnswer | null>
     }
     const isYearly = q.includes("yil");
     const mult = isYearly ? 12 : 1;
-    const val = [...monthlyTotals.entries()].map(([cur, amt]) => fmtMoney(amt * mult, cur)).join(" + ");
+    const val = [...monthlyTotals.entries()].map(([cur, amt]) => formatCurrency(amt * mult, cur)).join(" + ");
     const totalNote =
       totalOnlyTotals.size > 0
-        ? ` · Tek seferlik sözleşme: ${[...totalOnlyTotals.entries()].map(([cur, amt]) => fmtMoney(amt, cur)).join(" + ")}`
+        ? ` · Tek seferlik sözleşme: ${[...totalOnlyTotals.entries()].map(([cur, amt]) => formatCurrency(amt, cur)).join(" + ")}`
         : "";
     return {
       title: `${matchedClient ? `${matchedClient.name} · ` : ""}${isYearly ? "Yıllık" : "Aylık"} fatura (KDV dahil)`,
       value: val,
       detail:
         (isYearly
-          ? `Aylık: ${[...monthlyTotals.entries()].map(([cur, amt]) => fmtMoney(amt, cur)).join(" + ")}`
-          : `Yıllık ×12: ${[...monthlyTotals.entries()].map(([cur, amt]) => fmtMoney(amt * 12, cur)).join(" + ")}`) +
+          ? `Aylık: ${[...monthlyTotals.entries()].map(([cur, amt]) => formatCurrency(amt, cur)).join(" + ")}`
+          : `Yıllık ×12: ${[...monthlyTotals.entries()].map(([cur, amt]) => formatCurrency(amt * 12, cur)).join(" + ")}`) +
         totalNote,
     };
   }
@@ -189,7 +181,7 @@ export async function answerSmartQuery(raw: string): Promise<SmartAnswer | null>
       if (b) {
         const used = b.usedSeconds / (dayHours * 3600);
         const rem = b.budgetDays - used;
-        const periodLabel = b.period === "monthly" ? "Bu ayki bütçe" : "Toplam bütçe";
+        const periodLabel = isMonthlyBudget(b) ? "Bu ayki bütçe" : "Toplam bütçe";
         return {
           title: `${matchedProject.name} · ${periodLabel}`,
           value: `${fmtAg(used)} / ${fmtAg(b.budgetDays)} ag`,
@@ -201,7 +193,7 @@ export async function answerSmartQuery(raw: string): Promise<SmartAnswer | null>
       if (!cb) return null;
       const used = cb.usedSeconds / (dayHours * 3600);
       const rem = cb.budgetDays - used;
-      const periodLabel = cb.period === "monthly" ? "Bu ayki bütçe" : "Toplam bütçe";
+      const periodLabel = isMonthlyBudget(cb) ? "Bu ayki bütçe" : "Toplam bütçe";
       const cname = taxonomy.clients.find((c) => c.id === cid)?.name ?? "Müşteri";
       return {
         title: `${matchedProject.name} (${cname}) · ${periodLabel}`,
@@ -334,15 +326,14 @@ export async function answerSmartQuery(raw: string): Promise<SmartAnswer | null>
     ]);
     const nowMs = Date.now();
     const meetByClient = new Map<string, { secs: number; count: number }>();
-    for (const m of meetings.filter((x) => !x.ignored && x.attendance?.status !== "skipped" && x.projectId)) {
-      const cid = taxonomy.projectClients[m.projectId!];
+    for (const m of meetings) {
+      if (!m.projectId) continue;
+      const cid = taxonomy.projectClients[m.projectId];
       if (!cid) continue;
-      const startMs = Date.parse(m.attendance?.start ?? m.start);
-      const endMs = Math.min(Date.parse(m.attendance?.end ?? m.end), nowMs);
-      const d = (endMs - startMs) / 1000;
-      if (d <= 0 || d > 8 * 3600) continue;
+      const bounds = effectiveMeetingBounds(m, nowMs);
+      if (!bounds) continue;
       const cur = meetByClient.get(cid) ?? { secs: 0, count: 0 };
-      cur.secs += d;
+      cur.secs += bounds.seconds;
       cur.count += 1;
       meetByClient.set(cid, cur);
     }
@@ -411,9 +402,7 @@ export async function answerSmartQuery(raw: string): Promise<SmartAnswer | null>
   // 8. Toplantı sorusu
   if (q.includes("toplanti")) {
     const nowMs = Date.now();
-    const meetings = (await api.meetings(period.start, period.days).catch(() => [])).filter(
-      (m) => !m.ignored && m.attendance?.status !== "skipped",
-    );
+    const meetings = await api.meetings(period.start, period.days).catch(() => []);
     const filtered = matchedProject
       ? meetings.filter((m) => m.projectId === matchedProject.id)
       : matchedClient
@@ -421,12 +410,10 @@ export async function answerSmartQuery(raw: string): Promise<SmartAnswer | null>
         : meetings;
     let validCount = 0;
     const secs = filtered.reduce((s, m) => {
-      const startMs = Date.parse(m.attendance?.start ?? m.start);
-      const endMs = Math.min(Date.parse(m.attendance?.end ?? m.end), nowMs);
-      const d = (endMs - startMs) / 1000;
-      if (d > 0 && d <= 8 * 3600) {
+      const bounds = effectiveMeetingBounds(m, nowMs);
+      if (bounds) {
         validCount += 1;
-        return s + d;
+        return s + bounds.seconds;
       }
       return s;
     }, 0);
