@@ -52,6 +52,7 @@ export default function TrayPopover() {
   const lastDay = useRef(isoDate(today()));
   const pickerRef = useRef<HTMLDivElement>(null);
   const noticeTimer = useRef<number | null>(null);
+  const syncTimer = useRef<number | null>(null);
   const begin = useLatest();
 
   const flash = useCallback((msg: string) => {
@@ -112,6 +113,7 @@ export default function TrayPopover() {
     return () => {
       window.clearInterval(timer);
       if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
+      if (syncTimer.current !== null) window.clearTimeout(syncTimer.current);
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("blur", onBlur);
     };
@@ -141,6 +143,10 @@ export default function TrayPopover() {
 
   useTauriEvent(api.onStatus, (s) => setTracking(s));
   useTauriEvent(api.onSync, () => {
+    if (syncTimer.current !== null) {
+      window.clearTimeout(syncTimer.current);
+      syncTimer.current = null;
+    }
     setSyncing(false);
     void load();
   });
@@ -190,6 +196,7 @@ export default function TrayPopover() {
   const cur = paused || tracking?.needsPermission ? null : (tracking?.current ?? null);
   const pinned = Boolean(cur?.project && tracking?.stickyProjectId === cur.project.id);
   const curSessionKey = cur?.project ? `${cur.project.id}:${cur.startedAt ?? ""}` : null;
+  const todayKey = isoDate(new Date(nowMs));
   const blockStartMs = useMemo(() => {
     if (!cur?.project) return null;
     const raw =
@@ -201,7 +208,7 @@ export default function TrayPopover() {
     if (!Number.isFinite(raw)) return null;
     const floorMs = savedUntil && savedUntil.key === curSessionKey ? Math.max(raw, savedUntil.ms) : raw;
     return Math.max(+today(), floorMs);
-  }, [cur, curSessionKey, pinned, savedUntil, tracking?.stickyStartedAt]);
+  }, [cur, curSessionKey, pinned, savedUntil, todayKey, tracking?.stickyStartedAt]);
   const blockSeconds = blockStartMs !== null ? Math.max(0, Math.round((nowMs - blockStartMs) / 1000)) : 0;
 
   async function assignCurrent(projectId: string | null, retroMinutes: number | null = null) {
@@ -297,13 +304,20 @@ export default function TrayPopover() {
   async function syncNow() {
     if (syncing) return;
     setSyncing(true);
+    if (syncTimer.current !== null) window.clearTimeout(syncTimer.current);
+    syncTimer.current = window.setTimeout(() => {
+      syncTimer.current = null;
+      setSyncing(false);
+    }, 3000);
     try {
       await api.syncNow();
     } catch {
+      if (syncTimer.current !== null) {
+        window.clearTimeout(syncTimer.current);
+        syncTimer.current = null;
+      }
       setSyncing(false);
     }
-    // Eşitleme olayı gelmezse (örn. eşitleme kurulu değilse) düğme takılı kalmasın.
-    window.setTimeout(() => setSyncing(false), 3000);
   }
 
   return (

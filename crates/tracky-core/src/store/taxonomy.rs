@@ -111,10 +111,10 @@ impl Store {
             )));
         }
         self.conn.execute(
-            "INSERT INTO tags (id, kind, name, color, position, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO tags (id, kind, name, color, position, updated_at, deleted_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)
              ON CONFLICT (id) DO UPDATE SET
-                name = excluded.name, color = excluded.color,
+                name = excluded.name, color = excluded.color, deleted_at = NULL,
                 updated_at = MAX(excluded.updated_at, tags.updated_at + 1)",
             params![
                 tag.id,
@@ -588,10 +588,12 @@ impl Store {
             .map(|s| s.id)
             .collect();
         let snap = self.snapshot_sessions(&ids)?;
-        // `set_project_for` kendi işlemini açtığı için tek işleme alınamaz; arşiv işareti
-        // konamasa da dondurulan oturumlar zaten kurala göre aynı projededir.
-        self.set_project_for(&ids, Some(id))?;
+        // Arşivleme yalnızca mevcut kural eşleşmesini geçmişe dondurur; daha önce silinmiş
+        // çizelge satırlarını (dismissed) geri getirmemeli ve tek savepoint içinde atomik olmalı.
+        let tx = self.savepoint()?;
+        self.set_project_for_inner(&ids, Some(id), false)?;
         self.set_tag_archived_at(id, Some(Utc::now()))?;
+        tx.commit()?;
         Ok(snap)
     }
 
@@ -652,7 +654,7 @@ impl Store {
     /// olan müşteriler (ve bağlı projeleri) içinde bulunulan takvim ayı üzerinden, diğerleri
     /// tüm zamanlar üzerinden hesaplanır.
     pub fn budgets(&self, now: DateTime<Utc>) -> Result<crate::budget::Budgets> {
-        use chrono::{Datelike, Local, TimeZone};
+        use chrono::{Datelike, Local};
         use std::collections::HashSet;
 
         let mut projects: Vec<(String, f64)> = self
@@ -685,10 +687,9 @@ impl Store {
                 HashMap::new()
             } else {
                 let local_now = now.with_timezone(&Local);
-                let month_start = Local
-                    .with_ymd_and_hms(local_now.year(), local_now.month(), 1, 0, 0, 0)
-                    .earliest()
-                    .map_or(now, |dt| dt.with_timezone(&Utc));
+                let month_start =
+                    chrono::NaiveDate::from_ymd_opt(local_now.year(), local_now.month(), 1)
+                        .map_or(now, crate::local_midnight_utc);
                 self.project_totals_since(month_start, now)?
             };
 

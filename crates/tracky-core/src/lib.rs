@@ -48,3 +48,22 @@ pub use report::Report;
 pub use store::{BackupInfo, SavedEntry, Store, StoreError, UsageTotal};
 #[cfg(feature = "store")]
 pub use tracker::{TickOutcome, Tracker};
+
+/// Yerel tarih-saati UTC'ye çevirir; yaz saati ileri alınmasında (DST boşluğu) var olmayan
+/// anlar bir saat ileri taşınarak ilk geçerli yerel ana oturtulur.
+pub fn local_datetime_utc(naive: chrono::NaiveDateTime) -> chrono::DateTime<chrono::Utc> {
+    use chrono::{Duration, Local, TimeZone, Utc};
+    match Local.from_local_datetime(&naive) {
+        chrono::LocalResult::Single(t) => t.with_timezone(&Utc),
+        chrono::LocalResult::Ambiguous(a, _) => a.with_timezone(&Utc),
+        chrono::LocalResult::None => Local
+            .from_local_datetime(&(naive + Duration::hours(1)))
+            .earliest()
+            .map_or_else(|| naive.and_utc(), |t| t.with_timezone(&Utc)),
+    }
+}
+
+/// Yerel gece yarısını (`00:00:00`) DST-güvenli biçimde UTC'ye çevirir.
+pub fn local_midnight_utc(date: chrono::NaiveDate) -> chrono::DateTime<chrono::Utc> {
+    local_datetime_utc(date.and_hms_opt(0, 0, 0).unwrap_or_default())
+}

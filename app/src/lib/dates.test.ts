@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addDays, fromWallMs, isoDate, parseIsoDate, startOfWeek, wallMs } from "./dates";
+import { addDays, daysBetween, fromWallMs, isoDate, parseIsoDate, startOfWeek, wallMs } from "./dates";
 
 const H = 3600_000;
 
@@ -39,5 +39,15 @@ describe("tarih yardımcıları", () => {
   it("haftanın pazartesisi", () => {
     expect(isoDate(startOfWeek(new Date(2026, 9, 4)))).toBe("2026-09-28");
     expect(isoDate(startOfWeek(new Date(2026, 8, 28)))).toBe("2026-09-28");
+  });
+
+  it("daysBetween yaz ve kış saati geçişlerinde kesin takvim günü döndürür", () => {
+    expect(daysBetween(new Date(2026, 2, 28), new Date(2026, 2, 30))).toBe(2);
+    expect(daysBetween(new Date(2026, 9, 24), new Date(2026, 9, 26))).toBe(2);
+    // Yaz saatine geçişte atlanan 02:30 duvar saati 03:00'ten ileriye taşmamalı (monotonik).
+    const springDay = +new Date(2026, 2, 29);
+    const t230 = fromWallMs(2.5 * H, springDay);
+    const t300 = fromWallMs(3 * H, springDay);
+    expect(t230).toBeLessThanOrEqual(t300);
   });
 });

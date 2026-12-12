@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { formatDuration } from "../api";
 import { CalendarRange } from "lucide-react";
-import { addDays, formatDate, isoDate, parseIsoDate, today } from "../lib/dates";
+import { addDays, daysBetween, formatDate, isoDate, parseIsoDate, today } from "../lib/dates";
 import { customLabel, PERIODS, type CustomRange, type Period } from "../lib/insights";
 import MiniCalendar from "./MiniCalendar";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
@@ -972,7 +972,9 @@ function RangeButton({ value, onChange }: { value: CustomRange | null; onChange:
 }
 
 function toSpan({ start, end }: CustomRange) {
-  return { start, days: Math.round((+parseIsoDate(end) - +parseIsoDate(start)) / 86_400_000) + 1 };
+  const s = parseIsoDate(start);
+  const e = parseIsoDate(end);
+  return { start, days: Math.max(1, daysBetween(s, e) + 1) };
 }
 
 /** Hafta başlarından eksen ve ipucu etiketleri; son hafta "bu hafta". */

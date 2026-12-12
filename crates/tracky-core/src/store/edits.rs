@@ -87,7 +87,9 @@ impl Store {
                 .map(|id| format!("'{id}'"))
                 .collect::<Vec<_>>()
                 .join(",");
-            rows.extend(self.row_states(&format!("id IN ({list})"), params![])?);
+            rows.extend(
+                self.row_states(&format!("deleted_at IS NULL AND id IN ({list})"), params![])?,
+            );
         }
         Ok(EditSnapshot {
             at: ms(Utc::now()),
@@ -200,6 +202,15 @@ impl Store {
     /// atanır: atama durum olarak eşitlenir, o bilgisayarın uzattığı satır onu ezmez
     /// ([`crate::sync`]). Değişen satır sayısı.
     pub fn set_project_for(&self, ids: &[Uuid], project_id: Option<&str>) -> Result<usize> {
+        self.set_project_for_inner(ids, project_id, true)
+    }
+
+    pub(super) fn set_project_for_inner(
+        &self,
+        ids: &[Uuid],
+        project_id: Option<&str>,
+        clear_dismissed: bool,
+    ) -> Result<usize> {
         if let Some(id) = project_id.filter(|id| *id != NO_PROJECT) {
             self.require_tag(id, TagKind::Project)?;
         }
@@ -215,12 +226,13 @@ impl Store {
             )?;
         }
         // Raporda bilerek atanan süre, projenin silinmiş satırında kalsa da yeniden önerilir.
-        if let Some(project) = project_id.filter(|id| *id != NO_PROJECT) {
+        if clear_dismissed && let Some(project) = project_id.filter(|id| *id != NO_PROJECT) {
             for id in ids {
                 if let Some((from, to)) = self
                     .conn
                     .query_row(
-                        "SELECT started_at, ended_at FROM sessions WHERE id = ?1 AND project_id = ?2",
+                        "SELECT started_at, ended_at FROM sessions
+                         WHERE id = ?1 AND deleted_at IS NULL AND project_id = ?2",
                         params![id.to_string(), project],
                         |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
                     )

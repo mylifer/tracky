@@ -8,6 +8,7 @@ const PAGES = [
   "Hafta",
   "Ay",
   "Eğilimler",
+  "Bütçeler",
   "Müşteri raporu",
   "Ara",
   "Müşteriler",

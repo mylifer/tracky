@@ -258,12 +258,7 @@ impl TimesheetEntry {
         if let Some(end) = self.spans().iter().map(|s| s.1).max() {
             return end + if live { MERGE_GAP } else { Duration::zero() };
         }
-        let start = self
-            .date
-            .and_time(self.start)
-            .and_local_timezone(Local)
-            .earliest()
-            .map_or_else(|| self.date.and_time(self.start).and_utc(), |t| t.to_utc());
+        let start = crate::local_datetime_utc(self.date.and_time(self.start));
         start + Duration::milliseconds((self.hours * 3_600_000.0).round() as i64)
     }
 }
@@ -976,7 +971,6 @@ pub fn propose(
             *self.kinds.entry(p.kind).or_insert(Duration::zero()) += b - a;
             self.trimmed |= trimmed;
             self.end = self.end.max(b);
-            self.worked += b - a;
             // Toplantı uygulamasının başlığı ("Zoom Meeting") açıklama değildir; takvimden gelen
             // toplantının konusu ise açıklamadır.
             if p.kind != EntryKind::Online || p.meeting.is_some() {
@@ -989,6 +983,7 @@ pub fn propose(
                 *self.names.entry(name.clone()).or_insert(Duration::zero()) += b - a;
             }
             self.spans.push((a, b));
+            self.worked = total(&coalesce(self.spans.clone()));
             if let Some(block) = p.block
                 && !self.blocks.contains(&block)
             {
@@ -1028,7 +1023,8 @@ pub fn propose(
         })
         .collect();
     let none: Vec<Interval> = Vec::new();
-    let mut parts: Vec<(DateTime<Utc>, DateTime<Utc>, &Piece, bool)> = pieces
+    type PiecePart<'a> = (DateTime<Utc>, DateTime<Utc>, &'a Piece, bool, bool);
+    let mut parts: Vec<PiecePart<'_>> = pieces
         .iter()
         .filter(|p| p.sent && sheet.includes(&p.project))
         .flat_map(|p| {
@@ -1038,10 +1034,12 @@ pub fn propose(
                 .iter()
                 .fold(vec![(p.start, p.end)], |v, &c| subtract(v, c));
             let trimmed = total(&left) < p.end - p.start;
-            left.into_iter().map(move |(a, b)| (a, b, p, trimmed))
+            left.into_iter()
+                .enumerate()
+                .map(move |(idx, (a, b))| (a, b, p, trimmed, p.block_start && idx == 0))
         })
         .collect();
-    parts.sort_by_key(|(a, _, _, _)| *a);
+    parts.sort_by_key(|(a, _, _, _, _)| *a);
 
     // Her toplantı kendi kaydı; oturumlarda her proje için açık kayıt, araya başka iş girse de
     // boşluk kısaysa sürer. Takvimdeki blok gibi bilgisayarda, uzakta ve görüşmede geçen süre
@@ -1049,7 +1047,7 @@ pub fn propose(
     let mut meetings: Vec<(usize, Run)> = Vec::new();
     let mut open: HashMap<String, Run> = HashMap::new();
     let mut runs: Vec<Run> = Vec::new();
-    for (a, b, p, trimmed) in parts {
+    for (a, b, p, trimmed, starts_block) in parts {
         if let Some(i) = p.meeting {
             match meetings.iter_mut().find(|(j, _)| *j == i) {
                 Some((_, run)) => run.add(a, b, p, trimmed),
@@ -1063,7 +1061,7 @@ pub fn propose(
         }
         let key = p.project.clone();
         if let Some(run) = open.get(&key)
-            && (a - run.end > MERGE_GAP || (p.block_start && a == p.start))
+            && (a - run.end > MERGE_GAP || starts_block)
         {
             let mut run = open.remove(&key).expect("az önce bulundu");
             run.settle_kind();
@@ -1534,7 +1532,16 @@ pub fn merge(rows: &[TimesheetEntry]) -> Result<TimesheetEntry, MergeError> {
     let rounded = rows
         .iter()
         .all(|e| (e.hours - round_quarter(e.worked())).abs() < 1e-9);
-    let worked: f64 = rows.iter().map(|e| e.worked()).sum();
+    let coalesced = rows
+        .iter()
+        .map(|e| e.coverage.as_deref().map(from_coverage))
+        .collect::<Option<Vec<_>>>()
+        .map(|all| coalesce(all.concat()));
+    // Tüm birleştirilen satırların kaplama aralığı biliniyorsa çakışan kısımlar iki kez sayılmaz.
+    let worked: f64 = match &coalesced {
+        Some(spans) if !spans.is_empty() => total(spans).num_milliseconds() as f64 / 3_600_000.0,
+        _ => rows.iter().map(|e| e.worked()).sum(),
+    };
     let hours = if rounded {
         round_quarter(worked)
     } else {
@@ -1547,11 +1554,7 @@ pub fn merge(rows: &[TimesheetEntry]) -> Result<TimesheetEntry, MergeError> {
             details.push(d);
         }
     }
-    let coverage = rows
-        .iter()
-        .map(|e| e.coverage.as_deref().map(from_coverage))
-        .collect::<Option<Vec<_>>>()
-        .map(|all| to_coverage(&coalesce(all.concat())));
+    let coverage = coalesced.map(|spans| to_coverage(&spans));
     Ok(TimesheetEntry {
         date: first.date,
         start: first.start,

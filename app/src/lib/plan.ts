@@ -247,7 +247,7 @@ export function draftSlots(
       into.last = Math.max(into.last, r.last);
       addWeight(into.weight, r.weight);
       into.active += r.active;
-      into.task ??= r.task;
+      if (r.label === into.label) into.task ??= r.task;
     };
     // Kısa kısımlar komşusuna katılır; önce kendi projesinde en az süre geçen. Projeli kısım
     // `minBlockMin`'den kısaysa, atanmamış kısım ancak bir dilim kadarsa (bir mesaja, bir
@@ -339,7 +339,11 @@ export function resize(list: Slot[], id: string, edge: "start" | "end", t: numbe
   if (i < 0) return list;
   const b = s[i];
   if (edge === "start") {
-    const lo = s[i - 1]?.end ?? -Infinity;
+    let lo = -Infinity;
+    for (let k = 0; k < i; k++) {
+      if (s[k].end <= b.start) lo = Math.max(lo, s[k].end);
+    }
+    if (lo > b.end - SNAP) return list;
     const v = Math.max(lo, Math.min(t, b.end - SNAP));
     return s.map((x, k) => (k === i ? { ...x, start: v } : x));
   }
@@ -499,31 +503,37 @@ export function withAssigned(
   const rest = stored.flatMap((d) =>
     subtract(d.start, d.end, [{ start: a, end: b }])
       .filter(([x, y]) => y - x >= SNAP)
-      .map(([x, y]) => ({ ...d, start: x, end: y })),
+      .map(([x, y], idx) => ({ ...d, id: idx === 0 ? d.id : newId(), start: x, end: y })),
   );
   if (!projectId || projectId === NO_PROJECT_ID) return sorted(rest);
-  const sortedRest = sorted(rest);
+  let remaining = sorted(rest);
   let slot: Slot = { id: newId(), start: a, end: b, projectId, note: "", draft: true };
-  const keep: Slot[] = [];
-  for (const d of sortedRest) {
-    const near = d.projectId === projectId && d.start - slot.end < ASSIGN_JOIN && slot.start - d.end < ASSIGN_JOIN;
-    if (near) {
-      const lo = Math.min(slot.start, d.start);
-      const hi = Math.max(slot.end, d.end);
-      const blocked = sortedRest.some((other) => other.projectId !== projectId && other.start < hi && lo < other.end);
-      if (!blocked) {
-        slot = {
-          ...slot,
-          start: lo,
-          end: hi,
-          note: slot.note || d.note,
-        };
-        continue;
+  let mergedAny = true;
+  while (mergedAny) {
+    mergedAny = false;
+    const keep: Slot[] = [];
+    for (const d of remaining) {
+      const near = d.projectId === projectId && d.start - slot.end < ASSIGN_JOIN && slot.start - d.end < ASSIGN_JOIN;
+      if (near) {
+        const lo = Math.min(slot.start, d.start);
+        const hi = Math.max(slot.end, d.end);
+        const blocked = remaining.some((other) => other.projectId !== projectId && other.start < hi && lo < other.end);
+        if (!blocked) {
+          slot = {
+            ...slot,
+            start: lo,
+            end: hi,
+            note: slot.note || d.note,
+          };
+          mergedAny = true;
+          continue;
+        }
       }
+      keep.push(d);
     }
-    keep.push(d);
+    remaining = keep;
   }
-  return sorted([...keep, slot]);
+  return sorted([...remaining, slot]);
 }
 
 /** Pencereler sütununda (ya da takvimde) bir aralık projeye atandı: Plan'a öneri olarak düşer. */

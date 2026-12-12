@@ -200,9 +200,13 @@ function UnassignedCard({
         <Inbox className="size-4" />
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block text-xs font-semibold">{formatDuration(seconds)} projeye atanmamış</span>
+        <span className="block text-xs font-semibold">
+          {seconds > 0
+            ? `${formatDuration(seconds)} projeye atanmamış`
+            : `${formatDuration(idle)} boşta süre atanmamış`}
+        </span>
         <span className="block text-[11px] text-muted-foreground">
-          {idle > 0 ? `ve ${formatDuration(idle)} boşta · ` : ""}Gözden geçir
+          {seconds > 0 && idle > 0 ? `ve ${formatDuration(idle)} boşta · ` : ""}Gözden geçir
         </span>
       </span>
       <ChevronRight className="size-4 text-muted-foreground transition-transform group-hover:translate-x-0.5" />

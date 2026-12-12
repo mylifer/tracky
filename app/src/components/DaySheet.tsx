@@ -220,29 +220,34 @@ export default function DaySheet({ day, report, tags, projects, onChanged }: Pro
       const bySheet = new Map<string, EntryView[]>();
       for (const l of readyOf(freshEntries, Date.now()))
         bySheet.set(l.sheetId, [...(bySheet.get(l.sheetId) ?? []), l.entry]);
-      for (const [id, rows] of bySheet) {
+      const sheetPairs = [...bySheet.entries()];
+      for (let i = 0; i < sheetPairs.length; i++) {
+        const [id, rows] = sheetPairs[i];
         const r = await api.exportTimesheet(id, rows.map(toRef));
+        const isLast = i === sheetPairs.length - 1;
         toast(exportNotice(r), {
           tone: "success",
-          action: {
-            label: "Geri al",
-            run: () =>
-              api.undoLastExport().then(
-                (m) => {
-                  toast(m, { tone: "success" });
-                  void load();
-                  onChanged();
-                },
-                (e) => toast(friendlyError(e), { tone: "error" }),
-              ),
-          },
+          action: isLast
+            ? {
+                label: "Geri al",
+                run: () =>
+                  api.undoLastExport().then(
+                    (m) => {
+                      toast(m, { tone: "success" });
+                      void load();
+                      onChanged();
+                    },
+                    (e) => toast(friendlyError(e), { tone: "error" }),
+                  ),
+              }
+            : undefined,
         });
       }
     } catch (e) {
       if (dayRef.current === targetDay) setError(friendlyError(e));
     } finally {
       setSending(false);
-      await load();
+      if (dayRef.current === targetDay) await load();
       onChanged();
     }
   }

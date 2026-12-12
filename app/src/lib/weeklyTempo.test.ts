@@ -56,4 +56,12 @@ describe("weeklyTempo", () => {
     const series: TrendSeries[] = [{ id: "p1", seconds: [0, 0, 0, 0, 20 * H, 10 * H] }];
     expect(computeWeeklyTempo(PERIODS, series, TAGS, new Date(2026, 11, 2, 13, 30))).toBeNull();
   });
+
+  it("omits volatile projection insight on Monday morning before 20% workweek progress", () => {
+    const series: TrendSeries[] = [{ id: "p1", seconds: [40 * H, 40 * H, 40 * H, 40 * H, 40 * H, 3 * H] }];
+    // Pazartesi 09:00 -> progress = 0.1 (< 0.2), projeksiyon satırı üretilmemeli.
+    const tempo = computeWeeklyTempo(PERIODS, series, TAGS, new Date(2026, 10, 30, 9, 0));
+    expect(tempo).not.toBeNull();
+    expect(tempo!.insights.some((i) => i.includes("hafta sonunda"))).toBe(false);
+  });
 });

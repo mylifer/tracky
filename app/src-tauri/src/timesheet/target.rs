@@ -3,10 +3,34 @@
 
 use super::*;
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 /// Dosyaya yazan işlemler (aktarım, tek satır düzenleme, silme, geri ekleme) sırayla çalışır:
 /// tablo yanıtı saniyeler sürebilir; arka arkaya yapılan düzenlemeler reddedilmez, sıraya girer.
 pub(super) static FILE_WRITES: tauri::async_runtime::Mutex<()> =
     tauri::async_runtime::Mutex::const_new(());
+
+/// Her dosya yazımı başladığında ve bittiğinde artan sayaç: eşzamanlı `sheet_rows` okumasının
+/// yazım öncesi eski veriyi SQLite'a geri yazmasını engeller.
+static FILE_WRITE_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+pub(super) struct FileWriteGuard<G>(#[allow(dead_code)] G);
+
+impl<G> Drop for FileWriteGuard<G> {
+    fn drop(&mut self) {
+        FILE_WRITE_EPOCH.fetch_add(1, Ordering::Release);
+    }
+}
+
+pub(super) async fn lock_file_writes() -> impl Drop {
+    let g = FILE_WRITES.lock().await;
+    FILE_WRITE_EPOCH.fetch_add(1, Ordering::Release);
+    FileWriteGuard(g)
+}
+
+pub(super) fn file_write_epoch() -> u64 {
+    FILE_WRITE_EPOCH.load(Ordering::Acquire)
+}
 
 /// Çizelgenin kayıtlarının yazıldığı yer: Google Sheets (bağlıysa) ya da Excel dosyası.
 /// Google bağlıysa ve tablonun bağlantısı biliniyorsa Sheets API ile doğrudan (hızlı); yoksa

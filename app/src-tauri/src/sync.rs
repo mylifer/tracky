@@ -77,6 +77,7 @@ const EDIT_COMMANDS: &[&str] = &[
     "archive_project",
     "assign_app_category",
     "assign_meeting",
+    "assign_plan_blocks_project",
     "assign_search_results",
     "assign_unassigned",
     "assign_window",
@@ -290,26 +291,39 @@ fn sync_once(app: &AppHandle, nudge: bool) -> Result<Option<SyncSummary>, String
     }
     let store = &app.state::<Shared>().store;
     prepare_tables(&lock(store)).map_err(|e| e.to_string())?;
-    let attempt = |auth: &AuthSession| {
-        tracky_core::sync::run(store, &mut client.remote(auth), &auth.user_id)
-            .map_err(|e| e.to_string())
+    let attempt = |auth: &AuthSession| -> (SyncSummary, Option<String>) {
+        let (summary, err) =
+            tracky_core::sync::run_with_partial(store, &mut client.remote(auth), &auth.user_id);
+        (summary, err.map(|e| e.to_string()))
     };
-    let result = match attempt(&auth) {
+    let (summary, err) = match attempt(&auth) {
         // Jeton beklenenden önce geçersiz kaldıysa bir kez yenileyip tekrar dene.
-        Err(e) if e.contains("[401]") => {
+        (_, Some(e)) if e.contains("[401]") => {
             auth = refresh(app, &client, &auth)?;
             attempt(&auth)
         }
         other => other,
     };
-    if nudge && result.as_ref().is_ok_and(|s| s.pushed > 0) {
+    if nudge && summary.pushed > 0 {
         let writer = lock(store).instance_id().to_string();
         // Dürtülemezse (0017 çalıştırılmamış) öteki bilgisayar 5 dakika içinde yine eşitler.
         if let Err(e) = client.remote(&auth).nudge(&writer) {
             log_line(app, &format!("dürtülemedi: {e}"));
         }
     }
-    result.map(Some)
+    if let Some(e) = err {
+        // Kısmi hatada başarıyla çekilen ayarlar ve veriler yine de canlı duruma yansıtılır.
+        if summary.settings_pulled {
+            crate::reload_synced_settings(app);
+        } else if summary.pulled > 0 {
+            let _ = app
+                .state::<crate::Worker>()
+                .tx
+                .send(crate::tracking::Command::Refresh);
+        }
+        return Err(e);
+    }
+    Ok(Some(summary))
 }
 
 /// Eski sürümün tanımayıp atladığı satırlar (yeni alan, yeni ayar) imleç geçtiği için bir daha
@@ -499,6 +513,11 @@ fn record(app: &AppHandle, result: Result<Option<SyncSummary>, String>) -> bool 
     };
     if last.summary.is_some_and(|s| s.settings_pulled) {
         crate::reload_synced_settings(app);
+    } else if last.summary.is_some_and(|s| s.pulled > 0) {
+        let _ = app
+            .state::<crate::Worker>()
+            .tx
+            .send(crate::tracking::Command::Refresh);
     }
     let ok = last.ok;
     log_line(

@@ -210,10 +210,11 @@ impl Store {
 
     pub fn save_setting<T: serde::Serialize>(&self, key: &str, value: &T) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+            "INSERT INTO settings (key, value, updated_at, deleted_at) VALUES (?1, ?2, ?3, NULL)
              ON CONFLICT (key) DO UPDATE SET value = excluded.value,
+               deleted_at = NULL,
                updated_at = MAX(excluded.updated_at, settings.updated_at + 1)
-             WHERE settings.value IS NOT excluded.value",
+             WHERE settings.value IS NOT excluded.value OR settings.deleted_at IS NOT NULL",
             params![key, serde_json::to_string(value)?, ms(Utc::now())],
         )?;
         Ok(())

@@ -139,7 +139,7 @@ fn settle_interrupted(
 
 /// Açılışta: önceki oturumda yarıda kalan aktarım varsa çözer (aktarımla aynı dosya kilidiyle).
 pub(crate) async fn recover_interrupted_export(app: &AppHandle) {
-    let _write = FILE_WRITES.lock().await;
+    let _write = lock_file_writes().await;
     if let Err(e) = recover_interrupted(app).await {
         log_error!("yarıda kalan aktarım çözülemedi: {e}");
     }
@@ -198,7 +198,7 @@ pub async fn export_timesheet(
         return Err("Aktarım zaten sürüyor.".into());
     }
     let _guard = ExportGuard;
-    let _write = FILE_WRITES.lock().await;
+    let _write = lock_file_writes().await;
     // Önceki aktarım yarıda kaldıysa önce o çözülür: dosyaya yazılmış satırlar ikinci kez gitmesin.
     recover_interrupted(&app).await?;
     let (Some(first), Some(last)) = (
@@ -431,7 +431,7 @@ pub async fn undo_last_export(app: AppHandle) -> CmdResult<String> {
         return Err("Aktarım sürüyor; bitince tekrar dene.".into());
     }
     let _guard = ExportGuard;
-    let _write = FILE_WRITES.lock().await;
+    let _write = lock_file_writes().await;
     let Some(last) = lock(&LAST_EXPORT).take() else {
         return Err("Geri alınacak aktarım yok.".into());
     };

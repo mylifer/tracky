@@ -504,23 +504,40 @@ fn suggest_categories(
         let id = lower_app(&s.app_id);
         let hit = if is_browser(&id) {
             let title = crate::search::fold(&s.title);
-            KNOWN_SITES.iter().find_map(|(cat, sites)| {
-                sites.iter().find_map(|(domain, name)| {
-                    let by_domain = s.domain.as_deref().is_some_and(|d| {
-                        let site = domain.split('/').next().unwrap_or(domain);
-                        d == site || d.ends_with(&format!(".{site}"))
-                    });
-                    (by_domain || title.contains(&crate::search::fold(name))).then(|| {
-                        (
-                            *cat,
-                            RuleField::Title,
-                            name.to_string(),
-                            name.to_string(),
-                            format!("site:{}", crate::search::fold(name)),
-                        )
+            let hp = s.url.as_deref().and_then(crate::url_util::host_path);
+            let site_matches = |pattern: &str| {
+                if pattern.contains('/') {
+                    hp.as_deref()
+                        .is_some_and(|u| crate::url_util::pattern_matches(pattern, u))
+                } else {
+                    s.domain
+                        .as_deref()
+                        .is_some_and(|d| d == pattern || d.ends_with(&format!(".{pattern}")))
+                }
+            };
+            // Önce yol içeren özgül kalıpları (örn. atlassian.net/wiki -> Confluence) dene ki
+            // genel alan adı (atlassian.net -> Jira) onları gölgelemesin.
+            let find_site = |with_path: bool| {
+                KNOWN_SITES.iter().find_map(|(cat, sites)| {
+                    sites.iter().find_map(|(domain, name)| {
+                        if domain.contains('/') != with_path {
+                            return None;
+                        }
+                        let matched = site_matches(domain)
+                            || (!with_path && title.contains(&crate::search::fold(name)));
+                        matched.then(|| {
+                            (
+                                *cat,
+                                RuleField::Title,
+                                name.to_string(),
+                                name.to_string(),
+                                format!("site:{}", crate::search::fold(name)),
+                            )
+                        })
                     })
                 })
-            })
+            };
+            find_site(true).or_else(|| find_site(false))
         } else {
             KNOWN_APPS
                 .iter()

@@ -1,6 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, formatDuration, type Budgets, type Client, type Rule, type Tag, type TimesheetEntry } from "../api";
-import { addDays, daysInMonth, formatDate, isoDate, parseIsoDate, startOfMonth, startOfWeek, today } from "./dates";
+import {
+  addDays,
+  daysBetween,
+  daysInMonth,
+  formatDate,
+  isoDate,
+  parseIsoDate,
+  startOfMonth,
+  startOfWeek,
+  today,
+} from "./dates";
 import { CHANGED, friendlyError, useChanged } from "./feedback";
 
 /** Özel aralık: iki uç da dahil (YYYY-MM-DD). */
@@ -60,9 +70,10 @@ export function periodRanges(period: Period, now: Date): { cur: Range; prev: Ran
   const day = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   if (typeof period !== "string") {
     // Aynı uzunluktaki önceki aralıkla; aralık bugünü içeriyorsa önceki aralığın aynı anına kadar.
-    const start = parseIsoDate(period.start);
-    const end = parseIsoDate(period.end);
-    const days = Math.round((+end - +start) / 86_400_000) + 1;
+    const rawStart = parseIsoDate(period.start);
+    const rawEnd = parseIsoDate(period.end);
+    const [start, end] = rawEnd < rawStart ? [rawEnd, rawStart] : [rawStart, rawEnd];
+    const days = daysBetween(start, end) + 1;
     const live = day >= start && day <= end;
     return {
       cur: { start, days },
@@ -206,7 +217,7 @@ export async function timesheetTotal(start: Date, days: number, until?: Date): P
   const sheets = (await api.timesheetConfig()).timesheets.filter((t) => t.projects.length > 0);
   if (sheets.length === 0) return null;
   const cut = until ?? new Date();
-  const end = Math.min(days, Math.max(0, Math.round((+today() - +start) / 86_400_000) + 1));
+  const end = Math.min(days, Math.max(0, daysBetween(start, today()) + 1));
   const rows = end > 0 ? await timesheetRows(start, end) : [];
   return rows.reduce((s, e) => s + (e.projectId && startedBefore(e, cut) ? e.hours * 3600 : 0), 0);
 }
@@ -243,7 +254,7 @@ async function fromTimesheet(cur: Range, prev: Range, periods: string[], now: Da
   const seriesEnd = weekStarts.length > 0 ? addDays(weekStarts[weekStarts.length - 1], 7) : curEnd;
   const wantEnd = seriesEnd > curEnd ? seriesEnd : curEnd;
   const end = wantEnd < addDays(day, 1) ? wantEnd : addDays(day, 1);
-  const days = Math.max(0, Math.round((+end - +from) / 86_400_000));
+  const days = Math.max(0, daysBetween(from, end));
   const rows = days > 0 ? await timesheetRows(from, days) : [];
   const out: Sheet = { cur: new Map(), prev: new Map(), weekly: new Map() };
   const add = (m: Map<string, number>, id: string, v: number) => m.set(id, (m.get(id) ?? 0) + v);

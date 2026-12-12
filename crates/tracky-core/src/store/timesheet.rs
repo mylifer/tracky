@@ -555,7 +555,7 @@ impl Store {
         // bir satır; takvim toplantısı ancak onaylanıp blok olunca girer (docs/gun-plani.md).
         if from >= super::plan_since() {
             let blocks: Vec<(timesheet::Interval, String, String)> = self
-                .plan_between(from, to)?
+                .plan_between_non_overlapping(from, to)?
                 .into_iter()
                 .filter_map(|b| {
                     let project = b.project_id.filter(|p| p != crate::classify::NO_PROJECT)?;
@@ -769,12 +769,12 @@ impl Store {
             Vec::new()
         };
         let all_plan = if has_sheets && range_to > plan_since {
-            self.plan_between(range_from.max(plan_since), range_to)?
+            self.plan_between_non_overlapping(range_from.max(plan_since), range_to)?
         } else {
             Vec::new()
         };
         let all_sent = if has_sheets && range_from < plan_since {
-            self.timesheet_sent(range_from, range_to.min(plan_since))?
+            self.timesheet_sent(range_from, range_to)?
         } else {
             timesheet::Sent::all()
         };
@@ -1361,6 +1361,11 @@ impl Store {
             removed.push((saved.id, saved.entry));
         }
         let merged = timesheet::merge(&entries).map_err(|e| StoreError::Invalid(e.to_string()))?;
+        if !merged.hours.is_finite() || merged.hours <= 0.0 || merged.hours > 24.0 {
+            return Err(StoreError::Invalid(
+                "Birleştirilen süre 0 ile 24 saat arasında olmalı".into(),
+            ));
+        }
         for (id, _) in &removed {
             self.remove_entry(id, false)?;
         }

@@ -330,11 +330,11 @@ fn default_micro_color() -> u8 {
 #[tauri::command]
 pub async fn get_micro_projects(
     app: AppHandle,
-) -> CmdResult<std::collections::HashMap<String, Vec<MicroProject>>> {
+) -> CmdResult<std::collections::BTreeMap<String, Vec<MicroProject>>> {
     let shared = app.state::<Shared>();
     let store = lock(&shared.store);
     Ok(store
-        .setting::<std::collections::HashMap<String, Vec<MicroProject>>>(MICRO_PROJECTS_KEY)
+        .setting::<std::collections::BTreeMap<String, Vec<MicroProject>>>(MICRO_PROJECTS_KEY)
         .map_err(err)?
         .unwrap_or_default())
 }
@@ -345,7 +345,7 @@ pub async fn save_micro_projects(
     app: AppHandle,
     project_id: String,
     items: Vec<MicroProject>,
-) -> CmdResult<std::collections::HashMap<String, Vec<MicroProject>>> {
+) -> CmdResult<std::collections::BTreeMap<String, Vec<MicroProject>>> {
     let clean: Vec<MicroProject> = items
         .into_iter()
         .filter_map(|mut m| {
@@ -371,7 +371,7 @@ pub async fn save_micro_projects(
     let shared = app.state::<Shared>();
     let store = lock(&shared.store);
     let mut all = store
-        .setting::<std::collections::HashMap<String, Vec<MicroProject>>>(MICRO_PROJECTS_KEY)
+        .setting::<std::collections::BTreeMap<String, Vec<MicroProject>>>(MICRO_PROJECTS_KEY)
         .map_err(err)?
         .unwrap_or_default();
     if clean.is_empty() {
@@ -387,11 +387,11 @@ pub async fn save_micro_projects(
 #[tauri::command]
 pub async fn get_client_contracts(
     app: AppHandle,
-) -> CmdResult<std::collections::HashMap<String, tracky_core::budget::ClientContract>> {
+) -> CmdResult<std::collections::BTreeMap<String, tracky_core::budget::ClientContract>> {
     let shared = app.state::<Shared>();
     let store = lock(&shared.store);
     Ok(store
-        .setting::<std::collections::HashMap<String, tracky_core::budget::ClientContract>>(
+        .setting::<std::collections::BTreeMap<String, tracky_core::budget::ClientContract>>(
             CLIENT_CONTRACTS_KEY,
         )
         .map_err(err)?
@@ -405,11 +405,11 @@ pub async fn save_client_contract(
     app: AppHandle,
     client_id: String,
     contract: Option<tracky_core::budget::ClientContract>,
-) -> CmdResult<std::collections::HashMap<String, tracky_core::budget::ClientContract>> {
+) -> CmdResult<std::collections::BTreeMap<String, tracky_core::budget::ClientContract>> {
     let shared = app.state::<Shared>();
     let store = lock(&shared.store);
     let mut all = store
-        .setting::<std::collections::HashMap<String, tracky_core::budget::ClientContract>>(
+        .setting::<std::collections::BTreeMap<String, tracky_core::budget::ClientContract>>(
             CLIENT_CONTRACTS_KEY,
         )
         .map_err(err)?
@@ -470,12 +470,13 @@ pub async fn get_budget_year_report(app: AppHandle, year: i32) -> CmdResult<Budg
     let day_hours = store.timesheet_config().map_err(err)?.day_hours;
     let monthly_projects = store.monthly_project_totals(year).map_err(err)?;
     let earliest_session = store.earliest_session_date_in_year(year).map_err(err)?;
-    let earliest_date = sheet
-        .client_start_dates
-        .values()
-        .min()
-        .cloned()
-        .or(earliest_session);
+    let earliest_date = [
+        sheet.client_start_dates.values().min().cloned(),
+        earliest_session,
+    ]
+    .into_iter()
+    .flatten()
+    .min();
     Ok(BudgetYearReport {
         year,
         day_hours,
@@ -754,22 +755,14 @@ pub async fn save_plan(
         .collect::<CmdResult<Vec<_>>>()?;
     let shared = app.state::<Shared>();
     let store = lock(&shared.store);
-    // Yalnızca `assign` doluysa ham oturum anlık görüntüsü alınır: saf plan düzenlemesi ham
-    // kayda dokunmaz; tüm günü anlık görüntülemek başka Mac'ten gelen oturum düzenlemelerini
-    // ve gün içindeki diğer geri almaları bozardı.
-    let assign_span = ranges.iter().filter(|(a, b, _)| b > a).fold(
-        None::<(DateTime<Utc>, DateTime<Utc>)>,
-        |acc, (a, b, _)| {
-            Some(match acc {
-                Some((x, y)) => (x.min(*a), y.max(*b)),
-                None => (*a, *b),
-            })
-        },
-    );
-    let snap = match assign_span {
-        Some((a, b)) => Some(store.snapshot_range(a, b).map_err(err)?),
-        None => None,
-    };
+    // Her ayrık `assign` aralığı için ayrı anlık görüntü alınır: aradaki dokunulmayan
+    // oturumlar geri alma sırasında yanlışlıkla ezilmesin veya bloke olmasın.
+    let mut snaps = Vec::new();
+    for (a, b, _) in &ranges {
+        if b > a {
+            snaps.push(store.snapshot_range(*a, *b).map_err(err)?);
+        }
+    }
     let (previous, changed) = store
         .atomic(|s| {
             let previous = s.replace_plan(from, to, &blocks)?;
@@ -783,10 +776,7 @@ pub async fn save_plan(
         })
         .map_err(err)?;
     drop(store);
-    let mut ops = Vec::with_capacity(2);
-    if let Some(snap) = snap {
-        ops.push(UndoOp::Sessions(snap));
-    }
+    let mut ops: Vec<UndoOp> = snaps.into_iter().map(UndoOp::Sessions).collect();
     ops.push(UndoOp::Plan {
         from,
         to,
@@ -808,13 +798,15 @@ pub async fn assign_plan_blocks_project(
 ) -> CmdResult<usize> {
     let shared = app.state::<Shared>();
     let moved = lock(&shared.store)
-        .assign_plan_blocks_project(&block_ids, &project_id)
+        .assign_plan_blocks_project_tracked(&block_ids, &project_id)
         .map_err(err)?;
-    if moved > 0 {
+    let count = moved.len();
+    if count > 0 {
+        let _ = record(&app, vec![UndoOp::PlanBlockProjects { blocks: moved }]);
         let _ = app.state::<crate::Worker>().tx.send(Command::Refresh);
         let _ = app.emit("changed", ());
     }
-    Ok(moved)
+    Ok(count)
 }
 
 /// Takvim bloğunu projeye atar; `None` kurallara döndürür. Bloklar birleşmez: aynı projeye

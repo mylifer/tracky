@@ -327,4 +327,15 @@ describe("kurallar", () => {
     const next = withAssigned(stored, at("09:15"), at("09:30"), "p", DAY, at("24:00"));
     expect(show(next)).toEqual(["09:00–09:10 p", "09:10–09:15 q", "09:15–09:30 p"]);
   });
+
+  it("withAssigned gives unique ids to split pieces and resize handles overlapping neighbors safely", () => {
+    const splitRes = withAssigned([b("orig", "09:00", "11:00", "q")], at("09:30"), at("10:00"), "p", DAY, at("24:00"));
+    expect(new Set(splitRes.map((x) => x.id)).size).toBe(splitRes.length);
+
+    // Çakışan iki bloktan ikincisinin başı çekilince bitişin ötesine geçip negatif süreli blok oluşmamalı.
+    const overlapping = [b("long", "09:00", "11:00", "p"), b("inner", "09:30", "10:00", "q")];
+    const resized = resize(overlapping, "inner", "start", at("09:15"), NOW);
+    const inner = resized.find((x) => x.id === "inner")!;
+    expect(inner.end).toBeGreaterThan(inner.start);
+  });
 });

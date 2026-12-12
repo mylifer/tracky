@@ -59,6 +59,19 @@ const WEEKDAYS_TR: Record<string, { jsDay: number; label: string }> = {
 
 const QUESTION_WORDS = ["kac", "sure", "butce", "fatura", "gelir", "kdv", "en cok", "kalan"];
 
+function isProjectWordToken(foldedTok: string, projWords: Set<string>): boolean {
+  const cleaned = foldedTok.replace(/[.,;:!?'"()]+$/g, "");
+  if (projWords.has(cleaned)) return true;
+  const stem = cleaned.split(/['’]/)[0];
+  if (stem && projWords.has(stem)) return true;
+  for (const pw of projWords) {
+    if (pw.length >= 3 && cleaned.startsWith(pw) && /^[a-z]{1,4}$/.test(cleaned.slice(pw.length))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function formatMinutes(min: number): string {
   const h = Math.floor(min / 60);
   const m = min % 60;
@@ -240,7 +253,7 @@ export function parseSmartAction(
             i += 1;
             continue;
           }
-          if (projWords.has(ft.replace(/[.,;:!?'"()]+$/g, ""))) continue;
+          if (isProjectWordToken(ft, projWords)) continue;
           if (/^(ekle|planla|plan|blogu|blok|olustur|yaz|kaydet)$/.test(ft)) continue;
           kept.push(tok);
         }
@@ -297,7 +310,7 @@ export function parseSmartAction(
             i += 1;
             continue;
           }
-          if (projWords.has(ft.replace(/[.,;:!?'"()]+$/g, ""))) continue;
+          if (isProjectWordToken(ft, projWords)) continue;
           if (/^(ekle|planla|plan|blogu|blok|olustur|yaz|kaydet)$/.test(ft)) continue;
           kept.push(tok);
         }
@@ -345,7 +358,7 @@ export function parseSmartAction(
               i += 2;
               continue;
             }
-            if (projWords.has(ft.replace(/[.,;:!?'"()]+$/g, ""))) continue;
+            if (isProjectWordToken(ft, projWords)) continue;
             if (/^(ekle|planla|plan|blogu|blok|olustur|yaz|kaydet)$/.test(ft)) continue;
             kept.push(tok);
           }

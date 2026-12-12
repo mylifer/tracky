@@ -8,8 +8,8 @@ import { TagEditor, type Run } from "../../components/TagEditor";
 import { ErrorText } from "../../components/settings";
 import { Button } from "../../components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "../../components/ui/tabs";
-import { budgetRatio, formatDays, weeksLeft } from "../../lib/budget";
-import { addDays, formatDate, isoDate, parseIsoDate, startOfWeek, today } from "../../lib/dates";
+import { budgetRatio, formatDays, monthlyPace, weeksLeft } from "../../lib/budget";
+import { addDays, daysBetween, formatDate, isoDate, parseIsoDate, startOfWeek, today } from "../../lib/dates";
 import { friendlyError, useChanged } from "../../lib/feedback";
 import TrendCard from "../../components/TrendCard";
 import { formatMain, periodWord, WEEKS, type Insights, type Period } from "../../lib/insights";
@@ -275,25 +275,53 @@ function Overview({
         </ChartCard>
       </div>
 
-      {budget && (
-        <ChartCard title="Bütçe tahmini" note="Adam-gün · kesikli çizgi son 4 haftanın hızı">
-          <BurnChart
-            periods={data.periods}
-            weekly={weekly}
-            usedSeconds={budget.usedSeconds}
-            budgetSeconds={budget.budgetSeconds}
-            dayHours={dayHours}
-            color={color}
-          />
-          <p className="mt-1.5 text-[11px] text-muted-foreground">
-            {budget.usedSeconds >= budget.budgetSeconds
-              ? `Bütçe ${formatDays(budget.usedSeconds - budget.budgetSeconds, dayHours)} adam-gün aşıldı.`
-              : left === null
-                ? "Son 4 haftada süre yok; bitiş tahmin edilemiyor."
-                : `Bu hızla bütçe ~${Math.max(1, Math.round(left))} haftada, ${finishDate(addDays(today(), Math.round(left * 7)))} civarında doluyor.`}
-          </p>
-        </ChartCard>
-      )}
+      {budget &&
+        (budget.period === "monthly" ? (
+          (() => {
+            const usedAg = budget.usedSeconds / ((dayHours || 8) * 3600);
+            const budgetAg = budget.budgetSeconds / ((dayHours || 8) * 3600);
+            const pace = monthlyPace(usedAg, budgetAg);
+            const ratio = budgetRatio(budget);
+            return (
+              <ChartCard title="Aylık bütçe temposu" note="Bu ay · adam-gün">
+                <div className="space-y-2">
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+                    <div
+                      className="bar-grow-x h-full rounded-full transition-[width] duration-500 ease-[var(--ease-out-expo)]"
+                      style={{
+                        width: `${Math.min(100, Math.max(ratio > 0 ? 3 : 0, ratio * 100))}%`,
+                        background: ratio >= 1 ? "var(--destructive)" : color,
+                      }}
+                    />
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    {pace
+                      ? pace.message
+                      : `${formatDays(budget.usedSeconds, dayHours)} / ${formatDays(budget.budgetSeconds, dayHours)} adam-gün`}
+                  </p>
+                </div>
+              </ChartCard>
+            );
+          })()
+        ) : (
+          <ChartCard title="Bütçe tahmini" note="Adam-gün · kesikli çizgi son 4 haftanın hızı">
+            <BurnChart
+              periods={data.periods}
+              weekly={weekly}
+              usedSeconds={budget.usedSeconds}
+              budgetSeconds={budget.budgetSeconds}
+              dayHours={dayHours}
+              color={color}
+            />
+            <p className="mt-1.5 text-[11px] text-muted-foreground">
+              {budget.usedSeconds >= budget.budgetSeconds
+                ? `Bütçe ${formatDays(budget.usedSeconds - budget.budgetSeconds, dayHours)} adam-gün aşıldı.`
+                : left === null
+                  ? "Son 4 haftada süre yok; bitiş tahmin edilemiyor."
+                  : `Bu hızla bütçe ~${Math.max(1, Math.round(left))} haftada, ${finishDate(addDays(today(), Math.round(left * 7)))} civarında doluyor.`}
+            </p>
+          </ChartCard>
+        ))}
     </div>
   );
 }
@@ -305,7 +333,7 @@ const dayFmt = new Intl.DateTimeFormat("tr-TR", { day: "numeric", month: "long" 
 function DaySummary({ start, days }: { start: Date; days: number[] }) {
   const worked = days.filter((v) => v > 0);
   if (worked.length === 0) return <p className="text-xs text-muted-foreground">Son 26 haftada kayıt yok.</p>;
-  const elapsed = Math.min(days.length, Math.round((today().getTime() - start.getTime()) / 86_400_000) + 1);
+  const elapsed = Math.min(days.length, Math.max(1, daysBetween(start, today()) + 1));
   const best = days.indexOf(Math.max(...days));
   const byWeekday = [0, 1, 2, 3, 4, 5, 6].map((w) => days.filter((_, i) => i % 7 === w).reduce((a, b) => a + b, 0));
   const busiest = byWeekday.indexOf(Math.max(...byWeekday));

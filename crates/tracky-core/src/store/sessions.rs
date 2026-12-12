@@ -235,7 +235,7 @@ impl Store {
         }
         let (apps, titles) = scope_params(scope)?;
         let tx = self.savepoint()?;
-        self.split_at(from, to)?;
+        self.split_at_in(from, to, scope)?;
         let n = self.conn.execute(
             &format!(
                 "UPDATE sessions SET category_id = ?3, state_at = MAX(COALESCE(state_at, 0) + 1, ?4),
@@ -276,7 +276,7 @@ impl Store {
         }
         let (apps, titles) = scope_params(scope)?;
         let tx = self.savepoint()?;
-        self.split_at(from, to)?;
+        self.split_at_in(from, to, scope)?;
         let n = self.conn.execute(
             &format!(
                 "UPDATE sessions SET project_id = ?3, state_at = MAX(COALESCE(state_at, 0) + 1, ?4),
@@ -287,7 +287,7 @@ impl Store {
             ),
             params![ms(from), ms(to), project_id, ms(Utc::now()), apps, titles],
         )?;
-        // Raporda bilerek atanan süre, projenin silinmiş satırında kalsa da yeniden önerilir.
+        // Raporda bilerek atanan süre (aynı projeye yeniden atansa da) silinmiş satırdan geri gelir.
         if let Some(id) = project_id.filter(|id| *id != crate::classify::NO_PROJECT) {
             self.forget_dismissed(id, from, to)?;
         }
@@ -392,7 +392,7 @@ impl Store {
     ) -> Result<usize> {
         let (apps, titles) = scope_params(scope)?;
         let tx = self.savepoint()?;
-        self.split_at(from, to)?;
+        self.split_at_in(from, to, scope)?;
         let n = self.conn.execute(
             &format!(
                 "UPDATE sessions SET deleted_at = ?3, state_at = MAX(COALESCE(state_at, 0) + 1, ?3),
@@ -529,7 +529,7 @@ impl Store {
         let classifier = Classifier::new(&self.tags()?, &self.rules()?);
         let mut by_project: HashMap<String, i64> = HashMap::new();
         for &(from, to) in ranges.iter().filter(|(a, b)| b > a) {
-            for s in self.sessions_between(from, to)? {
+            for s in self.merged_sessions_between(from, to)? {
                 if !s.counts_as_work() {
                     continue;
                 }
@@ -586,21 +586,34 @@ impl Store {
     /// kesişen her oturum tamamen aralığın içindedir. Asıl kimlik en son parçada
     /// kalır: süren oturumu takip eden motor doğru satırı uzatmaya devam eder.
     fn split_at(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<()> {
+        self.split_at_in(from, to, None)
+    }
+
+    fn split_at_in(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        scope: Option<&EditScope>,
+    ) -> Result<()> {
         // Boş aralık sıfır uzunlukta parça, ters aralık ham bir CHECK hatası üretirdi.
         if to <= from {
             return Err(StoreError::Invalid(
                 "aralığın sonu başlangıcından sonra olmalı".into(),
             ));
         }
+        let (apps, titles) = scope_params(scope)?;
         let (from, to, now) = (ms(from), ms(to), ms(Utc::now()));
         let partial: Vec<(String, i64, i64)> = self
             .conn
             .prepare(&format!(
                 "SELECT id, started_at, ended_at FROM sessions
                  WHERE deleted_at IS NULL AND {OVERLAPS}
-                   AND (started_at < ?1 OR ended_at > ?2)"
+                   AND (started_at < ?1 OR ended_at > ?2) AND {scope}",
+                scope = in_scope(3)
             ))?
-            .query_map(params![from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .query_map(params![from, to, apps, titles], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
             .collect::<rusqlite::Result<_>>()?;
         for (id, start, end) in partial {
             let mut parts = Vec::new();
@@ -695,14 +708,22 @@ impl Store {
             passive: false,
         };
         self.upsert_session(&session)?;
+        let now_ms = ms(Utc::now());
         self.conn.execute(
-            "UPDATE sessions SET category_id = ?2, project_id = ?3 WHERE id = ?1",
+            "UPDATE sessions SET category_id = ?2, project_id = ?3,
+                 state_at = CASE WHEN ?2 IS NOT NULL OR ?3 IS NOT NULL THEN MAX(COALESCE(state_at, 0) + 1, ?4) ELSE state_at END,
+                 updated_at = MAX(?4, updated_at + 1)
+             WHERE id = ?1",
             params![
                 session.id.to_string(),
                 session.category_id,
-                session.project_id
+                session.project_id,
+                now_ms
             ],
         )?;
+        if let Some(id) = project_id.filter(|id| *id != crate::classify::NO_PROJECT) {
+            self.forget_dismissed(id, from, to)?;
+        }
         tx.commit()?;
         Ok(session)
     }

@@ -80,9 +80,10 @@ async function fetchTrendsSnapshot(weeks: number, fetchVersion: number): Promise
     api.goals(),
     api.budgets().catch(() => null),
   ]);
+  const periods = rawTrends.periods.length >= expectedPeriods.length ? rawTrends.periods : expectedPeriods;
   const d: TrendsData = sheetMap
-    ? { ...rawTrends, projects: [...sheetMap].map(([id, seconds]) => ({ id, seconds })) }
-    : rawTrends;
+    ? { ...rawTrends, periods, projects: [...sheetMap].map(([id, seconds]) => ({ id, seconds })) }
+    : { ...rawTrends, periods };
   const nextTargets = new Map((g.projectGoals ?? []).map((x) => [x.projectId, x.minutes * 60]));
   const nextTags = new Map(t.tags.map((x) => [x.id, x]));
   const first = new Map<string, string>();
@@ -170,6 +171,7 @@ export default function Trends({
       setClients(cached.clients);
       setLinks(cached.links);
       setSheet(cached.sheet);
+      setError(null);
       if (cached.version === trendsVersion && Date.now() - cached.at < TRENDS_FRESH_MS) return;
     }
 
@@ -236,6 +238,7 @@ export default function Trends({
       setRhythmWeeks(weeks);
       setRhythmMeetings(cached.meetings);
       setContracts(cached.contracts);
+      setError(null);
       if (cached.version === trendsVersion && Date.now() - cached.at < TRENDS_FRESH_MS) return;
     }
     let live = true;
@@ -426,7 +429,7 @@ export default function Trends({
               <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)_88px_88px] items-end gap-3 px-4 text-[11px] text-muted-foreground">
                 <span>{shownKind === "projects" ? "Proje" : "Kategori"}</span>
                 <span className="flex justify-between tabular">
-                  <span>{formatDate(new Date(data.periods[0]))}</span>
+                  <span>{data.periods.length > 0 ? formatDate(new Date(data.periods[0])) : ""}</span>
                   <span>bu hafta</span>
                 </span>
                 <span className="text-right">Bu hafta</span>

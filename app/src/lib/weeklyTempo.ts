@@ -162,7 +162,7 @@ export function computeWeeklyTempo(
   }
 
   const insights: string[] = [];
-  if (progress < 0.98 && currentSeconds > 0) {
+  if (progress >= 0.2 && progress < 0.98 && currentSeconds > 0) {
     insights.push(
       `Bu tempoyla haftayı ~${fmt(projectedSeconds, asHours)} ile kapatacaksın (ort. ${fmt(averageSeconds, asHours)})`,
     );

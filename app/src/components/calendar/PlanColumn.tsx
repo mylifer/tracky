@@ -59,6 +59,7 @@ function cutOut(list: Slot[], spans: { start: number; end: number }[]): Slot[] {
 
 /** Geri alınan plan kayıtlarında localStorage'daki öneri/gizlenen toplantı durumunu geri yükler. */
 const PLAN_UNDO_SIDECAR = new Map<number, { day: string; stored: Slot[]; dismissed: string[] }>();
+const PLAN_SIDECAR_RESTORED = "kum:plan-sidecar-restored";
 
 function writeStored<T>(key: string, value: T) {
   try {
@@ -66,6 +67,18 @@ function writeStored<T>(key: string, value: T) {
   } catch {
     /* depolama kapalıysa yalnızca bu oturumda */
   }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener(UNDONE, (e: Event) => {
+    const id = (e as CustomEvent<number>).detail;
+    const snap = PLAN_UNDO_SIDECAR.get(id);
+    if (!snap) return;
+    PLAN_UNDO_SIDECAR.delete(id);
+    writeStored(`kum.plan.suggestions.${snap.day}`, snap.stored);
+    writeStored(`kum.plan.dismissedMeetings.${snap.day}`, snap.dismissed);
+    window.dispatchEvent(new CustomEvent(PLAN_SIDECAR_RESTORED, { detail: snap }));
+  });
 }
 
 /** Bu cihazda saklanan liste (günün önerileri, silinen etkinlik önerileri); gün değişimine dayanıklı. */
@@ -129,6 +142,14 @@ export function usePlan(from: Date, windows: WindowSpan[], meetings: CalendarMee
   const dismissedKey = `kum.plan.dismissedMeetings.${day}`;
   const [stored, setStored] = useStored<Slot[]>(storedKey, []);
   const [dismissed, setDismissed] = useStored<string[]>(dismissedKey, []);
+  const confirmedRef = useRef(confirmed);
+  confirmedRef.current = confirmed;
+  const meetingsRef = useRef(meetings);
+  meetingsRef.current = meetings;
+  const storedRef = useRef(stored);
+  storedRef.current = stored;
+  const dismissedRef = useRef(dismissed);
+  dismissedRef.current = dismissed;
   const [suggesting, setSuggesting] = useState(false);
   const [prevStored, setPrevStored] = useState<{ stored: Slot[]; dismissed: string[] } | null>(null);
   useEffect(() => {
@@ -158,16 +179,14 @@ export function usePlan(from: Date, windows: WindowSpan[], meetings: CalendarMee
   // Plan onayı geri alınınca gizlenen toplantı ve bilgisayar önerileri de geri gelir.
   useEffect(() => {
     if (!enabled) return;
-    const onUndone = (e: Event) => {
-      const id = (e as CustomEvent<number>).detail;
-      const snap = PLAN_UNDO_SIDECAR.get(id);
-      if (!snap) return;
-      PLAN_UNDO_SIDECAR.delete(id);
+    const onRestored = (e: Event) => {
+      const snap = (e as CustomEvent<{ day: string; stored: Slot[]; dismissed: string[] }>).detail;
+      if (snap.day !== dayRef.current) return;
       setStored(snap.stored, `kum.plan.suggestions.${snap.day}`);
       setDismissed(snap.dismissed, `kum.plan.dismissedMeetings.${snap.day}`);
     };
-    window.addEventListener(UNDONE, onUndone);
-    return () => window.removeEventListener(UNDONE, onUndone);
+    window.addEventListener(PLAN_SIDECAR_RESTORED, onRestored);
+    return () => window.removeEventListener(PLAN_SIDECAR_RESTORED, onRestored);
   }, [enabled, setStored, setDismissed]);
 
   const meetingDrafts = useMemo(
@@ -257,7 +276,7 @@ export function usePlan(from: Date, windows: WindowSpan[], meetings: CalendarMee
   /** Öneriyi siler (V3): bilgisayar önerisi "Öner"e yeniden basılana dek, etkinlik o gün gelmez. */
   const dismiss = (d: Slot) => {
     if (d.meeting) setDismissed((prev) => [...prev, d.meeting!]);
-    else setStored(cutOut(stored, [d]));
+    else setStored((prev) => cutOut(prev, [d]));
   };
 
   /**
@@ -269,8 +288,6 @@ export function usePlan(from: Date, windows: WindowSpan[], meetings: CalendarMee
     const origDay = day;
     const origStoredKey = `kum.plan.suggestions.${origDay}`;
     const origDismissedKey = `kum.plan.dismissedMeetings.${origDay}`;
-    const before = stored;
-    const beforeDismissed = dismissed;
     setSuggesting(true);
     try {
       const [examples, allMicro, taxonomy] = await Promise.all([
@@ -279,6 +296,10 @@ export function usePlan(from: Date, windows: WindowSpan[], meetings: CalendarMee
         api.taxonomy().catch(() => null),
       ]);
       if (dayRef.current !== origDay) return;
+      const curConfirmed = confirmedRef.current;
+      if (!curConfirmed) return;
+      const before = storedRef.current;
+      const beforeDismissed = dismissedRef.current;
       const projectNames = new Map<string, string>();
       for (const t of taxonomy?.tags ?? []) {
         if (t.kind === "project") projectNames.set(t.id, t.name);
@@ -293,7 +314,7 @@ export function usePlan(from: Date, windows: WindowSpan[], meetings: CalendarMee
         return hit ? { projectId: hit.projectId, note: hit.microName } : null;
       });
       // Boş saatlere denk gelen, daha önce gizlenmiş katılınan/aktif takvim etkinliklerini de geri getir.
-      const freshMeetings = meetingSlots(meetings ?? [], dayStart, dayEnd, confirmed, new Set());
+      const freshMeetings = meetingSlots(meetingsRef.current ?? [], dayStart, dayEnd, curConfirmed, new Set());
       const restoredKeys = new Set(freshMeetings.map((m) => m.meeting).filter((k): k is string => !!k));
       const restoredCount = beforeDismissed.filter((k) => restoredKeys.has(k)).length;
       if (restoredCount > 0) {
@@ -302,7 +323,7 @@ export function usePlan(from: Date, windows: WindowSpan[], meetings: CalendarMee
           origDismissedKey,
         );
       }
-      const list = draftSlots(labeled, dayStart, dayEnd, Date.now(), [...confirmed, ...freshMeetings], {
+      const list = draftSlots(labeled, dayStart, dayEnd, Date.now(), [...curConfirmed, ...freshMeetings], {
         ...PLAN_DEFAULTS,
         names,
       });

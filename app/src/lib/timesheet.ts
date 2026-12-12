@@ -1,5 +1,6 @@
 import type { EntryView, FileRow, TimesheetDay, TimesheetEntry } from "../api";
 import { isoDate, parseIsoDate } from "./dates";
+import { fold } from "./search";
 
 /**
  * Zaman çizelgesi denetimleri: dönemi kapatmadan (göndermeden) önce bakılacaklar, satır seçimi
@@ -298,7 +299,8 @@ export function summarizeDay(
 
 /** Birimin rengi: listedeki sırasına göre paletten (birimin kendi rengi yok). */
 export function divisionColor(divisions: string[], division: string): string {
-  const i = divisions.findIndex((d) => d.toLocaleLowerCase("tr") === division.toLocaleLowerCase("tr"));
+  const needle = fold(division);
+  const i = divisions.findIndex((d) => fold(d) === needle);
   return i < 0 ? "var(--c0)" : `var(--c${(i % 8) + 1})`;
 }
 

@@ -1,4 +1,5 @@
 import type { WindowSpan } from "../api";
+import { fold } from "./search";
 
 /**
  * Öneri modeli (docs/gun-plani.md kural 3a): kullanıcının geçmişte onayladığı bloklardan
@@ -24,13 +25,12 @@ const unlabel = (k: string): Guess => {
   return { projectId, note };
 };
 
-/** Başlığın anlamlı kelimeleri (küçük harf, en az 3 harf, sayılar hariç). */
+/** Başlığın anlamlı kelimeleri (Türkçe katlanmış, en az 3 harf, sayılar hariç). */
 export function words(title: string): string[] {
   return [
     ...new Set(
-      title
-        .toLocaleLowerCase("tr-TR")
-        .split(/[^\p{L}\p{N}]+/u)
+      fold(title)
+        .split(/[^a-z0-9]+/)
         .filter((w) => w.length >= 3 && !/^\d+$/.test(w)),
     ),
   ];
