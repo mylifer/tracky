@@ -22,7 +22,7 @@ import { Button } from "../components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { addDays, formatDate, isoDate, today } from "../lib/dates";
 import { UNCATEGORIZED, clientColor, tagColor } from "../lib/tags";
-import { budgetRatio, budgetState, burnDown, formatDays, monthlyPace, weeksLeft } from "../lib/budget";
+import { budgetRatio, budgetState, burnDown, formatDays, isMonthlyBudget, monthlyPace, weeksLeft } from "../lib/budget";
 import { cn } from "../lib/utils";
 import { CHANGED, friendlyError, useChanged } from "../lib/feedback";
 import { useLatest } from "../lib/latest";
@@ -187,9 +187,10 @@ export default function Trends({
     ]).then(
       ([rawTrends, sheetMap, t, g, b]) => {
         if (!live) return;
+        const periods = rawTrends.periods.length >= expectedPeriods.length ? rawTrends.periods : expectedPeriods;
         const d: TrendsData = sheetMap
-          ? { ...rawTrends, projects: [...sheetMap].map(([id, seconds]) => ({ id, seconds })) }
-          : rawTrends;
+          ? { ...rawTrends, periods, projects: [...sheetMap].map(([id, seconds]) => ({ id, seconds })) }
+          : { ...rawTrends, periods };
         const nextTargets = new Map((g.projectGoals ?? []).map((x) => [x.projectId, x.minutes * 60]));
         const nextTags = new Map(t.tags.map((x) => [x.id, x]));
         const first = new Map<string, string>();
@@ -528,6 +529,7 @@ function Row({
         {seconds.map((v, i) => (
           <span
             key={i}
+            role="img"
             className="flex h-full min-w-0 flex-1 items-end"
             onMouseEnter={() => setHover(i)}
             aria-label={`${weekLabel(i)}: ${format(v)}`}
@@ -652,7 +654,7 @@ function BurnRow({
 }) {
   const [hover, setHover] = useState<number | null>(null);
   const [simPace, setSimPace] = useState<number | null>(null);
-  const isMonthly = usage.period === "monthly";
+  const isMonthly = isMonthlyBudget(usage);
   const ratio = budgetRatio(usage);
   const remaining = usage.budgetSeconds - usage.usedSeconds;
   const days = (v: number) => formatDays(Math.abs(v), dayHours);
@@ -769,6 +771,7 @@ function BurnRow({
             {points.map((v, i) => (
               <span
                 key={i}
+                role="img"
                 className="h-full flex-1"
                 onMouseEnter={() => setHover(i)}
                 aria-label={`${pointLabel(i)}: ${status(v)}`}

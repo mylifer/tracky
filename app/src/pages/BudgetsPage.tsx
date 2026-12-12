@@ -26,8 +26,9 @@ import { Stat } from "../components/charts";
 import { ErrorText } from "../components/settings";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
-import { monthlyPace } from "../lib/budget";
+import { isTotalContract, monthlyPace } from "../lib/budget";
 import { CHANGED, friendlyError, notifyChanged, toast, useChanged } from "../lib/feedback";
+import { contractMonthlyGross, formatCurrency } from "../lib/money";
 import { clientColor, tagColor } from "../lib/tags";
 import { cn } from "../lib/utils";
 
@@ -47,7 +48,6 @@ const MONTHS_FULL = [
 ] as const;
 
 const MONTHS_SHORT = ["Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara"] as const;
-const WEEKS_PER_MONTH = 4.33;
 
 function round1(n: number): number {
   return Math.round(n * 10) / 10;
@@ -69,26 +69,6 @@ function monthOfIso(iso: string | null | undefined): number | null {
   if (!iso) return null;
   const m = Number(iso.split("-")[1]);
   return m >= 1 && m <= 12 ? m - 1 : null;
-}
-
-function fmtMoney(amount: number, currency: string): string {
-  try {
-    return new Intl.NumberFormat("tr-TR", {
-      style: "currency",
-      currency,
-      maximumFractionDigits: 0,
-    }).format(amount);
-  } catch {
-    return `${Math.round(amount).toLocaleString("tr-TR")} ${currency}`;
-  }
-}
-
-function monthlyGrossOf(c: ClientContract | undefined): number {
-  if (!c || c.period === "total") return 0;
-  const days = c.totalDays ?? (c.weeklyDays ? round1(c.weeklyDays * WEEKS_PER_MONTH) : null);
-  const base = c.monthlyInvoice ?? (c.dailyRate && days ? c.dailyRate * days : 0);
-  const extras = (c.extraItems ?? []).reduce((s, it) => s + (it.amount || 0), 0);
-  return (base + extras) * (1 + (c.vatRate ?? 20) / 100);
 }
 
 /** Sade durum metni: açık Türkçe ("0,5 ag aşıldı" / "1,5 ag kaldı" / "Tam"). */
@@ -205,9 +185,9 @@ export default function BudgetsPage({
     return clients
       .map((client: Client) => {
         const contract = contracts[client.id];
-        const isTotalContract = contract?.period === "total";
+        const isTotal = isTotalContract(contract);
         const budgetDays = client.budgetDays ?? contract?.totalDays ?? 0;
-        const monthlyBudget = isTotalContract ? 0 : budgetDays;
+        const monthlyBudget = isTotal ? 0 : budgetDays;
         const linked = projects.filter((p) => projectClients[p.id] === client.id);
         const sheetArr = activeReport.sheetClients[client.id];
 
@@ -225,8 +205,8 @@ export default function BudgetsPage({
         const start = Math.min(clientStartMonth, endMonth);
         const activeMonths = Array.from({ length: endMonth - start + 1 }, (_, i) => start + i);
         const periodUsed = activeMonths.reduce((s, m) => s + monthlyUsed[m], 0);
-        const periodBudget = isTotalContract ? budgetDays : monthlyBudget * activeMonths.length;
-        const gross = monthlyGrossOf(contract);
+        const periodBudget = isTotal ? budgetDays : monthlyBudget * activeMonths.length;
+        const gross = contractMonthlyGross(contract);
         const currency = contract?.currency || "TRY";
 
         // Tek projeli müşteride Google Sheet saatleri doğrudan o projeye yansıtılır.
@@ -624,11 +604,13 @@ export default function BudgetsPage({
             <Stat
               label="Aylık fatura (KDV dahil)"
               value={
-                invoiceEntries.length > 0 ? invoiceEntries.map(([cur, amt]) => fmtMoney(amt, cur)).join(" + ") : "—"
+                invoiceEntries.length > 0
+                  ? invoiceEntries.map(([cur, amt]) => formatCurrency(amt, cur)).join(" + ")
+                  : "—"
               }
               hint={
                 invoiceEntries.length > 0
-                  ? `Yıllık: ${invoiceEntries.map(([cur, amt]) => fmtMoney(amt * 12, cur)).join(" + ")}`
+                  ? `Yıllık: ${invoiceEntries.map(([cur, amt]) => formatCurrency(amt * 12, cur)).join(" + ")}`
                   : "Müşteriler'den fatura gir"
               }
             />

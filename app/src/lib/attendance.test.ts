@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { Attendance, CalendarMeeting, Meeting } from "../api";
-import { attendanceLine, blockMeeting, isAdjusted, isSkipped } from "./attendance";
+import {
+  attendanceLine,
+  blockMeeting,
+  effectiveMeetingBounds,
+  isAdjusted,
+  isSkipped,
+  meetingPeakOverlapSeconds,
+} from "./attendance";
 
 const at = (h: number, m = 0) => new Date(2026, 9, 5, h, m).toISOString();
 const meeting: Meeting = {
@@ -78,5 +85,18 @@ describe("blockMeeting", () => {
     expect(blockMeeting([early], ms(10, 30), ms(11, 30))).toBeNull();
     const other = cal({ uid: "b", subject: "Demo", start: at(10, 30), end: at(12), attendance: null });
     expect(blockMeeting([cal(), other], ms(10), ms(12))?.subject).toBe("Demo");
+  });
+
+  it("effectiveMeetingBounds uses attendance span, clips to now, and skips all-day events", () => {
+    const early = cal({ attendance: { ...base, start: at(10, 15), end: at(10, 45) } });
+    expect(effectiveMeetingBounds(early)?.seconds).toBe(1800);
+    // Devam eden toplantı nowMs ile kırpılır.
+    expect(effectiveMeetingBounds(cal(), ms(10, 20))?.seconds).toBe(1200);
+    // 8 saatten uzun tüm-gün etkinlik elenir.
+    const allDay = cal({ start: at(0), end: at(23), attendance: null });
+    expect(effectiveMeetingBounds(allDay)).toBeNull();
+    // Çok saatli toplantı saat sınırlarından bölünerek zirve saat çakışmasını hesaplar.
+    const overlap = meetingPeakOverlapSeconds(ms(9, 30), ms(11, 15), new Set([10]));
+    expect(overlap).toBe(3600);
   });
 });

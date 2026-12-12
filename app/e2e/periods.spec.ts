@@ -9,18 +9,29 @@ for (const name of ["Projeler", "Müşteriler"]) {
     await page.getByRole("tab", { name: "Geçen ay" }).click();
     await expect(page.getByRole("tab", { name: "Geçen ay" })).toHaveAttribute("aria-selected", "true");
     // Geçen ay (Eylül) ve önceki ay (Ağustos).
-    await expect.poll(reports).toBeGreaterThan(before);
+    await expect.poll(reports).toBeGreaterThanOrEqual(before + 2);
     const calls = await app.calls("get_report");
     expect(calls.slice(-2).map((c) => (c.args as { start: string }).start)).toEqual(["2026-09-01", "2026-08-01"]);
-    // Ana sayı (çizelge saati) seçilen dönemden ve önceki dönemden okunur: Ağustos ve Eylül.
+    // Ana sayı (çizelge saati) seçilen dönemden ve önceki dönemden okunur: Ağustos ve Eylül
+    // tek toplu timesheet_rows isteği içinde (veya ayrı ayrı) kapsanır.
+    const covers = (calls: { start: string; days: number }[], day: string) =>
+      calls.some(({ start, days }) => {
+        const s = new Date(`${start}T00:00:00Z`).getTime();
+        const e = s + days * 86_400_000;
+        const t = new Date(`${day}T00:00:00Z`).getTime();
+        return t >= s && t < e;
+      });
     await expect
-      .poll(async () => (await app.calls("timesheet_rows")).map((c) => c.args as { start: string; days: number }))
-      .toEqual(
-        expect.arrayContaining([
-          { start: "2026-08-01", days: 31 },
-          { start: "2026-09-01", days: 30 },
-        ]),
-      );
+      .poll(async () => {
+        const tsCalls = (await app.calls("timesheet_rows")).map((c) => c.args as { start: string; days: number });
+        return (
+          covers(tsCalls, "2026-08-01") &&
+          covers(tsCalls, "2026-08-31") &&
+          covers(tsCalls, "2026-09-01") &&
+          covers(tsCalls, "2026-09-30")
+        );
+      })
+      .toBe(true);
 
     before = await reports();
     await page.getByRole("button", { name: "Özel" }).click();
@@ -32,7 +43,7 @@ for (const name of ["Projeler", "Müşteriler"]) {
     await expect(cal).toHaveCount(0);
     await expect(page.getByRole("button", { name: "1 Eki – 6 Eki" })).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByRole("tablist", { name: "Dönem" }).getByRole("tab", { selected: true })).toHaveCount(0);
-    await expect.poll(reports).toBeGreaterThan(before);
+    await expect.poll(reports).toBeGreaterThanOrEqual(before + 2);
     const last = (await app.calls("get_report")).slice(-2).map((c) => c.args as { start: string; days: number });
     expect(last.map((a) => [a.start, a.days])).toEqual([
       ["2026-10-01", 6],

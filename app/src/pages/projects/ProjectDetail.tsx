@@ -8,7 +8,7 @@ import { TagEditor, type Run } from "../../components/TagEditor";
 import { ErrorText } from "../../components/settings";
 import { Button } from "../../components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "../../components/ui/tabs";
-import { budgetRatio, formatDays, monthlyPace, weeksLeft } from "../../lib/budget";
+import { budgetRatio, formatDays, isMonthlyBudget, monthlyPace, weeksLeft } from "../../lib/budget";
 import { addDays, daysBetween, formatDate, isoDate, parseIsoDate, startOfWeek, today } from "../../lib/dates";
 import { friendlyError, useChanged } from "../../lib/feedback";
 import TrendCard from "../../components/TrendCard";
@@ -276,7 +276,7 @@ function Overview({
       </div>
 
       {budget &&
-        (budget.period === "monthly" ? (
+        (isMonthlyBudget(budget) ? (
           (() => {
             const usedAg = budget.usedSeconds / ((dayHours || 8) * 3600);
             const budgetAg = budget.budgetSeconds / ((dayHours || 8) * 3600);

@@ -36,6 +36,48 @@ export function attendanceLine(m: Meeting, a: Attendance | null | undefined): st
   return line.charAt(0).toUpperCase() + line.slice(1);
 }
 
+/** Tek bir toplantı için geçerli üst süre sınırı (tüm günlük/hatalı etkinlikler hariç tutulur). */
+export const MAX_MEETING_SECONDS = 8 * 3600;
+
+/**
+ * Toplantının gerçekleşen (katılım düzeltmesi uygulanmış ve isteğe bağlı `nowMs` ile kırpılmış)
+ * zaman aralığını ve süresini döndürür. Yoksayılan, katılınmayan, başlamamış ya da 8 saatten
+ * uzun tüm-gün etkinlikleri için `null`.
+ */
+export function effectiveMeetingBounds(
+  m: Pick<CalendarMeeting, "start" | "end" | "ignored" | "attendance">,
+  nowMs?: number,
+): { startMs: number; endMs: number; seconds: number } | null {
+  if (m.ignored || isSkipped(m.attendance)) return null;
+  const startMs = Date.parse(m.attendance?.start ?? m.start);
+  const rawEndMs = Date.parse(m.attendance?.end ?? m.end);
+  if (!Number.isFinite(startMs) || !Number.isFinite(rawEndMs)) return null;
+  const endMs = nowMs !== undefined ? Math.min(rawEndMs, nowMs) : rawEndMs;
+  const seconds = (endMs - startMs) / 1000;
+  if (seconds <= 0 || seconds > MAX_MEETING_SECONDS) return null;
+  return { startMs, endMs, seconds };
+}
+
+/**
+ * Bir toplantının (`[startMs, endMs)`) verilen zirve saat dilimleriyle (`0..23`) kesişen
+ * toplam süresini saat sınırlarından bölerek (saniye) hesaplar.
+ */
+export function meetingPeakOverlapSeconds(startMs: number, endMs: number, peakHours: ReadonlySet<number>): number {
+  if (!(endMs > startMs) || peakHours.size === 0) return 0;
+  let total = 0;
+  let cursor = startMs;
+  while (cursor < endMs) {
+    const d = new Date(cursor);
+    const nextHour = new Date(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours() + 1, 0, 0, 0).getTime();
+    const segEnd = Math.min(endMs, nextHour > cursor ? nextHour : cursor + 3600_000);
+    if (peakHours.has(d.getHours())) {
+      total += (segEnd - cursor) / 1000;
+    }
+    cursor = segEnd;
+  }
+  return total;
+}
+
 /**
  * Bloğa adını veren toplantı: katılınan (yoksayılmamış, katılmadın denmemiş) ve süresinin ya da
  * bloğun yarısından çoğu blokta geçen; birden çoksa blokta en uzun süren. Bloğun ucuna değen

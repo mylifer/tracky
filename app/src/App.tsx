@@ -191,16 +191,19 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
     }
     autoRouteBusyRef.current = true;
     autoRoutePendingRef.current = false;
-    const from = addDays(today(), -180);
-    const to = addDays(today(), 1);
-    Promise.all([
-      api.microProjects().catch(() => ({})),
-      api.taxonomy().catch(() => null),
-      api.getPlan(from.toISOString(), to.toISOString()).catch(() => []),
-    ])
-      .then(async ([allMicro, taxonomy, blocks]) => {
+    api
+      .microProjects()
+      .catch(() => ({}) as Record<string, import("./api").MicroProject[]>)
+      .then(async (allMicro) => {
         const hasAnyMicro = Object.values(allMicro).some((list) => list.length > 0);
-        if (!hasAnyMicro || blocks.length === 0) return;
+        if (!hasAnyMicro) return;
+        const from = addDays(today(), -180);
+        const to = addDays(today(), 1);
+        const [taxonomy, blocks] = await Promise.all([
+          api.taxonomy().catch(() => null),
+          api.getPlan(from.toISOString(), to.toISOString()).catch(() => []),
+        ]);
+        if (blocks.length === 0) return;
         const projectNames = new Map<string, string>();
         for (const t of taxonomy?.tags ?? []) {
           if (t.kind === "project" && !t.archived) projectNames.set(t.id, t.name);
@@ -257,6 +260,7 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
   }, [loadGoals]);
   useChanged(loadGoals);
   useTauriEvent(api.onSync, (s) => {
+    if (!s) return;
     setSyncWarning(s.schemaWarning ?? null);
     if (s.last?.ok && s.last.at !== lastSyncOkAt.current) {
       lastSyncOkAt.current = s.last.at;

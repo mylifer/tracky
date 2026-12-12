@@ -1,4 +1,14 @@
-import type { BudgetUsage } from "../api";
+import type { BudgetUsage, ClientContract } from "../api";
+
+/** Çekirdekten gelen `BudgetUsage` kaydının aylık yenilenen bütçe olup olmadığı. */
+export function isMonthlyBudget(u: Pick<BudgetUsage, "period"> | null | undefined): boolean {
+  return u?.period === "monthly";
+}
+
+/** Sözleşmenin tek seferlik toplam bütçe mi (yoksa varsayılan aylık yenilenen mi) olduğu. */
+export function isTotalContract(c: Pick<ClientContract, "period"> | null | undefined): boolean {
+  return c?.period === "total";
+}
 
 const daysFormat = new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 1 });
 

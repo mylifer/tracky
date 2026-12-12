@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import type { BudgetUsage, Client, ClientContract, ContractExtraItem, Tag } from "../api";
+import { formatCurrency, WEEKS_PER_MONTH } from "../lib/money";
 import { tagColor } from "../lib/tags";
 import { cn } from "../lib/utils";
 import { BudgetMeter } from "./Budget";
@@ -12,8 +13,6 @@ const CURRENCIES = [
   { code: "USD", label: "USD ($)" },
   { code: "EUR", label: "EUR (€)" },
 ] as const;
-
-const WEEKS_PER_MONTH = 4.33;
 
 type DraftItem = { id: number; label: string; amount: string };
 type PriceSource = "daily" | "monthly" | null;
@@ -45,17 +44,7 @@ function parseNum(s: string): number | null {
   return null;
 }
 
-function formatMoney(amount: number, currency: string): string {
-  try {
-    return new Intl.NumberFormat("tr-TR", {
-      style: "currency",
-      currency,
-      maximumFractionDigits: 2,
-    }).format(amount);
-  } catch {
-    return `${amount.toLocaleString("tr-TR", { maximumFractionDigits: 2 })} ${currency}`;
-  }
-}
+const formatMoney = (amount: number, currency: string) => formatCurrency(amount, currency, 2);
 
 function formatAg(v: number): string {
   return round1(v).toLocaleString("tr-TR", { maximumFractionDigits: 1 });

@@ -591,6 +591,7 @@ function MicroSeriesListRow({
         {row.values.map((v, i) => (
           <span
             key={i}
+            role="img"
             className="flex h-full min-w-0 flex-1 items-end"
             onMouseEnter={() => setHover(i)}
             aria-label={`${buckets[i]?.tipLabel}: ${formatDuration(v)}`}
