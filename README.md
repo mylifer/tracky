@@ -155,6 +155,15 @@ Rize / Timely benzeri, macOS ve Windows'ta pencerelerde geçirilen süreyi takip
       takip edilen süre ana sayı kalır
 - [x] 65. Değişim grafiği: Projeler, Müşteriler ve proje sayfasında haftalık (26 hafta), aylık (12 ay) ve yıllık
       (3 yıl) seçilebilen büyük grafik; ana sayının kaynağıyla (çizelge saati ya da takip edilen süre)
+- [x] 66. Gün planı (`docs/gun-plani.md`): 1 Kasım 2026 ve sonrası için Gün görünümünde "Plan" sütunu; ham kayda
+      yazmadan takvim etkinliklerinden ve yerel modelden ("Öner") kesik çizgili öneriler üretilir, onaylanan bloklar
+      doğrudan zaman çizelgesine gider ve bilgisayarlar arasında eşitlenir (`plan_blocks`)
+- [x] 67. Alt projeler (mikro projeler / subkategoriler): proje altında alt proje önerileri, birleştirme, akıllı
+      eşleştirme ve kesin eşleşen blokların otomatik atanması; üst dönem filtresiyle uyumlu haftalık/aylık dağılım
+      ve tablo görünümü
+- [x] 68. Zaman çizelgesi & arayüz cilaları: gün kartından o günün takvimine tek tıkla atlama, Plan sütunu üst onay
+      şeridi, akıcı sayfa/grafik mikro animasyonları ve tek kaynaklı bütçe/toplantı yardımcılarıyla mimari değişmez
+      testleri
 
 ## Yapı
 
