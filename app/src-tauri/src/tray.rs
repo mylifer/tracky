@@ -149,8 +149,7 @@ pub fn create(app: &AppHandle, autostart: bool) -> tauri::Result<()> {
     )?;
 
     TrayIconBuilder::with_id(TRAY_ID)
-        .icon(Image::from_bytes(include_bytes!("../icons/tray@2x.png"))?)
-        .icon_as_template(true)
+        .icon_templated(Image::from_bytes(include_bytes!("../icons/tray@2x.png"))?)
         .tooltip("Kum")
         .menu(&menu)
         // Sol tık menü çubuğu mini panelini (popover) açar/kapatır; sağ tık sistem menüsünü açar.
