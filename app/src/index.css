@@ -418,6 +418,34 @@
   }
 }
 
+/* Zaman bloğu boyutlandırma/taşıma sırasında yanda beliren canlı saat kapsülü. */
+@utility resize-pill-in {
+  animation: kum-resize-pill-in 170ms var(--ease-out-expo) backwards;
+}
+
+@keyframes kum-resize-pill-in {
+  from {
+    opacity: 0;
+    transform: translateY(-50%) translateX(-6px) scale(0.92);
+  }
+}
+
+@utility resize-pill-tick {
+  animation: kum-resize-pill-tick 130ms var(--ease-out-expo);
+}
+
+@keyframes kum-resize-pill-tick {
+  0% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(1.05);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

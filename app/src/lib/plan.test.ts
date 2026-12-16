@@ -8,6 +8,7 @@ import {
   draw,
   meetingSlots,
   mergeWith,
+  move,
   normalize,
   placeOverlapLanes,
   PLAN_DEFAULTS,
@@ -337,5 +338,27 @@ describe("kurallar", () => {
     const resized = resize(overlapping, "inner", "start", at("09:15"), NOW);
     const inner = resized.find((x) => x.id === "inner")!;
     expect(inner.end).toBeGreaterThan(inner.start);
+  });
+
+  it("move shifts a block preserving duration and stops at neighboring confirmed blocks", () => {
+    const list = [b("a", "09:00", "10:00", "p"), b("b", "11:00", "12:00", "q"), b("c", "14:00", "15:00", "p")];
+    // Boş alana taşıma
+    expect(show(move(list, "b", at("12:30"), DAY, at("24:00")))).toEqual([
+      "09:00–10:00 p",
+      "12:30–13:30 q",
+      "14:00–15:00 p",
+    ]);
+    // Üst komşunun (10:00) ötesine geçmez
+    expect(show(move(list, "b", at("09:30"), DAY, at("24:00")))).toEqual([
+      "09:00–10:00 p",
+      "10:00–11:00 q",
+      "14:00–15:00 p",
+    ]);
+    // Alt komşunun (14:00) içine girmez
+    expect(show(move(list, "b", at("13:30"), DAY, at("24:00")))).toEqual([
+      "09:00–10:00 p",
+      "13:00–14:00 q",
+      "14:00–15:00 p",
+    ]);
   });
 });

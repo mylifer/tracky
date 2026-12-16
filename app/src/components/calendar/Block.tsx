@@ -12,6 +12,7 @@ import { useEdit } from "../SessionEdit";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { HOUR_MS, FULL_LABEL_PX, LABEL_MIN_PX, type ColorLens, HATCH, SNAP_MS, DRAG_MIN_PX } from "./grid";
 import { BlockDetails } from "./BlockDetails";
+import { ResizePill } from "./ResizePill";
 import { linkHover, type SheetSpan, sheetEntryAt, unsentKey } from "./TimesheetLines";
 import { topWindow } from "./windowLanes";
 import { type SnapTarget, snapEdge, snapReach } from "./snap";
@@ -330,19 +331,38 @@ export function Block({
       </Popover>
       {handle("start")}
       {handle("end")}
-      {resize && resize.at !== resize.from && (
-        <span
-          className="pointer-events-none absolute inset-x-0.5 z-20 grid place-items-center rounded-[5px] border-2 border-dashed text-[11px] font-medium tabular"
-          style={{
-            top: ghostTop,
-            height: Math.max(14, ((wall(newEnd) - wall(newStart)) / HOUR_MS) * hourPx - 2),
-            borderColor: color,
-            background: `color-mix(in srgb, ${color} 18%, transparent)`,
-          }}
-        >
-          {formatTime(new Date(newStart))} – {formatTime(new Date(newEnd))} ·{" "}
-          {formatDuration((newEnd - newStart) / 1000)}
-        </span>
+      {resize && (
+        <>
+          {resize.at !== resize.from && (
+            <span
+              className="pointer-events-none absolute inset-x-0.5 z-20 rounded-[5px] border-2 border-dashed"
+              style={{
+                top: ghostTop,
+                height: Math.max(14, ((wall(newEnd) - wall(newStart)) / HOUR_MS) * hourPx - 2),
+                borderColor: color,
+                background: `color-mix(in srgb, ${color} 18%, transparent)`,
+              }}
+            />
+          )}
+          <ResizePill
+            y={
+              resize.edge === "start"
+                ? ghostTop
+                : ghostTop + Math.max(14, ((wall(newEnd) - wall(newStart)) / HOUR_MS) * hourPx - 2)
+            }
+            start={newStart}
+            end={newEnd}
+            color={color}
+            origDurationMs={end - start}
+            guideY={
+              !snapped
+                ? resize.edge === "start"
+                  ? ghostTop
+                  : ghostTop + Math.max(14, ((wall(newEnd) - wall(newStart)) / HOUR_MS) * hourPx - 2)
+                : undefined
+            }
+          />
+        </>
       )}
       {snapped && snapY !== null && (
         // Yapışılan sınır: kenarda düz çizgi ve dışa doğru neye yapıştığı. Gün görünümünde etiket
