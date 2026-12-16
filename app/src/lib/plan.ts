@@ -356,6 +356,37 @@ export function resize(list: Slot[], id: string, edge: "start" | "end", t: numbe
   return s.map((x, k) => (k === i ? { ...x, end: v } : x));
 }
 
+/**
+ * Bloğu süresini koruyarak taşır; gün sınırları ve diğer onaylı bloklarla çakışmadan
+ * en yakın geçerli konuma yerleşir (kural: hiçbir işlem başka bloğu değiştirmez).
+ */
+export function move(list: Slot[], id: string, targetStart: number, minStart: number, maxEnd: number): Slot[] {
+  const s = sorted(list);
+  const i = s.findIndex((x) => x.id === id);
+  if (i < 0) return list;
+  const b = s[i];
+  const dur = b.end - b.start;
+  if (dur <= 0 || maxEnd - minStart < dur) return list;
+
+  // Komşu blokların arasında kalarak kaydır (diğer bloğun üstüne atlamaz).
+  let lo = minStart;
+  for (let k = 0; k < i; k++) {
+    if (s[k].end <= b.start) lo = Math.max(lo, s[k].end);
+  }
+  let hi = maxEnd;
+  for (let k = i + 1; k < s.length; k++) {
+    if (s[k].start >= b.end) {
+      hi = Math.min(hi, s[k].start);
+      break;
+    }
+  }
+  if (hi - lo < dur) return list;
+
+  const clampedStart = Math.max(lo, Math.min(targetStart, hi - dur));
+  if (clampedStart === b.start) return list;
+  return s.map((x, k) => (k === i ? { ...x, start: clampedStart, end: clampedStart + dur } : x));
+}
+
 /** Çakışan aralıkları yan yana sütunlara (lane) yerleştirir. */
 export function placeOverlapLanes<T extends { start: number; end: number }>(
   items: T[],

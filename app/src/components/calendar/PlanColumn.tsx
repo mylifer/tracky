@@ -16,6 +16,7 @@ import {
   fromApi,
   meetingSlots,
   mergeWith,
+  move,
   placeOverlapLanes,
   remove,
   resize,
@@ -41,6 +42,7 @@ import { useEdit } from "../SessionEdit";
 import { Button } from "../ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { Column, DRAG_MIN_PX, FULL_LABEL_PX, HATCH, HOUR_MS, LABEL_MIN_PX, type Range } from "./grid";
+import { ResizePill } from "./ResizePill";
 import { topWindow } from "./windowLanes";
 
 const iso = (t: number) => new Date(t).toISOString();
@@ -510,6 +512,13 @@ export function PlanColumn({
       if (next === list) return;
       void save(next, "Blok değişti", meetings);
     },
+    move: (b, targetStart) => {
+      const [list, map, meetings] = materialize([b.id]);
+      const maxEnd = Math.min(Math.max(Date.now(), b.end), dayEnd);
+      const next = move(list, idOf(map, b.id), snap(targetStart), dayStart, maxEnd);
+      if (next === list) return;
+      void save(next, "Blok taşındı", meetings);
+    },
   };
 
   const neighbors = (b: Slot) => {
@@ -608,6 +617,7 @@ type PlanActions = {
   merge: (b: Slot, dir: "prev" | "next") => void;
   remove: (b: Slot) => void;
   resize: (b: Slot, edge: "start" | "end", t: number) => void;
+  move: (b: Slot, targetStart: number) => void;
 };
 
 function projectName(projectId: string | null, tags: Map<string, Tag>) {
@@ -657,10 +667,16 @@ function PlanBlockView({
   // Bölme modunda imlecin gösterdiği bölme yeri (ms).
   const [cut, setCut] = useState<number | null>(null);
   useEffect(() => setCut(null), [splitting]);
-  // Sürüklenen kenar ve şu anki konumu (ms).
-  const [drag, setDrag] = useState<{ edge: "start" | "end"; y0: number; at: number } | null>(null);
-  const start = drag?.edge === "start" ? drag.at : b.start;
-  const end = drag?.edge === "end" ? drag.at : b.end;
+  // Sürüklenen kenar (boyutlandırma) ya da bloğun tamamı (taşıma) ve şu anki konumu (ms).
+  const [drag, setDrag] = useState<
+    { kind: "resize"; edge: "start" | "end"; y0: number; at: number } | { kind: "move"; y0: number; at: number } | null
+  >(null);
+  const movePending = useRef<{ y0: number; pointerId: number } | null>(null);
+  const swallowClick = useRef(false);
+  const origDur = b.end - b.start;
+  const start = drag?.kind === "move" ? drag.at : drag?.kind === "resize" && drag.edge === "start" ? drag.at : b.start;
+  const end =
+    drag?.kind === "move" ? drag.at + origDur : drag?.kind === "resize" && drag.edge === "end" ? drag.at : b.end;
   const y = top(start);
   const height = Math.max(6, top(end) - y - 2);
   const project = b.projectId && b.projectId !== NO_PROJECT ? tags.get(b.projectId) : undefined;
@@ -685,10 +701,10 @@ function PlanBlockView({
         e.stopPropagation();
         e.preventDefault();
         e.currentTarget.setPointerCapture(e.pointerId);
-        setDrag({ edge, y0: e.clientY, at: edge === "start" ? b.start : b.end });
+        setDrag({ kind: "resize", edge, y0: e.clientY, at: edge === "start" ? b.start : b.end });
       }}
       onPointerMove={(e) => {
-        if (!drag) return;
+        if (!drag || drag.kind !== "resize") return;
         const base = drag.edge === "start" ? b.start : b.end;
         const dy = e.clientY - drag.y0;
         const at = Math.abs(dy) < DRAG_MIN_PX ? base : snap(base + (dy / hourPx) * HOUR_MS);
@@ -700,7 +716,7 @@ function PlanBlockView({
         if (capped !== drag.at) setDrag({ ...drag, at: capped });
       }}
       onPointerUp={() => {
-        if (!drag) return;
+        if (!drag || drag.kind !== "resize") return;
         setDrag(null);
         const base = drag.edge === "start" ? b.start : b.end;
         if (drag.at !== base) actions.resize(b, drag.edge, drag.at);
@@ -731,7 +747,53 @@ function PlanBlockView({
               lanes <= 1 && "inset-x-0.5",
               b.draft ? "border border-dashed" : "border-l-[3px]",
               drag && "ring-2 ring-[var(--cat)]",
+              drag?.kind === "move" && "z-20 cursor-grabbing shadow-md",
             )}
+            onPointerDown={(e) => {
+              if (splitting || e.button !== 0) return;
+              e.stopPropagation();
+              movePending.current = { y0: e.clientY, pointerId: e.pointerId };
+            }}
+            onPointerMove={(e) => {
+              const p = movePending.current;
+              const maxEnd = Math.min(Math.max(Date.now(), b.end), dayEnd);
+              const clampStart = (t: number) => Math.max(dayStart, Math.min(t, maxEnd - origDur));
+              if (p) {
+                if (e.buttons === 0) {
+                  movePending.current = null;
+                  return;
+                }
+                const dy = e.clientY - p.y0;
+                if (Math.abs(dy) >= DRAG_MIN_PX) {
+                  movePending.current = null;
+                  e.currentTarget.setPointerCapture(p.pointerId);
+                  const at = clampStart(snap(b.start + (dy / hourPx) * HOUR_MS));
+                  setDrag({ kind: "move", y0: p.y0, at });
+                }
+              } else if (drag?.kind === "move") {
+                const dy = e.clientY - drag.y0;
+                const at = clampStart(snap(b.start + (dy / hourPx) * HOUR_MS));
+                if (at !== drag.at) setDrag({ ...drag, at });
+              }
+            }}
+            onPointerUp={() => {
+              movePending.current = null;
+              if (drag?.kind !== "move") return;
+              swallowClick.current = true;
+              const target = drag.at;
+              setDrag(null);
+              if (target !== b.start) actions.move(b, target);
+            }}
+            onPointerCancel={() => {
+              movePending.current = null;
+              if (drag?.kind === "move") setDrag(null);
+            }}
+            onClick={(e) => {
+              if (!swallowClick.current) return;
+              swallowClick.current = false;
+              e.preventDefault();
+              e.stopPropagation();
+            }}
             style={{
               top: y,
               height,
@@ -744,7 +806,7 @@ function PlanBlockView({
                   ? `color-mix(in srgb, ${color} 22%, var(--card))`
                   : `${HATCH}, var(--card)`,
             }}
-            title={`${summary}\nTıkla: proje, ad, onayla, böl, birleştir · Kenarı sürükle: boyut`}
+            title={`${summary}\nTıkla: proje, ad, onayla, böl, birleştir · Sürükle: taşı · Kenar: boyut`}
             aria-label={label ? undefined : summary}
           >
             {label && (
@@ -782,6 +844,16 @@ function PlanBlockView({
       </Popover>
       {handle("start")}
       {handle("end")}
+      {drag && (
+        <ResizePill
+          y={drag.kind === "move" ? y + height / 2 : drag.edge === "start" ? y : y + height}
+          start={start}
+          end={end}
+          color={color}
+          origDurationMs={drag.kind === "resize" ? origDur : undefined}
+          guideY={drag.kind === "resize" ? (drag.edge === "start" ? y : y + height) : undefined}
+        />
+      )}
       {splitting && (
         <div
           role="button"
