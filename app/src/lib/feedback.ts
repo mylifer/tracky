@@ -74,14 +74,37 @@ export function useChanged(cb: () => void) {
 }
 
 /** Düzenlemeyi geri alır ve sonucu bildirir. */
-export async function undo(id: number) {
+export async function undo(id: number, label?: string) {
+  toasts = toasts.filter((t) => t.undo !== id);
+  emit();
   try {
     await api.undo(id);
     notifyUndone(id);
     notifyChanged();
-    toast("Geri alındı", { tone: "success" });
+    toast(label ? `Geri alındı: ${label}` : "Geri alındı", { tone: "success" });
   } catch (e) {
     toast(friendlyError(e), { tone: "error" });
+  }
+}
+
+let undoingLatest = false;
+
+/** ⌘Z / Ctrl+Z: geri alınabilir en son değişikliği geri alır. */
+export async function undoLatest() {
+  if (undoingLatest) return;
+  undoingLatest = true;
+  try {
+    const items = await api.undoHistory();
+    const next = items.find((i) => !i.blocked);
+    if (!next) {
+      toast("Geri alınacak değişiklik yok");
+      return;
+    }
+    await undo(next.id, next.label ?? undefined);
+  } catch (e) {
+    toast(friendlyError(e), { tone: "error" });
+  } finally {
+    undoingLatest = false;
   }
 }
 

@@ -21,7 +21,7 @@ import {
   startOfWeek,
   today,
 } from "./lib/dates";
-import { friendlyError, notifyChanged, toast, useChanged } from "./lib/feedback";
+import { friendlyError, notifyChanged, toast, undoLatest, useChanged } from "./lib/feedback";
 import { activeProjects } from "./lib/tags";
 import { prefetchInsights } from "./lib/insights";
 import { findUnassignedBlocksToAutoRoute } from "./lib/microProjects";
@@ -386,6 +386,17 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
     setView(m);
   }
 
+  const isTextEditing = () => {
+    const el = document.activeElement as HTMLElement | null;
+    if (!el) return false;
+    if (el.tagName === "TEXTAREA" || el.isContentEditable) return true;
+    if (el.tagName === "INPUT") {
+      const type = (el as HTMLInputElement).type;
+      return !["button", "checkbox", "radio", "submit", "reset", "range", "color"].includes(type);
+    }
+    return false;
+  };
+
   /** Menüden, menü çubuğundan, bildirimden ya da kısayoldan gelen sayfa isteği. */
   function navigate(target: string) {
     switch (target) {
@@ -393,6 +404,13 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
         return setPalette(true);
       case "history":
         return setHistory(true);
+      case "undo":
+        if (isTextEditing()) {
+          document.execCommand("undo");
+          return;
+        }
+        void undoLatest();
+        return;
       case "assign-recent":
         return setAssignRecent({ outside: true });
       case "day":
@@ -440,6 +458,13 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
     if (mod && e.altKey && e.code === "KeyZ") {
       e.preventDefault();
       setHistory(true);
+      return;
+    }
+    // ⌘Z / Ctrl+Z: en son değişikliği geri al (metin alanındayken metin geri almasına dokunulmaz).
+    if (mod && !e.altKey && !e.shiftKey && e.code === "KeyZ") {
+      if (isTextEditing()) return;
+      e.preventDefault();
+      void undoLatest();
       return;
     }
     if (e.altKey) return;

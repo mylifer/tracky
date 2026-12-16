@@ -215,7 +215,7 @@ pub fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         "Düzen",
         true,
         &[
-            &PredefinedMenuItem::undo(app, None)?,
+            &MenuItem::with_id(app, "nav:undo", "Geri Al", true, Some("CmdOrCtrl+Z"))?,
             &PredefinedMenuItem::redo(app, None)?,
             &MenuItem::with_id(
                 app,
