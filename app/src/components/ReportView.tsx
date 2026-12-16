@@ -498,12 +498,21 @@ export default function ReportView(p: Props) {
     // Görünüm değişirken ilk çizimde `calendarArea` hâlâ sayfadan kalkmış eski takvimi gösterir;
     // çizgi sayfadaki kaydırma kutusunda aranır.
     const line = report ? box?.querySelector("[data-now-line]") : null;
+    const grid = report ? box?.querySelector<HTMLElement>("[data-initial-hour]") : null;
     // Gizli pencerede ölçü yok; görünür olunca yeniden denenir.
-    if (!box || !line || box.clientHeight === 0) return;
+    if (!box || box.clientHeight === 0 || (!line && !grid)) return;
     centered.current = key;
-    const y = line.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
     const top = barHeight + headHeight;
-    box.scrollTop = Math.max(0, y - (top + box.clientHeight) / 2);
+    if (line) {
+      const y = line.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+      box.scrollTop = Math.max(0, y - (top + box.clientHeight) / 2);
+    } else if (grid) {
+      const initialHour = Number(grid.dataset.initialHour);
+      if (initialHour > 0) {
+        const gridTop = grid.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+        box.scrollTop = Math.max(0, gridTop + initialHour * HOUR_PX * calZoom - top - 40);
+      }
+    }
   });
 
   // Klavye: +/− yakınlaştır, 0 sıfırla (⌘ ile ya da tek başına).

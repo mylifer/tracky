@@ -4,7 +4,6 @@ import {
   CalendarDays,
   Check,
   ChevronDown,
-  ChevronUp,
   FileSpreadsheet,
   MousePointer2,
   Shapes,
@@ -271,14 +270,6 @@ export function DayCalendar({
     }));
   }, [meetings, from]);
   const sheetPlaced = useMemo(() => (entries ? sheetItems(entries, blocks, from) : null), [entries, blocks, from]);
-  const [showEarly, setShowEarly] = useState(false);
-  const [showLate, setShowLate] = useState(false);
-  const dayKey = +from;
-  useEffect(() => {
-    setShowEarly(false);
-    setShowLate(false);
-  }, [dayKey]);
-
   const autoRange = useMemo(() => {
     const sheetSpans = (sheetPlaced?.items ?? []).map((l) => ({
       start: new Date(l.start).toISOString(),
@@ -296,14 +287,7 @@ export function DayCalendar({
       hourPx,
     );
   }, [from, blocks, idle, segments, windows, meetingSpans, sheetPlaced, planHere, plan.confirmed, plan.drafts, hourPx]);
-  const range = useMemo(
-    () => ({
-      ...autoRange,
-      first: showEarly ? 0 : autoRange.first,
-      last: showLate ? 24 : autoRange.last,
-    }),
-    [autoRange, showEarly, showLate],
-  );
+  const range = useMemo(() => ({ first: 0, last: 24, px: hourPx }), [hourPx]);
   const top = topFn(+from, range);
   const snaps = useMemo(
     () => snapTargets(meetings ?? [], windows ?? [], +from, +addDays(from, 1)),
@@ -513,21 +497,7 @@ export function DayCalendar({
           </span>
         </div>
       </div>
-      {autoRange.first > 0 && (
-        <button
-          type="button"
-          onClick={() => setShowEarly((v) => !v)}
-          className="mb-1 flex w-full items-center justify-center gap-1 rounded-md border border-dashed border-border/70 py-1 text-[11px] text-muted-foreground transition-colors hover:border-border hover:bg-accent/50 hover:text-foreground tabular"
-        >
-          {showEarly ? <ChevronDown className="size-3" /> : <ChevronUp className="size-3" />}
-          <span>
-            {showEarly
-              ? `00:00 – ${String(autoRange.first).padStart(2, "0")}:00 saatlerini gizle`
-              : `00:00 – ${String(autoRange.first).padStart(2, "0")}:00 saatlerini göster`}
-          </span>
-        </button>
-      )}
-      <div className="grid gap-x-2 pt-1.5" style={grid}>
+      <div className="grid gap-x-2 pt-1.5" style={grid} data-initial-hour={autoRange.first}>
         <div className="col-start-1 row-start-1">
           <HourRail range={range} />
         </div>
@@ -676,20 +646,6 @@ export function DayCalendar({
           })}
         </div>
       </div>
-      {autoRange.last < 24 && (
-        <button
-          type="button"
-          onClick={() => setShowLate((v) => !v)}
-          className="mt-2 flex w-full items-center justify-center gap-1 rounded-md border border-dashed border-border/70 py-1 text-[11px] text-muted-foreground transition-colors hover:border-border hover:bg-accent/50 hover:text-foreground tabular"
-        >
-          {showLate ? <ChevronUp className="size-3" /> : <ChevronDown className="size-3" />}
-          <span>
-            {showLate
-              ? `${String(autoRange.last).padStart(2, "0")}:00 – 24:00 saatlerini gizle`
-              : `${String(autoRange.last).padStart(2, "0")}:00 – 24:00 saatlerini göster`}
-          </span>
-        </button>
-      )}
     </div>
   );
 }
