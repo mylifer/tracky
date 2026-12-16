@@ -12,7 +12,7 @@ import { budgetRatio, formatDays, isMonthlyBudget, monthlyPace, weeksLeft } from
 import { addDays, daysBetween, formatDate, isoDate, parseIsoDate, startOfWeek, today } from "../../lib/dates";
 import { friendlyError, useChanged } from "../../lib/feedback";
 import TrendCard from "../../components/TrendCard";
-import { formatMain, periodWord, WEEKS, type Insights, type Period } from "../../lib/insights";
+import { formatMain, periodWord, prevPeriodEmpty, WEEKS, type Insights, type Period } from "../../lib/insights";
 import { NO_CLIENT, tagColor, UNCATEGORIZED } from "../../lib/tags";
 
 export type DetailTab = "overview" | "micro" | "blocks" | "settings";
@@ -170,7 +170,7 @@ function Overview({
         <Stat
           label={`${sheet ? "Çizelgede" : "Takip edilen"} · ${periodWord(period)}`}
           value={formatMain(data, cur)}
-          hint={<Versus cur={cur} prev={prev} text={data.versus} />}
+          hint={<Versus cur={cur} prev={prev} text={data.versus} prevEmpty={prevPeriodEmpty(period)} />}
         />
         <Stat
           label={`Takip edilen · ${periodWord(period)}`}

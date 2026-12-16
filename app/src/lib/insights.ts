@@ -51,6 +51,40 @@ export function periodWord(period: Period): string {
   return typeof period === "string" ? PERIOD_WORD[period] : customLabel(period);
 }
 
+const PREV_PERIOD_LABEL: Record<FixedPeriod, string> = {
+  week: "Önceki hafta",
+  month: "Önceki ay",
+  lastMonth: "Önceki ay",
+  quarter: "Önceki 3 ay",
+  year: "Önceki 12 ay",
+};
+
+const PREV_PERIOD_EMPTY: Record<FixedPeriod, string> = {
+  week: "Önceki haftada kayıt yok",
+  month: "Önceki ayda kayıt yok",
+  lastMonth: "Önceki ayda kayıt yok",
+  quarter: "Önceki 3 ayda kayıt yok",
+  year: "Önceki 12 ayda kayıt yok",
+};
+
+/** Seçilen dönemin kıyaslandığı önceki dönemin sütun/başlık adı ("Önceki hafta", "Önceki ay"…). */
+export function prevPeriodLabel(period: Period): string {
+  if (typeof period === "string") return PREV_PERIOD_LABEL[period];
+  const s = parseIsoDate(period.start);
+  const e = parseIsoDate(period.end);
+  const days = Math.abs(daysBetween(s, e)) + 1;
+  return days === 1 ? "Önceki gün" : `Önceki ${days} gün`;
+}
+
+/** Önceki dönemde kayıt yokken gösterilecek döneme özgü not ("Önceki haftada kayıt yok"…). */
+export function prevPeriodEmpty(period: Period): string {
+  if (typeof period === "string") return PREV_PERIOD_EMPTY[period];
+  const s = parseIsoDate(period.start);
+  const e = parseIsoDate(period.end);
+  const days = Math.abs(daysBetween(s, e)) + 1;
+  return days === 1 ? "Önceki günde kayıt yok" : `Önceki ${days} günde kayıt yok`;
+}
+
 const hoursFmt = new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 2 });
 /** Zaman çizelgesi saati (ondalık): "7,5 sa". */
 export const formatHours = (h: number) => `${hoursFmt.format(h)} sa`;
