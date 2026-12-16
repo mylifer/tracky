@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import {
   BookmarkPlus,
   Check,
   ChevronDown,
   ClockArrowDown,
+  Download,
   ExternalLink,
   FileSpreadsheet,
   Inbox,
   Laptop,
+  LoaderCircle,
   Pause,
   Pin,
   Play,
@@ -25,6 +28,7 @@ import { FILTER_MIN, projectGroups, readRecent, rememberRecent } from "./lib/pro
 import { activeProjects, tagColor, tagMap } from "./lib/tags";
 import { useTheme, type ThemePref } from "./lib/theme";
 import { useTauriEvent } from "./lib/useTauriEvent";
+import { useUpdate } from "./lib/useUpdate";
 
 /**
  * Menü çubuğu ikonuna sol tıklayınca açılan mini panel (320×410):
@@ -49,6 +53,11 @@ export default function TrayPopover() {
   const [recent, setRecent] = useState(readRecent);
   const [syncing, setSyncing] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [update, setUpdate] = useUpdate();
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const shellRef = useRef<HTMLDivElement>(null);
+  const lastHeight = useRef(0);
   const lastDay = useRef(isoDate(today()));
   const pickerRef = useRef<HTMLDivElement>(null);
   const noticeTimer = useRef<number | null>(null);
@@ -152,6 +161,25 @@ export default function TrayPopover() {
   });
   useTauriEvent(api.onChanged, () => void load());
   useTauriEvent(api.onSettingsChanged, () => void load());
+
+  // İçerik değiştikçe popover pencere yüksekliğini içeriğe göre daralt / genişlet (boşluk kalmasın).
+  useEffect(() => {
+    const el = shellRef.current;
+    if (!el) return;
+    const syncSize = () => {
+      const floor = pickerOpen ? 430 : 260;
+      const target = Math.max(floor, Math.min(480, Math.ceil(el.getBoundingClientRect().height)));
+      if (Math.abs(target - lastHeight.current) < 2) return;
+      lastHeight.current = target;
+      void getCurrentWindow()
+        .setSize(new LogicalSize(328, target))
+        .catch(() => {});
+    };
+    syncSize();
+    const ro = new ResizeObserver(syncSize);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [pickerOpen]);
 
   const tags = useMemo(() => tagMap(tagList), [tagList]);
   const projects = useMemo(() => activeProjects(tagList), [tagList]);
@@ -320,9 +348,40 @@ export default function TrayPopover() {
     }
   }
 
+  async function checkOrInstallUpdate() {
+    if (update?.ready) {
+      if (installingUpdate) return;
+      setInstallingUpdate(true);
+      try {
+        await api.installUpdate();
+      } catch {
+        flash("Güncelleme kurulamadı");
+        setInstallingUpdate(false);
+      }
+      return;
+    }
+    if (checkingUpdate || update?.checking) return;
+    setCheckingUpdate(true);
+    try {
+      const st = await api.checkUpdate();
+      setUpdate(st);
+      if (st.ready) flash(`v${st.available} hazır`);
+      else if (st.available) flash(`v${st.available} indiriliyor…`);
+      else if (st.error) flash("Güncelleme denetlenemedi");
+      else flash("Uygulama güncel");
+    } catch {
+      flash("Güncelleme denetlenemedi");
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }
+
+  const updateBusy = checkingUpdate || !!update?.checking || installingUpdate;
+  const updateDownloading = Boolean(update?.available && !update.ready && !update.error);
+
   return (
-    <div className="h-screen w-screen bg-transparent p-1 select-none">
-      <div className="flex h-full w-full flex-col overflow-hidden rounded-xl border border-border/80 bg-popover/96 p-3 text-popover-foreground shadow-[0_4px_12px_rgba(0,0,0,0.18)] backdrop-blur-xl">
+    <div ref={shellRef} className="w-screen bg-transparent p-1 select-none">
+      <div className="flex max-h-[472px] w-full flex-col overflow-hidden rounded-xl border border-border/80 bg-popover/96 p-3 text-popover-foreground shadow-[0_4px_12px_rgba(0,0,0,0.18)] backdrop-blur-xl">
         {/* Üst özet: Bugünkü süre + hedef halkası */}
         <div className="flex shrink-0 items-center justify-between gap-2 pb-2">
           <div className="min-w-0">
@@ -602,8 +661,8 @@ export default function TrayPopover() {
           )}
         </div>
 
-        {/* Orta bölüm: diğer cihazlar + kayıtlı bloklar (taşarsa yalnızca bu alan kayar, alt düğmeler kesilmez) */}
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        {/* Orta bölüm: diğer cihazlar + kayıtlı bloklar (içeriğe göre daralır, taşarsa yalnızca bu alan kayar) */}
+        <div className="min-h-0 max-h-[168px] overflow-y-auto">
           {/* Başka cihazlarda son birkaç dakikadaki aktif çalışma */}
           {tracking?.otherDevices && tracking.otherDevices.length > 0 && (
             <div className="mt-1.5 space-y-1">
@@ -710,10 +769,41 @@ export default function TrayPopover() {
               {syncing ? "Eşitleniyor…" : "Eşitle"}
             </Button>
           </div>
-          <Button size="sm" className="h-8 w-full text-xs" onClick={() => void api.openFromPopover(null)}>
-            <ExternalLink className="size-3.5" />
-            Uygulamayı Aç
-          </Button>
+          <div className="flex items-center gap-1.5">
+            <Button size="sm" className="h-8 flex-1 text-xs" onClick={() => void api.openFromPopover(null)}>
+              <ExternalLink className="size-3.5" />
+              Uygulamayı Aç
+            </Button>
+            <Button
+              variant={update?.ready ? "default" : "outline"}
+              size="sm"
+              className="h-8 shrink-0 px-2.5 text-xs"
+              disabled={updateBusy}
+              onClick={checkOrInstallUpdate}
+              title={
+                update?.ready
+                  ? `Kum ${update.available} hazır — yükle ve yeniden başlat`
+                  : updateDownloading
+                    ? `Kum ${update?.available} indiriliyor…`
+                    : "Uygulama güncellemesini denetle"
+              }
+            >
+              {updateBusy || updateDownloading ? (
+                <LoaderCircle className="size-3.5 animate-spin" />
+              ) : (
+                <Download className="size-3.5" />
+              )}
+              {installingUpdate
+                ? "Kuruluyor…"
+                : update?.ready
+                  ? `v${update.available} Kur`
+                  : updateDownloading
+                    ? "İndiriliyor…"
+                    : checkingUpdate || update?.checking
+                      ? "Denetleniyor…"
+                      : "Güncelle"}
+            </Button>
+          </div>
         </div>
       </div>
     </div>
