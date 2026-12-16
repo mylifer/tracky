@@ -380,10 +380,10 @@ export default function TrayPopover() {
   const updateDownloading = Boolean(update?.available && !update.ready && !update.error);
 
   return (
-    <div ref={shellRef} className="w-screen bg-transparent p-1 select-none">
-      <div className="flex max-h-[472px] w-full flex-col overflow-hidden rounded-xl border border-border/80 bg-popover/96 p-3 text-popover-foreground shadow-[0_4px_12px_rgba(0,0,0,0.18)] backdrop-blur-xl">
+    <div ref={shellRef} className="w-screen bg-transparent p-1.5 select-none">
+      <div className="flex max-h-[500px] w-full flex-col overflow-hidden rounded-xl border border-border/80 bg-popover/96 p-3.5 text-popover-foreground shadow-[0_4px_12px_rgba(0,0,0,0.18)] backdrop-blur-xl">
         {/* Üst özet: Bugünkü süre + hedef halkası */}
-        <div className="flex shrink-0 items-center justify-between gap-2 pb-2">
+        <div className="flex shrink-0 items-center justify-between gap-2 pb-3">
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
               <img src="/icon-kobalt.png" alt="" className="size-4 rounded-[4px]" />
@@ -695,16 +695,16 @@ export default function TrayPopover() {
 
           {/* Bugünün en çok çalışılan 3 projesi (onaylı zaman bloklarından) */}
           {topProjects.length > 0 ? (
-            <div className="mt-2 space-y-1">
+            <div className="mt-3 space-y-2">
               <div className="text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
                 Kayıtlı zaman blokları
               </div>
-              <ul className="space-y-1">
+              <ul className="space-y-2">
                 {topProjects.map((p) => {
                   const tag = tags.get(p.id);
                   const color = tagColor(tag);
                   return (
-                    <li key={p.id} className="space-y-0.5 text-xs">
+                    <li key={p.id} className="space-y-1 text-xs">
                       <div className="flex items-center gap-1.5">
                         <i className="size-2 shrink-0 rounded-full" style={{ background: color }} />
                         <span className="min-w-0 flex-1 truncate font-medium">{tag?.name}</span>
@@ -724,17 +724,17 @@ export default function TrayPopover() {
               </ul>
             </div>
           ) : (
-            <p className="mt-2.5 text-[11px] text-muted-foreground">Bugün kaydedilmiş zaman bloğu yok.</p>
+            <p className="mt-3 text-[11px] text-muted-foreground">Bugün kaydedilmiş zaman bloğu yok.</p>
           )}
         </div>
 
         {/* Alt hızlı eylemler */}
-        <div className="shrink-0 space-y-1.5 pt-2">
-          <div className="grid grid-cols-2 gap-1.5">
+        <div className="mt-3 shrink-0 space-y-2 border-t border-border/60 pt-3">
+          <div className="grid grid-cols-2 gap-2">
             <Button
               variant="outline"
               size="sm"
-              className="h-7 justify-start px-2 text-xs"
+              className="h-8 justify-start px-2.5 text-xs"
               onClick={() => void api.openFromPopover("timesheet")}
             >
               <FileSpreadsheet className="size-3.5" />
@@ -743,7 +743,7 @@ export default function TrayPopover() {
             <Button
               variant="outline"
               size="sm"
-              className="h-7 justify-start px-2 text-xs"
+              className="h-8 justify-start px-2.5 text-xs"
               onClick={() => void api.openFromPopover("review")}
             >
               <Inbox className="size-3.5" />
@@ -752,7 +752,7 @@ export default function TrayPopover() {
             <Button
               variant="outline"
               size="sm"
-              className="h-7 justify-start px-2 text-xs"
+              className="h-8 justify-start px-2.5 text-xs"
               onClick={() => void api.openFromPopover("assign-recent")}
             >
               <ClockArrowDown className="size-3.5" />
@@ -761,7 +761,7 @@ export default function TrayPopover() {
             <Button
               variant="outline"
               size="sm"
-              className="h-7 justify-start px-2 text-xs"
+              className="h-8 justify-start px-2.5 text-xs"
               disabled={syncing}
               onClick={syncNow}
             >
@@ -769,7 +769,7 @@ export default function TrayPopover() {
               {syncing ? "Eşitleniyor…" : "Eşitle"}
             </Button>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2">
             <Button size="sm" className="h-8 flex-1 text-xs" onClick={() => void api.openFromPopover(null)}>
               <ExternalLink className="size-3.5" />
               Uygulamayı Aç
