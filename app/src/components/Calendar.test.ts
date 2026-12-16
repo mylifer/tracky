@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { categoryBuckets, gapAround, HOUR_PX, placeSessions, subMarks } from "./Calendar";
+import { categoryBuckets, gapAround, HOUR_PX, hourRange, placeSessions, subMarks } from "./Calendar";
 import type { EntryView } from "../api";
 import { sheetEntryAt, sheetSpans } from "./calendar/TimesheetLines";
 
@@ -61,6 +61,26 @@ describe("subMarks", () => {
     expect(subMarks(320, true)).toEqual([15, 30, 45]);
     expect(subMarks(20, false)).toEqual([]);
     expect(subMarks(30, true)).toEqual([]);
+  });
+});
+
+describe("hourRange", () => {
+  const dayDate = new Date(2026, 9, 1);
+
+  it("etkinlik yokken 08–18 aralığını verir", () => {
+    expect(hourRange(dayDate, [], HOUR_PX)).toEqual({ first: 8, last: 18, px: HOUR_PX });
+  });
+
+  it("önceki günden gece yarısını aşarak bugüne sarkan aralığı 00:00'dan başlatır", () => {
+    const overnight = span(at(-1, 30), at(2, 15));
+    const morning = span(at(5, 10), at(8, 0));
+    expect(hourRange(dayDate, [overnight, morning], HOUR_PX)).toEqual({ first: 0, last: 18, px: HOUR_PX });
+  });
+
+  it("gece yarısından sonraya sarkan aralığı 24:00'e uzatır ve başka gündeki aralığı yok sayar", () => {
+    const otherDay = span(at(-10), at(-8));
+    const late = span(at(22, 30), at(25, 0));
+    expect(hourRange(dayDate, [otherDay, late], HOUR_PX)).toEqual({ first: 8, last: 24, px: HOUR_PX });
   });
 });
 

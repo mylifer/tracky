@@ -28,14 +28,30 @@ export type Range = { first: number; last: number; px: number };
 export function hourRange(from: Date, spans: { start: string; end: string }[], px: number, days = 1): Range {
   let first = 8;
   let last = 18;
+  const winStart = +from;
+  const winEnd = +new Date(from.getFullYear(), from.getMonth(), from.getDate() + days);
   for (const s of spans) {
     const st = new Date(s.start);
     const en = new Date(s.end);
-    const dayStart = new Date(st.getFullYear(), st.getMonth(), st.getDate());
-    if (days === 1 && +dayStart !== +from) continue;
-    first = Math.min(first, st.getHours());
-    const endHour = en.getHours() + (en.getMinutes() > 0 ? 1 : 0);
-    last = Math.max(last, en.getDate() !== st.getDate() ? 24 : endHour);
+    if (+en <= winStart || +st >= winEnd) continue;
+    if (+st < winStart) {
+      first = 0;
+    } else {
+      first = Math.min(first, st.getHours());
+    }
+    if (+en >= winEnd) {
+      last = 24;
+    } else {
+      const endHour = en.getHours() + (en.getMinutes() > 0 || en.getSeconds() > 0 ? 1 : 0);
+      const crossesMidnight =
+        st.getFullYear() !== en.getFullYear() || st.getMonth() !== en.getMonth() || st.getDate() !== en.getDate();
+      if (crossesMidnight && +st >= winStart) {
+        first = 0;
+        last = 24;
+      } else {
+        last = Math.max(last, endHour);
+      }
+    }
   }
   return { first, last: Math.min(24, Math.max(last, first + 6)), px };
 }
