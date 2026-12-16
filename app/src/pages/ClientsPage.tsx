@@ -36,6 +36,8 @@ import {
   change,
   formatMain,
   periodWord,
+  prevPeriodEmpty,
+  prevPeriodLabel,
   sumOf,
   sumWeekly,
   useInsights,
@@ -312,7 +314,7 @@ function Summary({ rows, data, period }: { rows: Row[]; data: Insights; period: 
       <Stat
         label={`${sheet ? "Çizelgede" : "Takip edilen"} · ${periodWord(period)}`}
         value={formatMain(data, cur)}
-        hint={<Versus cur={cur} prev={prev} text={data.versus} />}
+        hint={<Versus cur={cur} prev={prev} text={data.versus} prevEmpty={prevPeriodEmpty(period)} />}
       />
       <Stat
         label={`Takip edilen · ${periodWord(period)}`}
@@ -529,7 +531,7 @@ function ClientTable({
           <tr className="border-b text-[11px] text-muted-foreground">
             {head("name", "Müşteri", false)}
             {head("cur", capitalize(periodWord(period)))}
-            {head("prev", "Önceki dönem")}
+            {head("prev", prevPeriodLabel(period))}
             {head("change", "Değişim")}
             <th className="px-3 py-2 text-left font-medium">Son 26 hafta</th>
             {source === "timesheet" && head("tracked", "Takip edilen")}

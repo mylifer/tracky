@@ -839,9 +839,19 @@ export function Delta({ value, className }: { value: number | null; className?: 
 }
 
 /** Kıyas notu: "▲ %12 geçen ayın aynı gününe göre"; önceki dönem boşsa bunu söyler. */
-export function Versus({ cur, prev, text }: { cur: number; prev: number; text: string }) {
+export function Versus({
+  cur,
+  prev,
+  text,
+  prevEmpty = "Önceki dönemde kayıt yok",
+}: {
+  cur: number;
+  prev: number;
+  text: string;
+  prevEmpty?: string;
+}) {
   const c = prev > 0 ? (cur - prev) / prev : null;
-  if (c === null) return <>{cur > 0 ? "Önceki dönemde kayıt yok" : "Bu dönemde kayıt yok"}</>;
+  if (c === null) return <>{cur > 0 ? prevEmpty : "Bu dönemde kayıt yok"}</>;
   return (
     <>
       <Delta value={c} /> {text}

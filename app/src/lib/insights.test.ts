@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { change, customLabel, periodRanges, sumWeekly } from "./insights";
+import { change, customLabel, periodRanges, prevPeriodEmpty, prevPeriodLabel, sumWeekly } from "./insights";
 import { isoDate } from "./dates";
 
 describe("dönem aralıkları", () => {
@@ -59,6 +59,18 @@ describe("dönem aralıkları", () => {
 
   it("özel aralığın adı", () => {
     expect(customLabel({ start: "2025-12-20", end: "2026-01-05" })).toMatch(/2025 – .* 2026$/);
+  });
+
+  it("önceki dönem sütun ve boş durum adları seçilen döneme uyar", () => {
+    expect(prevPeriodLabel("week")).toBe("Önceki hafta");
+    expect(prevPeriodLabel("month")).toBe("Önceki ay");
+    expect(prevPeriodLabel("lastMonth")).toBe("Önceki ay");
+    expect(prevPeriodLabel("quarter")).toBe("Önceki 3 ay");
+    expect(prevPeriodLabel("year")).toBe("Önceki 12 ay");
+    expect(prevPeriodLabel({ start: "2026-03-01", end: "2026-03-01" })).toBe("Önceki gün");
+    expect(prevPeriodLabel({ start: "2026-03-01", end: "2026-03-10" })).toBe("Önceki 10 gün");
+    expect(prevPeriodEmpty("week")).toBe("Önceki haftada kayıt yok");
+    expect(prevPeriodEmpty("month")).toBe("Önceki ayda kayıt yok");
   });
 });
 
