@@ -114,6 +114,7 @@ export function Block({
   const [resize, setResize] = useState<Resize | null>(null);
   // Kaydedilirken yeni sürükleme başlamasın: blok sınırları yenilenene kadar eskidir.
   const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState(false);
   const resizing = resize !== null;
   // Esc sürüklemeyi bırakır; blok değişmez.
   useEffect(() => {
@@ -205,6 +206,7 @@ export function Block({
           // Sütunun aralık seçimi başlamasın.
           e.stopPropagation();
           e.preventDefault();
+          setOpen(false);
           e.currentTarget.setPointerCapture(e.pointerId);
           const from = edge === "start" ? start : end;
           setResize({ edge, y0: e.clientY, from, at: from, snap: null });
@@ -266,7 +268,7 @@ export function Block({
   const SnapIcon = snapped?.kind === "meeting" ? CalendarDays : AppWindow;
   return (
     <>
-      <Popover>
+      <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
           <button
             className={cn(

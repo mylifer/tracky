@@ -700,6 +700,7 @@ function PlanBlockView({
         if (e.button !== 0) return;
         e.stopPropagation();
         e.preventDefault();
+        setOpen(false);
         e.currentTarget.setPointerCapture(e.pointerId);
         setDrag({ kind: "resize", edge, y0: e.clientY, at: edge === "start" ? b.start : b.end });
       }}
@@ -766,6 +767,7 @@ function PlanBlockView({
                 const dy = e.clientY - p.y0;
                 if (Math.abs(dy) >= DRAG_MIN_PX) {
                   movePending.current = null;
+                  setOpen(false);
                   e.currentTarget.setPointerCapture(p.pointerId);
                   const at = clampStart(snap(b.start + (dy / hourPx) * HOUR_MS));
                   setDrag({ kind: "move", y0: p.y0, at });
