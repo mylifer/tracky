@@ -8,7 +8,6 @@ import {
   Download,
   ExternalLink,
   FileSpreadsheet,
-  Inbox,
   Laptop,
   LoaderCircle,
   Pause,
@@ -741,43 +740,9 @@ export default function TrayPopover() {
               Çizelge
             </Button>
             <Button
-              variant="outline"
-              size="sm"
-              className="h-8 justify-start px-2.5 text-xs"
-              onClick={() => void api.openFromPopover("review")}
-            >
-              <Inbox className="size-3.5" />
-              Gözden geçir
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-8 justify-start px-2.5 text-xs"
-              onClick={() => void api.openFromPopover("assign-recent")}
-            >
-              <ClockArrowDown className="size-3.5" />
-              Son süreyi ata
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-8 justify-start px-2.5 text-xs"
-              disabled={syncing}
-              onClick={syncNow}
-            >
-              <RefreshCw className={syncing ? "size-3.5 animate-spin" : "size-3.5"} />
-              {syncing ? "Eşitleniyor…" : "Eşitle"}
-            </Button>
-          </div>
-          <div className="flex items-center gap-2">
-            <Button size="sm" className="h-8 flex-1 text-xs" onClick={() => void api.openFromPopover(null)}>
-              <ExternalLink className="size-3.5" />
-              Uygulamayı Aç
-            </Button>
-            <Button
               variant={update?.ready ? "default" : "outline"}
               size="sm"
-              className="h-8 shrink-0 px-2.5 text-xs"
+              className="h-8 justify-start px-2.5 text-xs"
               disabled={updateBusy}
               onClick={checkOrInstallUpdate}
               title={
@@ -803,7 +768,30 @@ export default function TrayPopover() {
                       ? "Denetleniyor…"
                       : "Güncelle"}
             </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 justify-start px-2.5 text-xs"
+              onClick={() => void api.openFromPopover("assign-recent")}
+            >
+              <ClockArrowDown className="size-3.5" />
+              Son süreyi ata
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 justify-start px-2.5 text-xs"
+              disabled={syncing}
+              onClick={syncNow}
+            >
+              <RefreshCw className={syncing ? "size-3.5 animate-spin" : "size-3.5"} />
+              {syncing ? "Eşitleniyor…" : "Eşitle"}
+            </Button>
           </div>
+          <Button size="sm" className="h-8 w-full text-xs" onClick={() => void api.openFromPopover(null)}>
+            <ExternalLink className="size-3.5" />
+            Uygulamayı Aç
+          </Button>
         </div>
       </div>
     </div>
