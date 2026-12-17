@@ -224,7 +224,10 @@ export function FileRowItem({
       try {
         const written = { ...next, row: await api.saveSheetRow(sheet.id, expect, next) };
         if (latest.current === next) latest.current = written;
-        patchFile((rows) => rows.map((r) => (sameFileRow(r, expect) ? written : r)));
+        patchFile((rows) => {
+          const idx = rows.findIndex((r) => (expect.row > 0 && r.row === expect.row) || sameFileRow(r, expect));
+          return idx < 0 ? rows : rows.map((r, i) => (i === idx ? written : r));
+        });
         after?.(written);
       } catch (e) {
         if (latest.current === next) {
@@ -277,7 +280,10 @@ export function FileRowItem({
           run: () =>
             runFile(async () => {
               const back = { ...before, row: await api.saveSheetRow(sheet.id, moved, before) };
-              patchFile((rows) => rows.map((r) => (sameFileRow(r, moved) ? back : r)));
+              patchFile((rows) => {
+                const idx = rows.findIndex((r) => (moved.row > 0 && r.row === moved.row) || sameFileRow(r, moved));
+                return idx < 0 ? rows : rows.map((r, i) => (i === idx ? back : r));
+              });
             })(),
         },
       }),
@@ -289,7 +295,10 @@ export function FileRowItem({
     const gone = latest.current;
     runFile(async () => {
       await api.deleteSheetRow(sheet.id, gone);
-      patchFile((rows) => rows.filter((r) => !sameFileRow(r, gone)));
+      patchFile((rows) => {
+        const idx = rows.findIndex((r) => (gone.row > 0 && r.row === gone.row) || sameFileRow(r, gone));
+        return idx < 0 ? rows : rows.filter((_, i) => i !== idx);
+      });
       toast(
         `Satır ${w.from} silindi`,
         restorable

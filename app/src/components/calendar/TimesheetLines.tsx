@@ -44,9 +44,11 @@ export function sheetSpans(entries: EntryView[]): SheetSpan[] {
     let parts = (entry.coverage ?? []).filter(([a, b]) => b > a);
     if (parts.length === 0) {
       const [y, mo, d] = entry.date.split("-").map(Number);
-      const [h, m] = entry.start.split(":").map(Number);
-      const start = +new Date(y, mo - 1, d, h, m);
-      parts = [[start, start + entry.hours * HOUR_MS]];
+      const [h = 0, m = 0] = entry.start.split(":").map(Number);
+      if (Number.isFinite(y) && Number.isFinite(mo) && Number.isFinite(d) && Number.isFinite(h) && Number.isFinite(m)) {
+        const start = +new Date(y, mo - 1, d, h, m);
+        parts = [[start, start + entry.hours * HOUR_MS]];
+      }
     }
     return { entry, parts, length: parts.reduce((t, [a, b]) => t + b - a, 0) };
   });
@@ -112,10 +114,11 @@ export function sheetItems(entries: EntryView[], blocks: WorkBlock[], from: Date
   const ends: number[] = [];
   const rows: SheetItem[] = entries
     .filter((entry) => entry.date === day)
-    .map((entry) => {
+    .flatMap((entry) => {
       const [h, m] = entry.start.split(":").map(Number);
+      if (!entry.start || !Number.isFinite(h) || !Number.isFinite(m)) return [];
       const start = +new Date(from.getFullYear(), from.getMonth(), from.getDate(), h, m);
-      return { entry, key: entry.key, start, end: start + entry.hours * HOUR_MS, real: realEnd(entry, start) };
+      return [{ entry, key: entry.key, start, end: start + entry.hours * HOUR_MS, real: realEnd(entry, start) }];
     })
     .sort((a, b) => a.start - b.start || b.end - a.end)
     .map(({ real, ...item }) => {

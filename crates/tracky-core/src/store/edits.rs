@@ -389,17 +389,20 @@ impl Store {
 
     /// Silinmiş kuralı (aynı kimlikle) geri getirir.
     pub fn restore_rule(&self, rule: &Rule) -> Result<()> {
+        let tx = self.savepoint()?;
         self.upsert_rule(rule)?;
         self.conn.execute(
             "UPDATE rules SET deleted_at = NULL, updated_at = MAX(?2, updated_at + 1)
              WHERE id = ?1 AND deleted_at IS NOT NULL",
             params![rule.id, ms(Utc::now())],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
     /// Silinmiş etiketi ve onunla birlikte silinen kuralları geri getirir.
     pub fn restore_tag(&self, id: &str, deleted_at: DateTime<Utc>) -> Result<()> {
+        let tx = self.savepoint()?;
         let now = ms(Utc::now());
         let n = self.conn.execute(
             "UPDATE tags SET deleted_at = NULL, updated_at = MAX(?2, updated_at + 1)
@@ -414,6 +417,7 @@ impl Store {
              WHERE tag_id = ?1 AND deleted_at = ?2",
             params![id, ms(deleted_at), now],
         )?;
+        tx.commit()?;
         Ok(())
     }
 

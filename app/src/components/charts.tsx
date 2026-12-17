@@ -164,7 +164,7 @@ export function StackedBars({
         }}
       >
         {width > 0 && (
-          <svg width={width} height={height} role="img" className="block">
+          <svg width={width} height={height} role="img" aria-label="Yığılmış sütun grafiği" className="block">
             <YAxis max={max} height={H} top={T} width={width} />
             {hover !== null && (
               <rect
@@ -291,7 +291,7 @@ export function LineChart({
         }}
       >
         {width > 0 && (
-          <svg width={width} height={height} role="img" className="block">
+          <svg width={width} height={height} role="img" aria-label="Çizgi grafiği" className="block">
             <YAxis max={max} height={H} top={T} width={width} />
             {hover !== null && <line x1={x(hover)} x2={x(hover)} y1={T} y2={T + H} stroke="var(--border)" />}
             {series.map((s) => {
@@ -592,7 +592,7 @@ export function HourBars({ hours: secs, color, height = 110 }: { hours: number[]
         }}
       >
         {width > 0 && (
-          <svg width={width} height={height} role="img" className="block">
+          <svg width={width} height={height} role="img" aria-label="Saatlik dağılım grafiği" className="block">
             {shown.map((v, i) => {
               const h = (v / max) * H;
               const w = Math.max(2, bw - Math.min(6, bw * 0.3));
@@ -712,7 +712,7 @@ export function BurnChart({
         }}
       >
         {width > 0 && (
-          <svg width={width} height={height} role="img" className="block">
+          <svg width={width} height={height} role="img" aria-label="Kümülatif tempo grafiği" className="block">
             {Array.from({ length: tickCount(max / day) + 1 }, (_, i) => {
               const v = (max / tickCount(max / day)) * i;
               return (

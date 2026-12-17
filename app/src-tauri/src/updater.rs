@@ -263,7 +263,8 @@ pub(crate) fn install(app: &AppHandle) -> Result<(), String> {
     let Some((update, bytes)) = lock(&app.state::<UpdateState>().pending).take() else {
         return Err("Kurulacak güncelleme yok".into());
     };
-    // Yeni sürüm ilk açıldığında notları gösterilsin.
+    let prev_whats_new = saved_whats_new(app);
+    // Yeni sürüm ilk açıldığında notları gösterilsin; kurulum başarısız olursa eski kayıt geri konur.
     save_whats_new(
         app,
         &WhatsNew {
@@ -273,6 +274,9 @@ pub(crate) fn install(app: &AppHandle) -> Result<(), String> {
         },
     );
     if let Err(e) = update.install(bytes) {
+        if let Some(prev) = prev_whats_new {
+            save_whats_new(app, &prev);
+        }
         // İndirilen paket gitti: "hazır" görünmesin, bir sonraki denetim yeniden indirsin.
         let msg = failed("kurulamadı", e);
         set(app, |s| {

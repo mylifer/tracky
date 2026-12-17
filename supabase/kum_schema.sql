@@ -349,6 +349,7 @@ create policy "kendi satırları" on kum.plan_blocks for all to authenticated
 revoke all on all tables in schema kum from anon;
 revoke truncate, references, trigger on all tables in schema kum from authenticated;
 grant select, insert, update, delete on all tables in schema kum to authenticated;
+revoke delete on kum.sync_nudges from authenticated;
 grant all on all tables in schema kum to service_role;
 alter default privileges in schema kum grant select, insert, update, delete on tables to authenticated;
 alter default privileges in schema kum grant all on tables to service_role;
@@ -467,3 +468,5 @@ $$;
 drop trigger if exists kum_lww on kum.timesheet_entries;
 create trigger kum_lww before insert or update on kum.timesheet_entries
     for each row execute function kum.kum_lww_timesheet_entries();
+
+notify pgrst, 'reload schema';

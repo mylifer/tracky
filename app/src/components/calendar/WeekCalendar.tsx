@@ -143,8 +143,22 @@ export function WeekCalendar({
               onRange={onRange && ((a, b, x, y) => onRange(fromWallMs(a, dayStart), fromWallMs(b, dayStart), x, y))}
             >
               {placeSessions(
-                blocks.filter((b) => +new Date(b.start) >= dayStart && +new Date(b.start) < dayEnd),
-                idle.filter((s) => +new Date(s.start) >= dayStart && +new Date(s.start) < dayEnd),
+                blocks.flatMap((b) => {
+                  const s = Math.max(+new Date(b.start), dayStart);
+                  const e = Math.min(+new Date(b.end), dayEnd);
+                  if (e <= s) return [];
+                  return s === +new Date(b.start) && e === +new Date(b.end)
+                    ? [b]
+                    : [{ ...b, start: new Date(s).toISOString(), end: new Date(e).toISOString() }];
+                }),
+                idle.flatMap((sp) => {
+                  const s = Math.max(+new Date(sp.start), dayStart);
+                  const e = Math.min(+new Date(sp.end), dayEnd);
+                  if (e <= s) return [];
+                  return s === +new Date(sp.start) && e === +new Date(sp.end)
+                    ? [sp]
+                    : [{ ...sp, start: new Date(s).toISOString(), end: new Date(e).toISOString() }];
+                }),
                 top,
                 range.px,
               ).map(({ block, idle: span, away, top: t, height }) =>

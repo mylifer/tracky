@@ -338,6 +338,11 @@ describe("kurallar", () => {
     const resized = resize(overlapping, "inner", "start", at("09:15"), NOW);
     const inner = resized.find((x) => x.id === "inner")!;
     expect(inner.end).toBeGreaterThan(inner.start);
+
+    // Çakışan iki bloktan birincisinin sonu çekilince içteki çakışan blok yüzünden geriye sıçramamalı.
+    const resizedLong = resize(overlapping, "long", "end", at("11:30"), at("12:00"));
+    const long = resizedLong.find((x) => x.id === "long")!;
+    expect(long.end).toBe(at("11:30"));
   });
 
   it("move shifts a block preserving duration and stops at neighboring confirmed blocks", () => {

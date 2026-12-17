@@ -483,6 +483,8 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
         } as Record<string, string>
       )[e.key.toLowerCase()];
       if (!target || e.shiftKey) return;
+      // Ayarlar sayfasında ⌘F / Ctrl+F sayfa içi ayar aramasına gider.
+      if (target === "search" && view === "settings") return;
       e.preventDefault();
       navigate(target);
       return;
@@ -556,7 +558,7 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
         onView={setView}
         onMode={selectMode}
         onSettings={() => openSettings()}
-        onOpenSync={() => openSettings("sync")}
+        onOpenSync={() => openSettings("senkronizasyon")}
         onPalette={() => setPalette(true)}
         update={update}
         onUpdate={setUpdate}
@@ -571,7 +573,7 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
             <span className="min-w-0 flex-1">{syncWarning}</span>
             <button
               type="button"
-              onClick={() => openSettings("sync")}
+              onClick={() => openSettings("senkronizasyon")}
               className="shrink-0 rounded bg-amber-500/20 px-2 py-0.5 font-medium hover:bg-amber-500/30"
             >
               Eşitleme ayarları

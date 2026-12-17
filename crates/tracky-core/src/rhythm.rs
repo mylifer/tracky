@@ -81,21 +81,41 @@ pub fn build(
         })
         .collect();
 
-    let items: Vec<Activity<'_>> = classified
-        .iter()
-        .map(|(a, b, s, cat, proj)| Activity {
-            start: *a,
-            end: *b,
-            app_id: &s.app_id,
-            app_name: &s.app_name,
-            category: cat.as_deref(),
-            project: proj.as_deref(),
-            block_start: Activity::starts_block(s, *a),
-        })
-        .collect();
-
-    let stats = analyze(&items);
-    from_blocks(&stats.blocks)
+    // Blokları `report::build` ve `project_stats::build` gibi yerel gece yarısından böl:
+    // gece yarısını aşan çalışma iki güne ayrı düşsün, derin çalışma süresi tutarlı olsun.
+    let mut blocks = Vec::new();
+    let mut day_cursor = from;
+    while day_cursor < to {
+        let local_day = day_cursor.with_timezone(&Local).date_naive();
+        let next_day = local_day
+            .succ_opt()
+            .map(crate::local_midnight_utc)
+            .filter(|&t| t > day_cursor)
+            .unwrap_or(to)
+            .min(to);
+        let items: Vec<Activity<'_>> = classified
+            .iter()
+            .filter_map(|(a, b, s, cat, proj)| {
+                let da = (*a).max(day_cursor);
+                let db = (*b).min(next_day);
+                if db <= da {
+                    return None;
+                }
+                Some(Activity {
+                    start: da,
+                    end: db,
+                    app_id: &s.app_id,
+                    app_name: &s.app_name,
+                    category: cat.as_deref(),
+                    project: proj.as_deref(),
+                    block_start: Activity::starts_block(s, da),
+                })
+            })
+            .collect();
+        blocks.extend(analyze(&items).blocks);
+        day_cursor = next_day;
+    }
+    from_blocks(&blocks)
 }
 
 fn is_deep(b: &WorkBlock) -> bool {

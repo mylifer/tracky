@@ -1006,3 +1006,20 @@ fn a_row_runs_until_its_work_ends_not_its_rounded_hours() {
         t(90)
     );
 }
+
+#[test]
+fn merge_preserves_manual_entry_hours_when_combined_with_tracked() {
+    let ms = |m| t(m).timestamp_millis();
+    let tracked = TimesheetEntry {
+        coverage: Some(vec![[ms(0), ms(60)]]),
+        actual_hours: Some(1.0),
+        ..entry("a", EntryKind::Working, 9, 0, 1.0)
+    };
+    let manual = TimesheetEntry {
+        coverage: Some(vec![]),
+        actual_hours: None,
+        ..entry("a", EntryKind::Working, 10, 0, 2.0)
+    };
+    let merged = merge(&[tracked, manual]).unwrap();
+    assert!((merged.hours - 3.0).abs() < 1e-6, "hours={}", merged.hours);
+}
