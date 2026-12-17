@@ -84,7 +84,7 @@ export function useSidebarBadges(_view: View): SidebarBadges {
     Promise.all([api.unassigned(isoDate(startOfWeek(today())), 7), api.taxonomy()]).then(
       ([u, tax]) => {
         const hasProjects = tax.tags.some((t) => t.kind === "project" && !t.archived);
-        const secs = u.totalSeconds + u.idleSeconds;
+        const secs = u.totalSeconds;
         setUnassigned(hasProjects && secs >= UNASSIGNED_MIN ? secs : 0);
       },
       () => {},
