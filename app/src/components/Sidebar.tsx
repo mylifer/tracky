@@ -28,10 +28,29 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import { UpdateCard } from "./UpdateCard";
 import { WhatsNewCard } from "./WhatsNewCard";
 
-const REPORTS: { id: Mode; label: string }[] = [
-  { id: "day", label: "Gün" },
-  { id: "week", label: "Hafta" },
-  { id: "month", label: "Ay" },
+const shortMonthFmt = new Intl.DateTimeFormat("tr-TR", { month: "short" });
+
+/** ISO-8601 hafta numarası (1–53). */
+function isoWeekNumber(d: Date): number {
+  const utc = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+  const day = utc.getUTCDay() || 7;
+  utc.setUTCDate(utc.getUTCDate() + 4 - day);
+  const yearStart = new Date(Date.UTC(utc.getUTCFullYear(), 0, 1));
+  return Math.ceil(((+utc - +yearStart) / 86_400_000 + 1) / 7);
+}
+
+const REPORTS: { id: Mode; label: string; key: string; top: (d: Date) => string }[] = [
+  { id: "day", label: "Gün", key: "1", top: (d) => String(d.getDate()) },
+  { id: "week", label: "Hafta", key: "2", top: (d) => `H${isoWeekNumber(d)}` },
+  {
+    id: "month",
+    label: "Ay",
+    key: "3",
+    top: (d) => {
+      const m = shortMonthFmt.format(d).replace(/\.$/, "");
+      return m.charAt(0).toLocaleUpperCase("tr") + m.slice(1);
+    },
+  },
 ];
 
 export type SidebarBadges = {
@@ -135,6 +154,32 @@ export function Sidebar({
         </kbd>
       </button>
       <nav className="flex flex-1 flex-col gap-4 overflow-y-auto px-2.5 pt-1">
+        <div role="group" aria-label="Takvim görünümü" className="grid grid-cols-3 gap-1.5">
+          {REPORTS.map((r) => {
+            const active = view === r.id;
+            const now = today();
+            return (
+              <button
+                key={r.id}
+                type="button"
+                onClick={() => onMode(r.id)}
+                aria-current={active ? "page" : undefined}
+                title={`${r.label} (${isMac ? "⌘" : "Ctrl+"}${r.key})`}
+                className={cn(
+                  "flex flex-col items-center justify-center rounded-lg border py-1.5 transition-all outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                  active
+                    ? "border-primary/70 bg-primary/12 text-foreground shadow-2xs"
+                    : "border-sidebar-border/80 bg-background/45 text-sidebar-foreground/75 hover:bg-sidebar-accent hover:text-foreground dark:bg-white/5 dark:hover:bg-white/10",
+                )}
+              >
+                <span aria-hidden className={cn("text-xs leading-none font-bold tabular", active && "text-primary")}>
+                  {r.top(now)}
+                </span>
+                <span className="mt-1 text-[10.5px] leading-none font-medium">{r.label}</span>
+              </button>
+            );
+          })}
+        </div>
         <NavSection title="Çalışma">
           <NavItem icon={<House />} active={view === "home"} onClick={() => onView("home")}>
             Bugün
@@ -166,32 +211,7 @@ export function Sidebar({
             Gözden geçir
           </NavItem>
         </NavSection>
-        <NavSection title="Takvim & Analiz">
-          <div
-            role="group"
-            aria-label="Takvim görünümü"
-            className="mb-1 grid grid-cols-3 gap-0.5 rounded-md bg-sidebar-accent/50 p-0.5"
-          >
-            {REPORTS.map((r) => {
-              const active = view === r.id;
-              return (
-                <button
-                  key={r.id}
-                  type="button"
-                  onClick={() => onMode(r.id)}
-                  aria-current={active ? "page" : undefined}
-                  className={cn(
-                    "h-6 rounded-sm text-[11.5px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
-                    active
-                      ? "bg-background text-foreground shadow-2xs"
-                      : "text-sidebar-foreground/75 hover:text-foreground",
-                  )}
-                >
-                  {r.label}
-                </button>
-              );
-            })}
-          </div>
+        <NavSection title="Analiz">
           <NavItem icon={<TrendingUp />} active={view === "trends"} onClick={() => onView("trends")}>
             Eğilimler
           </NavItem>
