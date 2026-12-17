@@ -1464,7 +1464,8 @@ impl Store {
         {
             self.conn.execute(
                 &format!(
-                    "UPDATE timesheet_entries SET consultant = ?2, {TOUCH}, {STATE} WHERE id = ?1"
+                    "UPDATE timesheet_entries SET consultant = ?2, {TOUCH}, {STATE}
+                     WHERE id = ?1 AND deleted_at IS NULL"
                 ),
                 params![id, c],
             )?;
@@ -1481,7 +1482,8 @@ impl Store {
             self.conn.execute(
                 &format!(
                     "UPDATE timesheet_entries SET exported_at = NULL, timesheet_id = NULL,
-                        consultant = NULL, dismissed_at = ?2, {TOUCH}, {STATE} WHERE id = ?1"
+                        consultant = NULL, dismissed_at = ?2, {TOUCH}, {STATE}
+                     WHERE id = ?1 AND deleted_at IS NULL"
                 ),
                 params![id, ms(Utc::now())],
             )?;
@@ -1506,7 +1508,7 @@ impl Store {
                 &format!(
                     "UPDATE timesheet_entries SET exported_at = ?2, timesheet_id = ?3,
                         consultant = NULLIF(TRIM(?4), ''), {TOUCH}, {STATE}
-                     WHERE id = ?1"
+                     WHERE id = ?1 AND deleted_at IS NULL"
                 ),
                 params![id, ms(at), sheet_id, consultant],
             )?;
@@ -1523,7 +1525,7 @@ impl Store {
                 &format!(
                     "UPDATE timesheet_entries SET exported_at = NULL, timesheet_id = NULL,
                         consultant = NULL, {TOUCH}, {STATE}
-                     WHERE id = ?1"
+                     WHERE id = ?1 AND deleted_at IS NULL"
                 ),
                 params![id],
             )?;
@@ -1539,7 +1541,7 @@ impl Store {
                 "UPDATE timesheet_entries SET date = ?2, start = ?3, hours = ?4, kind = ?5,
                     details = ?6, party = ?7, project_id = ?8, division = ?9, actual_hours = ?10,
                     {TOUCH}
-                 WHERE id = ?1"
+                 WHERE id = ?1 AND deleted_at IS NULL"
             ),
             params![
                 id,
@@ -1612,7 +1614,10 @@ impl Store {
 
     fn set_coverage(&self, id: &str, coverage: Option<String>) -> Result<usize> {
         Ok(self.conn.execute(
-            &format!("UPDATE timesheet_entries SET coverage = ?2, {TOUCH} WHERE id = ?1"),
+            &format!(
+                "UPDATE timesheet_entries SET coverage = ?2, {TOUCH}
+                 WHERE id = ?1 AND deleted_at IS NULL"
+            ),
             params![id, coverage],
         )?)
     }

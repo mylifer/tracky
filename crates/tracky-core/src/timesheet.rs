@@ -1273,8 +1273,14 @@ pub fn without_legacy(
             out.push(e.clone());
         } else if rest >= min_rest {
             let shift = Duration::seconds((used * 3600.0).round() as i64);
+            let (shifted, wrapped) = e.start.overflowing_add_signed(shift);
+            let start = if wrapped > 0 {
+                NaiveTime::from_hms_opt(23, 59, 0).unwrap()
+            } else {
+                shifted
+            };
             out.push(TimesheetEntry {
-                start: e.start.overflowing_add_signed(shift).0,
+                start,
                 hours: round_quarter(rest),
                 actual_hours: Some(rest),
                 coverage: e
@@ -1532,14 +1538,22 @@ pub fn merge(rows: &[TimesheetEntry]) -> Result<TimesheetEntry, MergeError> {
     let rounded = rows
         .iter()
         .all(|e| (e.hours - round_quarter(e.worked())).abs() < 1e-9);
-    let coalesced = rows
+    let per_row_spans = rows
         .iter()
         .map(|e| e.coverage.as_deref().map(from_coverage))
-        .collect::<Option<Vec<_>>>()
-        .map(|all| coalesce(all.concat()));
-    // Tüm birleştirilen satırların kaplama aralığı biliniyorsa çakışan kısımlar iki kez sayılmaz.
+        .collect::<Option<Vec<_>>>();
+    // Elle eklenen satırların kaplaması boştur (`Some(vec![])`); tüm satırların dolu
+    // kaplaması yoksa çakışmasız toplamı yalnızca kaplama üzerinden hesaplamak elle
+    // eklenen saati siler.
+    let all_tracked = per_row_spans
+        .as_ref()
+        .is_some_and(|all| all.iter().all(|s| !s.is_empty()));
+    let coalesced = per_row_spans.map(|all| coalesce(all.concat()));
+    // Tüm birleştirilen satırların dolu kaplama aralığı biliniyorsa çakışan kısımlar iki kez sayılmaz.
     let worked: f64 = match &coalesced {
-        Some(spans) if !spans.is_empty() => total(spans).num_milliseconds() as f64 / 3_600_000.0,
+        Some(spans) if all_tracked && !spans.is_empty() => {
+            total(spans).num_milliseconds() as f64 / 3_600_000.0
+        }
         _ => rows.iter().map(|e| e.worked()).sum(),
     };
     let hours = if rounded {

@@ -508,13 +508,14 @@ export function PlanColumn({
     resize: (b, edge, t) => {
       const [list, map, meetings] = materialize([b.id]);
       const clampedT = Math.max(dayStart, Math.min(dayEnd, snap(t)));
-      const next = resize(list, idOf(map, b.id), edge, clampedT, Math.min(Math.max(Date.now(), b.end), dayEnd));
+      const nowCap = Math.min(Math.max(snap(Date.now()), b.end), dayEnd);
+      const next = resize(list, idOf(map, b.id), edge, clampedT, nowCap);
       if (next === list) return;
       void save(next, "Blok değişti", meetings);
     },
     move: (b, targetStart) => {
       const [list, map, meetings] = materialize([b.id]);
-      const maxEnd = Math.min(Math.max(Date.now(), b.end), dayEnd);
+      const maxEnd = Math.min(Math.max(snap(Date.now()), b.end), dayEnd);
       const next = move(list, idOf(map, b.id), snap(targetStart), dayStart, maxEnd);
       if (next === list) return;
       void save(next, "Blok taşındı", meetings);
@@ -594,17 +595,18 @@ if (typeof window !== "undefined") {
 
 function usePastNames(): string[] {
   const [names, setNames] = useState<string[]>([]);
-  useEffect(() => {
+  const load = useCallback(() => {
     pastNames ??= api.timesheetDetails().catch(() => {
       pastNames = null;
       return [];
     });
-    let live = true;
-    void pastNames.then((n) => live && setNames(n));
-    return () => {
-      live = false;
-    };
+    void pastNames.then((n) => setNames(n));
   }, []);
+  useEffect(load, [load]);
+  useChanged(() => {
+    pastNames = null;
+    load();
+  });
   return names;
 }
 
@@ -687,14 +689,23 @@ function PlanBlockView({
   const full = height >= FULL_LABEL_PX;
   const label = height >= LABEL_MIN_PX;
 
+  const lanePos =
+    lanes > 1
+      ? {
+          left: `calc(${(lane / lanes) * 100}% + 2px)`,
+          width: `calc(${100 / lanes}% - 4px)`,
+        }
+      : undefined;
+
   const handle = (edge: "start" | "end") => (
     <span
       aria-hidden
       className={cn(
-        "group/h absolute inset-x-1 z-[5] flex h-2 cursor-ns-resize justify-center",
+        "group/h absolute z-[5] flex h-2 cursor-ns-resize justify-center",
+        lanes <= 1 && "inset-x-1",
         edge === "end" && "items-end",
       )}
-      style={{ top: edge === "start" ? y - 2 : y + height - 6 }}
+      style={{ top: edge === "start" ? y - 2 : y + height - 6, ...lanePos }}
       title="Sürükle: yalnızca bu blok değişir, yandaki bloğun kenarında durur"
       onPointerDown={(e) => {
         if (e.button !== 0) return;
@@ -713,7 +724,7 @@ function PlanBlockView({
           drag.edge === "start"
             ? Math.max(dayStart, Math.min(at, b.end - 5 * 60_000))
             : Math.min(dayEnd, Math.max(at, b.start + 5 * 60_000));
-        const capped = drag.edge === "start" ? clamped : Math.min(clamped, Math.max(Date.now(), b.end));
+        const capped = drag.edge === "start" ? clamped : Math.min(clamped, Math.max(snap(Date.now()), b.end));
         if (capped !== drag.at) setDrag({ ...drag, at: capped });
       }}
       onPointerUp={() => {
@@ -727,14 +738,6 @@ function PlanBlockView({
       <i className="mx-auto h-[3px] w-6 rounded-full bg-foreground/40 opacity-0 transition-opacity group-hover/h:opacity-100" />
     </span>
   );
-
-  const lanePos =
-    lanes > 1
-      ? {
-          left: `calc(${(lane / lanes) * 100}% + 2px)`,
-          width: `calc(${100 / lanes}% - 4px)`,
-        }
-      : undefined;
 
   return (
     <>
@@ -751,13 +754,14 @@ function PlanBlockView({
               drag?.kind === "move" && "z-20 cursor-grabbing shadow-md",
             )}
             onPointerDown={(e) => {
+              swallowClick.current = false;
               if (splitting || e.button !== 0) return;
               e.stopPropagation();
               movePending.current = { y0: e.clientY, pointerId: e.pointerId };
             }}
             onPointerMove={(e) => {
               const p = movePending.current;
-              const maxEnd = Math.min(Math.max(Date.now(), b.end), dayEnd);
+              const maxEnd = Math.min(Math.max(snap(Date.now()), b.end), dayEnd);
               const clampStart = (t: number) => Math.max(dayStart, Math.min(t, maxEnd - origDur));
               if (p) {
                 if (e.buttons === 0) {
@@ -862,8 +866,11 @@ function PlanBlockView({
           tabIndex={0}
           aria-label={`${title}: bölmek için tıkla`}
           data-plan-split
-          className="absolute inset-x-0.5 z-[6] cursor-row-resize rounded-[5px] ring-2 ring-[var(--cat)]"
-          style={{ top: y, height, ["--cat" as string]: color }}
+          className={cn(
+            "absolute z-[6] cursor-row-resize rounded-[5px] ring-2 ring-[var(--cat)]",
+            lanes <= 1 && "inset-x-0.5",
+          )}
+          style={{ top: y, height, ...lanePos, ["--cat" as string]: color }}
           title="Bölmek istediğin yere tıkla (Esc: vazgeç)"
           onPointerMove={(e) => {
             const r = e.currentTarget.getBoundingClientRect();

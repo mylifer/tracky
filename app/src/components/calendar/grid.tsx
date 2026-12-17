@@ -154,6 +154,7 @@ export function Column({
       style={{ height: (range.last - range.first) * range.px }}
       title={interactive ? "Boş alana tıkla: elle kayıt · sürükle: aralığı seç" : undefined}
       onPointerDown={(e) => {
+        swallowClick.current = false;
         // Bloğun ayrıntı kartı gibi portallardaki olaylar da React ağacında buraya yayılır;
         // yalnızca sütunun kendi alanında başlayan basışlar sürükleme başlatır.
         if (!interactive || e.button !== 0 || !e.currentTarget.contains(e.target as Node)) return;

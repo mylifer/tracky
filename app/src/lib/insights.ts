@@ -350,7 +350,7 @@ async function fetchInsights(period: Period): Promise<Insights> {
     rules: t.rules,
     budgets,
     source: sheet ? "timesheet" : "tracked",
-    periods: trends.periods,
+    periods: sheet && trends.periods.length < expectedPeriods.length ? expectedPeriods : trends.periods,
     weekly: sheet?.weekly ?? weekly,
     cur: sheet?.cur ?? tracked,
     prev: sheet?.prev ?? toMap(p.projects),

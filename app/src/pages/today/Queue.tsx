@@ -2,7 +2,7 @@ import { useMemo, type ReactNode } from "react";
 import { ChevronRight, FileSpreadsheet, FolderKanban, Inbox, Tags, Wallet } from "lucide-react";
 import { formatDuration } from "../../api";
 import { Card, CardContent } from "../../components/ui/card";
-import { budgetRatio, budgetState, formatDays, monthlyPace } from "../../lib/budget";
+import { budgetRatio, budgetState, formatDays, isMonthlyBudget, monthlyPace } from "../../lib/budget";
 import { parseIsoDate } from "../../lib/dates";
 import { tagMap } from "../../lib/tags";
 import { UNASSIGNED_MIN } from "../../lib/timesheet";
@@ -73,7 +73,7 @@ export function Queue({
     const clientName = data.clients.find((c) => c.id === b.id)?.name;
     if (!clientName) continue;
     const dayHours = data.budgets?.dayHours ?? 8;
-    if (b.period === "total") {
+    if (!isMonthlyBudget(b)) {
       const state = budgetState(b);
       if (state === "ok") continue;
       tasks.push({

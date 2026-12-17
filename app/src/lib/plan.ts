@@ -350,7 +350,14 @@ export function resize(list: Slot[], id: string, edge: "start" | "end", t: numbe
   // Gelecekteki ya da yeni başlamış takvim toplantısını boyutlandırırken `now` yüzünden
   // bitiş başlangıcın gerisine düşüp bloğu silmesin.
   const limit = Math.max(now, b.end);
-  const hi = Math.min(s[i + 1]?.start ?? Infinity, limit);
+  let nextStart = Infinity;
+  for (let k = i + 1; k < s.length; k++) {
+    if (s[k].start >= b.end) {
+      nextStart = s[k].start;
+      break;
+    }
+  }
+  const hi = Math.min(nextStart, limit);
   if (hi < b.start + SNAP) return list;
   const v = Math.min(hi, Math.max(t, b.start + SNAP));
   return s.map((x, k) => (k === i ? { ...x, end: v } : x));

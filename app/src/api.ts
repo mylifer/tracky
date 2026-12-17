@@ -286,7 +286,7 @@ export type ProjectStats = {
   /** Yerel saate göre günün 24 saatine dağılım. */
   hours: number[];
   apps: { appId: string; appName: string; seconds: number }[];
-  titles: { appId: string; appName: string; seconds: number; title: string }[];
+  titles: { appName: string; seconds: number; title: string }[];
   categories: Bucket[];
   /** Çoğunluğu bu projede geçen çalışma blokları. */
   blocks: number;

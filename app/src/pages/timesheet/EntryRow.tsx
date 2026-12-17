@@ -163,7 +163,10 @@ export function EntryRow({
           className={cell}
           disabled={!editable}
           value={draft.start.slice(0, 5)}
-          onChange={(e) => setDraft({ ...draft, start: `${e.target.value}:00` })}
+          onChange={(e) => {
+            if (!e.target.value) return;
+            setDraft({ ...draft, start: `${e.target.value}:00` });
+          }}
           onBlur={commit}
           aria-label="Başlangıç"
         />

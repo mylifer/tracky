@@ -206,13 +206,26 @@ export async function answerSmartQuery(raw: string): Promise<SmartAnswer | null>
     const usedTotal = list.reduce((s, b) => s + b.usedSeconds / (dayHours * 3600), 0);
     const budgetTotal = list.reduce((s, b) => s + b.budgetDays, 0);
     const rem = budgetTotal - usedTotal;
-    const allMonthly = list.every((b) => b.period === "monthly");
-    const allTotal = list.every((b) => b.period === "total");
-    const label = allMonthly ? "Bu ayki bütçe" : allTotal ? "Toplam bütçe" : "Bütçe";
+    const allMonthly = list.every((b) => isMonthlyBudget(b));
+    const allTotal = list.every((b) => !isMonthlyBudget(b));
+    if (!matchedClient && !allMonthly && !allTotal) {
+      const mList = list.filter((b) => isMonthlyBudget(b));
+      const tList = list.filter((b) => !isMonthlyBudget(b));
+      const mUsed = mList.reduce((s, b) => s + b.usedSeconds / (dayHours * 3600), 0);
+      const mBud = mList.reduce((s, b) => s + b.budgetDays, 0);
+      const tUsed = tList.reduce((s, b) => s + b.usedSeconds / (dayHours * 3600), 0);
+      const tBud = tList.reduce((s, b) => s + b.budgetDays, 0);
+      return {
+        title: "Müşteri bütçeleri (aylık ve toplam ayrı)",
+        value: `Aylık ${fmtAg(mUsed)} / ${fmtAg(mBud)} ag`,
+        detail: `Toplam sözleşmeler: ${fmtAg(tUsed)} / ${fmtAg(tBud)} ag`,
+      };
+    }
+    const label = allMonthly ? "Bu ayki bütçe" : "Toplam bütçe";
     return {
       title: matchedClient
         ? `${matchedClient.name} · ${label}`
-        : `Toplam müşteri bütçesi (${allMonthly ? "bu ay" : "karma"})`,
+        : `Müşteri bütçeleri (${allMonthly ? "bu ay" : "toplam"})`,
       value: `${fmtAg(usedTotal)} / ${fmtAg(budgetTotal)} ag`,
       detail:
         rem >= 0

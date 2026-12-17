@@ -20,6 +20,7 @@ import { api, formatDuration, type Suggestions, type SyncStatus, type TrackingSt
 import { isoDate, formatTime, parseIsoDate, startOfWeek, today } from "../lib/dates";
 import { useChanged } from "../lib/feedback";
 import { useTauriEvent } from "../lib/useTauriEvent";
+import { UNASSIGNED_MIN } from "../lib/timesheet";
 import { cn } from "../lib/utils";
 import type { Mode, View } from "../lib/views";
 import { Button } from "./ui/button";
@@ -80,8 +81,12 @@ export function useSidebarBadges(_view: View): SidebarBadges {
   const [pendingDates, setPendingDates] = useState<string[]>([]);
   const refreshBadges = useCallback(() => {
     api.suggestions().then(onSuggestions, () => {});
-    api.unassigned(isoDate(startOfWeek(today())), 7).then(
-      (u) => setUnassigned(u.totalSeconds),
+    Promise.all([api.unassigned(isoDate(startOfWeek(today())), 7), api.taxonomy()]).then(
+      ([u, tax]) => {
+        const hasProjects = tax.tags.some((t) => t.kind === "project" && !t.archived);
+        const secs = u.totalSeconds + u.idleSeconds;
+        setUnassigned(hasProjects && secs >= UNASSIGNED_MIN ? secs : 0);
+      },
       () => {},
     );
     api.pendingTimesheetDays().then(
@@ -172,7 +177,7 @@ export function Sidebar({
                     : "border-sidebar-border/80 bg-background/45 text-sidebar-foreground/75 hover:bg-sidebar-accent hover:text-foreground dark:bg-white/5 dark:hover:bg-white/10",
                 )}
               >
-                <span aria-hidden className={cn("text-xs leading-none font-bold tabular", active && "text-primary")}>
+                <span aria-hidden className="text-xs leading-none font-bold tabular">
                   {r.top(now)}
                 </span>
                 <span className="mt-1 text-[10.5px] leading-none font-medium">{r.label}</span>

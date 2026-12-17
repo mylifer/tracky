@@ -218,11 +218,12 @@ impl Store {
         let now = ms(Utc::now());
         let tx = self.savepoint()?;
         for old in &previous {
-            if !sorted.iter().any(|b| b.id == old.id) {
+            let kept = sorted.iter().any(|b| b.id == old.id);
+            let before = old.start < from;
+            let after = old.end > to;
+            if !kept {
                 // Gece yarısını aşan (ör. başka saat diliminden eşitlenmiş) bloğun komşu gündeki
                 // kuyruklarını silmek yerine koru.
-                let before = old.start < from;
-                let after = old.end > to;
                 if before || after {
                     if before && after {
                         self.conn.execute(
@@ -260,6 +261,36 @@ impl Store {
                         "UPDATE plan_blocks SET deleted_at = ?2, updated_at = MAX(?2, updated_at + 1)
                          WHERE id = ?1",
                         params![old.id, now],
+                    )?;
+                }
+            } else if before || after {
+                // Aynı kimlikle gün içi düzenlenirken komşu gündeki kuyrukları ayrı satır olarak koru.
+                if before {
+                    self.conn.execute(
+                        "INSERT INTO plan_blocks (id, started_at, ended_at, project_id, note, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![
+                            Uuid::new_v4().to_string(),
+                            ms(old.start),
+                            ms(from),
+                            old.project_id,
+                            old.note,
+                            now
+                        ],
+                    )?;
+                }
+                if after {
+                    self.conn.execute(
+                        "INSERT INTO plan_blocks (id, started_at, ended_at, project_id, note, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![
+                            Uuid::new_v4().to_string(),
+                            ms(to),
+                            ms(old.end),
+                            old.project_id,
+                            old.note,
+                            now
+                        ],
                     )?;
                 }
             }
@@ -300,15 +331,21 @@ impl Store {
             }
         }
         tx.commit()?;
-        // Geri alma `replace_plan(from, to, &previous)` ile çağrıldığında aralık dışına taşmasın.
-        let clipped_previous = previous
-            .into_iter()
-            .filter_map(|mut b| {
-                b.start = b.start.max(from);
-                b.end = b.end.min(to);
-                (b.end > b.start).then_some(b)
-            })
-            .collect();
+        // Geri alma `replace_plan(from, to, &previous)` ile çağrıldığında aralık dışına taşmasın
+        // ve eski/eşitlenmiş çakışan bloklar yüzünden geri alma reddedilmesin.
+        let mut clipped_previous: Vec<PlanBlock> = Vec::new();
+        for mut b in previous {
+            b.start = b.start.max(from);
+            b.end = b.end.min(to);
+            if let Some(prev) = clipped_previous.last()
+                && b.start < prev.end
+            {
+                b.start = prev.end;
+            }
+            if b.end > b.start {
+                clipped_previous.push(b);
+            }
+        }
         Ok(clipped_previous)
     }
 

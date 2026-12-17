@@ -675,7 +675,9 @@ pub async fn sync_configure(
     })
     .await
     .map_err(|e| e.to_string())??;
-    Ok(status(&app))
+    let st = status(&app);
+    let _ = app.emit("sync", &st);
+    Ok(st)
 }
 
 /// Ağ çağrısı yaptığı için arayüzü kilitlememek adına ayrı iş parçacığında çalışır.
@@ -723,7 +725,9 @@ pub async fn sync_sign_in(
     .await
     .map_err(|e| e.to_string())??;
     sync_now(app.clone());
-    Ok(status(&app))
+    let st = status(&app);
+    let _ = app.emit("sync", &st);
+    Ok(st)
 }
 
 #[tauri::command]
@@ -741,7 +745,9 @@ pub async fn sync_sign_out(app: AppHandle) -> CmdResult<SyncStatus> {
     })
     .await
     .map_err(|e| e.to_string())??;
-    Ok(status(&app))
+    let st = status(&app);
+    let _ = app.emit("sync", &st);
+    Ok(st)
 }
 
 /// Yedekten geri yüklemeden sonra (açılışta, eşitleme başlamadan): oturumdan çıkılır;
@@ -771,7 +777,9 @@ pub async fn sync_disconnect(app: AppHandle) -> CmdResult<SyncStatus> {
     })
     .await
     .map_err(|e| e.to_string())??;
-    Ok(status(&app))
+    let st = status(&app);
+    let _ = app.emit("sync", &st);
+    Ok(st)
 }
 
 /// Sunucu şemasının denetimi (Ayarlar → Senkronizasyon): çalıştırılmamış göçler ve

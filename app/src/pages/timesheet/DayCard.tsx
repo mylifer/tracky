@@ -171,7 +171,7 @@ export function DayCard({
         <span className="text-[13px] font-semibold capitalize">{dayFmt.format(date)}</span>
         <span className="text-xs text-muted-foreground tabular">
           {total ? manDays(total, config.dayHours) : "—"}
-          {total > 0 && <span title="Takip edilen gerçek süre"> · gerçek {actual(totalActual)}</span>}
+          {day.entries.length > 0 && <span title="Takip edilen gerçek süre"> · gerçek {actual(totalActual)}</span>}
         </span>
         {closed && (
           <Badge variant="outline" className="border-success/40 text-success">

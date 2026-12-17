@@ -28,7 +28,7 @@ import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { isTotalContract, monthlyPace } from "../lib/budget";
 import { CHANGED, friendlyError, notifyChanged, toast, useChanged } from "../lib/feedback";
-import { contractMonthlyGross, formatCurrency } from "../lib/money";
+import { contractDays, contractMonthlyGross, formatCurrency } from "../lib/money";
 import { clientColor, tagColor } from "../lib/tags";
 import { cn } from "../lib/utils";
 
@@ -186,7 +186,7 @@ export default function BudgetsPage({
       .map((client: Client) => {
         const contract = contracts[client.id];
         const isTotal = isTotalContract(contract);
-        const budgetDays = client.budgetDays ?? contract?.totalDays ?? 0;
+        const budgetDays = client.budgetDays ?? contractDays(contract) ?? 0;
         const monthlyBudget = isTotal ? 0 : budgetDays;
         const linked = projects.filter((p) => projectClients[p.id] === client.id);
         const sheetArr = activeReport.sheetClients[client.id];
@@ -220,13 +220,15 @@ export default function BudgetsPage({
           return {
             project: p,
             budget: pBudget,
+            isTotal,
             periodUsed: pUsed,
-            periodBudget: pBudget * activeMonths.length,
+            periodBudget: isTotal ? pBudget : pBudget * activeMonths.length,
           };
         });
 
         return {
           client,
+          isTotal,
           color: clientColor(clients, client.id),
           monthlyBudget,
           monthlyUsed,
@@ -246,8 +248,8 @@ export default function BudgetsPage({
   }, [taxonomy, contracts, activeReport, daySeconds, endMonth, globalStartMonth]);
 
   const summary = useMemo(() => {
-    const budgeted = rows.filter((r) => r.monthlyBudget > 0);
-    const monthlyBudgetTotal = budgeted.reduce((s, r) => s + r.monthlyBudget, 0);
+    const monthlyBudgetTotal = rows.reduce((s, r) => s + r.monthlyBudget, 0);
+    const budgeted = rows.filter((r) => r.periodBudget > 0);
     const periodUsedTotal = budgeted.reduce((s, r) => s + r.periodUsed, 0);
     const periodBudgetTotal = budgeted.reduce((s, r) => s + r.periodBudget, 0);
     const invoicesByCurrency = new Map<string, number>();
@@ -635,7 +637,9 @@ export default function BudgetsPage({
                         <div className="text-[11px] text-muted-foreground tabular">
                           {r.monthlyBudget > 0
                             ? `Aylık ${fmtNum(r.monthlyBudget)} ag (${fmtNum(r.monthlyBudget * dayHours)} sa)`
-                            : "Bütçe tanımlı değil"}
+                            : r.isTotal && r.periodBudget > 0
+                              ? `Toplam ${fmtNum(r.periodBudget)} ag (${fmtNum(r.periodBudget * dayHours)} sa)`
+                              : "Bütçe tanımlı değil"}
                           {r.startDateIso ? ` · ${fmtIsoDateTr(r.startDateIso)}'ten` : ""}
                         </div>
                       </div>
@@ -801,7 +805,8 @@ export default function BudgetsPage({
                                   <span>{pr.project.name}</span>
                                   {pr.budget > 0 && (
                                     <span className="text-[11px] font-normal text-muted-foreground tabular">
-                                      (aylık {fmtNum(pr.budget)} ag · {fmtNum(pr.budget * dayHours)} sa)
+                                      ({pr.isTotal ? "toplam" : "aylık"} {fmtNum(pr.budget)} ag ·{" "}
+                                      {fmtNum(pr.budget * dayHours)} sa)
                                     </span>
                                   )}
                                 </button>

@@ -986,15 +986,13 @@ pub fn update(
     for attempt in 0..2 {
         let mut sheet = Sheet::open(token, id)?;
         let target_row = sheet.locate(expect)?;
-        if row.date != expect.date || expect.start != Some(row.start) {
+        // `plan_update`, mevcut komşu satırlar sırasızsa aynı tarih/saat düzenlemesinde bile
+        // satırı taşıyabilir (`vacate` + `place`). Formülleri `sheet.grid` kaymadan önce yükle.
+        if sheet.cols.day.is_some() {
             sheet.load_formulas(token, id)?;
         }
         let r = sheet.plan_update(consultant, expect, row)?;
-        if row.date == expect.date
-            && sheet.cols.day.is_some_and(|d| blank(sheet.cell(d, r)))
-            && sheet.day_formulas.is_none()
-        {
-            sheet.load_formulas(token, id)?;
+        if row.date == expect.date && sheet.cols.day.is_some_and(|d| blank(sheet.cell(d, r))) {
             sheet.day(r, row.date);
         }
         if !row_matches_live(token, id, &sheet, target_row, expect)? {

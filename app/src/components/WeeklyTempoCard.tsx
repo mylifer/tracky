@@ -38,7 +38,8 @@ export function WeeklyTempoCard({
   if (!tempo) return null;
 
   const fmt = (secs: number) => (asHours ? formatHours(Math.abs(secs) / 3600) : formatDuration(Math.abs(secs)));
-  const fmtSigned = (secs: number) => (secs >= 60 ? `+${fmt(secs)}` : secs <= -60 ? `-${fmt(secs)}` : "0dk");
+  const fmtSigned = (secs: number) =>
+    secs >= 60 ? `+${fmt(secs)}` : secs <= -60 ? `-${fmt(secs)}` : asHours ? "0 sa" : "0dk";
 
   const Icon = tempo.status === "ahead" ? TrendingUp : tempo.status === "behind" ? TrendingDown : Activity;
   const toneText =
