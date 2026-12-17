@@ -387,6 +387,11 @@ export default function TrayPopover() {
             <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
               <img src="/icon-kobalt.png" alt="" className="size-4 rounded-[4px]" />
               <span>Kum · Bugün</span>
+              {update?.current && (
+                <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] leading-none text-foreground/75 tabular">
+                  v{update.current}
+                </span>
+              )}
             </div>
             <div className="mt-0.5 text-2xl leading-none font-semibold tracking-tight tabular">
               {formatDuration(Math.round(animatedTotal))}

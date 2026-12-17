@@ -264,6 +264,11 @@ export function Sidebar({
         <UpdateCard status={update} onStatus={onUpdate} />
         <SyncPill onOpenSync={onOpenSync} />
         <LiveCard tracking={tracking} dailyHours={dailyHours} onToggle={onTogglePause} />
+        {update?.current && (
+          <div className="px-1 text-center font-mono text-[11px] text-sidebar-foreground/75 tabular">
+            Kum v{update.current}
+          </div>
+        )}
       </div>
     </aside>
   );
