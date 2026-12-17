@@ -9,7 +9,7 @@ import { cn } from "../../lib/utils";
 import { stepZoom } from "../../lib/zoom";
 import { DRAFT_DEFAULT, DRAFT_STEPS } from "../../lib/draft";
 import { Dot } from "../Breakdown";
-import { type ColorLens, HATCH } from "../Calendar";
+import { HATCH } from "../Calendar";
 import { Button } from "../ui/button";
 
 /**
@@ -253,31 +253,6 @@ export function useDraftMinutes(): [number, (v: number) => void] {
       setMinutes(v);
       try {
         localStorage.setItem(DRAFT_KEY, String(v));
-      } catch {
-        /* depolama kapalıysa yalnızca bu oturumda */
-      }
-    },
-  ];
-}
-
-const LENS_KEY = "kum.calendarLens";
-
-/** Takvim blokları kategori, proje ya da çizelge satırı renginde; tercih bu cihazda hatırlanır. */
-export function useColorLens(): [ColorLens, (v: ColorLens) => void] {
-  const [lens, setLens] = useState<ColorLens>(() => {
-    try {
-      const v = localStorage.getItem(LENS_KEY);
-      return v === "project" || v === "sheet" ? v : "category";
-    } catch {
-      return "category";
-    }
-  });
-  return [
-    lens,
-    (v) => {
-      setLens(v);
-      try {
-        localStorage.setItem(LENS_KEY, v);
       } catch {
         /* depolama kapalıysa yalnızca bu oturumda */
       }
