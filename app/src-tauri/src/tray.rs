@@ -43,6 +43,10 @@ static TRAY_CACHE: Mutex<Option<BudgetSnap>> = Mutex::new(None);
 /// Popover odağı yitirip gizlendiği an: hemen ardından gelen tray sol tıkında anında tekrar
 /// açılmasını (blur → hide → mouse-up → show) engeller.
 static LAST_POPOVER_BLUR: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+/// Menü çubuğu ikonuna yapılan son sol tık anı: macOS `DoubleClick` olayını her zaman
+/// üretmediğinden ardışık iki sol tık (≤ 400 ms) çift tık sayılarak ana pencereyi açar.
+static LAST_TRAY_CLICK: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+const DOUBLE_CLICK_MS: u64 = 400;
 /// Menü çubuğu mini paneli açık ve odaklı mı: açıkken takip aktif oturumu bölmez.
 static POPOVER_FOCUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -162,16 +166,31 @@ pub fn create(app: &AppHandle, autostart: bool) -> tauri::Result<()> {
                 rect,
                 ..
             } => {
-                toggle_popover(tray.app_handle(), rect);
+                let now = std::time::Instant::now();
+                let is_double = {
+                    let mut last = LAST_TRAY_CLICK.lock().unwrap_or_else(|e| e.into_inner());
+                    if last.is_some_and(|at| {
+                        now.duration_since(at) < std::time::Duration::from_millis(DOUBLE_CLICK_MS)
+                    }) {
+                        *last = None;
+                        true
+                    } else {
+                        *last = Some(now);
+                        false
+                    }
+                };
+                if is_double {
+                    open_main_from_tray(tray.app_handle());
+                } else {
+                    toggle_popover(tray.app_handle(), rect);
+                }
             }
             TrayIconEvent::DoubleClick {
                 button: MouseButton::Left,
                 ..
             } => {
-                if let Some(p) = tray.app_handle().get_webview_window("popover") {
-                    let _ = p.hide();
-                }
-                crate::show_main_window(tray.app_handle());
+                *LAST_TRAY_CLICK.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                open_main_from_tray(tray.app_handle());
             }
             _ => {}
         })
@@ -191,6 +210,15 @@ pub fn create(app: &AppHandle, autostart: bool) -> tauri::Result<()> {
         sync,
     });
     Ok(())
+}
+
+/// Çift tıkta açık mini paneli kapatıp ana pencereyi öne getirir.
+fn open_main_from_tray(app: &AppHandle) {
+    set_popover_focused(false);
+    if let Some(p) = app.get_webview_window("popover") {
+        let _ = p.hide();
+    }
+    crate::show_main_window(app);
 }
 
 /// Menü çubuğu ikonunun hemen altında mini paneli açar ya da açıksa kapatır.
