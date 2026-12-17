@@ -160,12 +160,14 @@ test("Gün planı: öneriler Öner ile gelir, onaylanınca saklanır; büyütül
   expect(saved.args.assign).toEqual([]);
 
   // Portal'ın alt kenarı 15 dk aşağı: bitişik Safari bloğunun kenarında durur (kural 5).
+  await blocks.nth(0).scrollIntoViewIfNeeded();
   const box = (await blocks.nth(0).boundingBox())!;
   const hourPx = (box.height + 2) / 2;
   const x = box.x + box.width / 2;
-  await page.mouse.move(x, box.y + box.height - 2);
+  const y = box.y + box.height - 4;
+  await page.mouse.move(x, y);
   await page.mouse.down();
-  await page.mouse.move(x, box.y + box.height - 2 + hourPx / 4, { steps: 6 });
+  await page.mouse.move(x, y + hourPx / 4, { steps: 8 });
   await page.mouse.up();
   await expect.poll(async () => (await app.calls("save_plan")).length).toBe(2);
   const [, resized] = await app.calls("save_plan");
