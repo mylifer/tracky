@@ -17,9 +17,9 @@ on:
 permissions:
   contents: write
 
-# Aynı anda iki dal aynı sürümü etiketlemeye kalkmasın.
+# Aynı ref için üst üste iki iş çalışmasın; ama farklı sürüm etiketleri ya da dal+etiket push'ları birbirini iptal etmesin.
 concurrency:
-  group: release
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
