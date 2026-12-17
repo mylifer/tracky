@@ -14,11 +14,10 @@ import { addDays, addMonths, daysBetween, daysInMonth, isoDate, parseIsoDate, to
 import { tagMap } from "../lib/tags";
 import { useTauriEvent } from "../lib/useTauriEvent";
 import { friendlyError, notifyChanged, toast, undoable, useChanged } from "../lib/feedback";
-import { cn } from "../lib/utils";
 import { useLatest } from "../lib/latest";
 import { CAL_ZOOM_MIN, clampZoom, stepZoom, useZoomGestures } from "../lib/zoom";
 import { AppList, Legend } from "./Breakdown";
-import { type ColorLens, DayCalendar, HOUR_PX, WeekCalendar } from "./Calendar";
+import { DayCalendar, HOUR_PX, WeekCalendar } from "./Calendar";
 import { blockLabel } from "./calendar/Block";
 import { sheetSpans } from "./calendar/TimesheetLines";
 import {
@@ -48,10 +47,8 @@ import {
   DeviceFilter,
   Empty,
   FIT_BOTTOM_PX,
-  ProjectLegend,
   useCalendarFit,
   useCalendarView,
-  useColorLens,
   useDraftMinutes,
   useHeight,
   ZoomControl,
@@ -275,7 +272,6 @@ export default function ReportView(p: Props) {
   const mode = MODES.find((m) => m.id === p.mode) ?? MODES[0];
   const [draft, setDraft] = useState<EntryDraft | null>(null);
   const [calendarView, setCalendarView] = useCalendarView();
-  const [lens, setLens] = useColorLens();
   const [draftMinutes, setDraftMinutes] = useDraftMinutes();
   const [preview, setPreview] = useState<[number, number] | null>(null);
   const [selection, setSelection] = useState<RangeSelection | null>(null);
@@ -390,10 +386,6 @@ export default function ReportView(p: Props) {
   // Seçicide görünen değer: hafta görünümünde çizelge, ayda ikisi de yok; takvim seçili görünür.
   const shownView: CalendarView =
     p.mode === "month" || (calendarView === "sheet" && !sheetView) ? "calendar" : calendarView;
-  // Proje ve çizelge merceği yalnızca gün/hafta takviminde; ay ve uygulama çizelgesi kategori
-  // renginde kalır. Çizelgesi olmayan kullanıcıda çizelge merceği kategoriye düşer.
-  const calLens: ColorLens =
-    p.mode === "month" || appsView || (lens === "sheet" && entries === null) ? "category" : lens;
   const zoomable = p.mode !== "month" && !sheetView && !!report && (report.totalSeconds > 0 || report.idle.length > 0);
   const [calZoom, setCalZoom] = useState(1);
   const [appZoom, setAppZoom] = useState(1);
@@ -539,14 +531,6 @@ export default function ReportView(p: Props) {
 
   // Üst çubuk ve araç satırı her görünümde aynıdır: o görünümde anlamı olmayan düğme gizlenmez,
   // soluk kalır (düğmelerin yeri kaymasın).
-  const lensOff =
-    p.mode === "month"
-      ? "Ay görünümünde bloklar kategori renginde"
-      : sheetView
-        ? "Çizelgede bloklar proje renginde"
-        : appsView
-          ? "Uygulamalar kategori renginde gösterilir"
-          : null;
   const zoomOff = zoomable
     ? null
     : p.mode === "month"
@@ -633,7 +617,7 @@ export default function ReportView(p: Props) {
         className="@container flex-1 overflow-y-scroll px-5 pb-6"
         style={{ ["--bar-h" as string]: `${barHeight}px` }}
       >
-        {/* Araç satırı: solda bilgisayar filtresi, sağda hep aynı sırada renk, yakınlaştırma, kayıt. */}
+        {/* Araç satırı: solda bilgisayar filtresi, sağda yakınlaştırma ve kayıt. */}
         <div
           ref={setBar}
           className="sticky top-0 z-40 -mx-5 flex flex-wrap items-start gap-x-3 gap-y-2 bg-background px-5 pb-3"
@@ -642,34 +626,6 @@ export default function ReportView(p: Props) {
             <DeviceFilter devices={report.devices} value={device} onChange={setDevice} />
           )}
           <div className="ml-auto flex items-center gap-3">
-            <div className="flex items-center gap-1.5" title={lensOff ?? undefined}>
-              <span className={cn("text-[11px] text-muted-foreground", lensOff && "opacity-50")} aria-hidden>
-                Renk
-              </span>
-              <Tabs
-                value={lens === "sheet" && !hasSheet ? "category" : lens}
-                onValueChange={(v) => setLens(v as ColorLens)}
-              >
-                <TabsList className="h-7" aria-label="Blokların rengi">
-                  <TabsTrigger value="category" className="px-2.5 text-xs" disabled={!!lensOff}>
-                    Kategori
-                  </TabsTrigger>
-                  <TabsTrigger value="project" className="px-2.5 text-xs" disabled={!!lensOff}>
-                    Proje
-                  </TabsTrigger>
-                  {hasSheet && (
-                    <TabsTrigger
-                      value="sheet"
-                      className="px-2.5 text-xs"
-                      disabled={!!lensOff}
-                      title={lensOff ? undefined : "Başlık zaman çizelgesinde o aralıkta yazan, renk satırın projesi"}
-                    >
-                      Açıklama
-                    </TabsTrigger>
-                  )}
-                </TabsList>
-              </Tabs>
-            </div>
             <ZoomControl
               zoom={zoom}
               min={appsView ? 1 : CAL_ZOOM_MIN}
@@ -707,14 +663,10 @@ export default function ReportView(p: Props) {
           <div className="grid gap-4 @[880px]:grid-cols-[minmax(0,1fr)_292px]">
             <div className="min-w-0 space-y-4">
               <Card className="gap-3 py-3" style={{ ["--cal-head" as string]: `${barHeight + headHeight}px` }}>
-                {(order.length > 0 || calLens !== "category") && (
+                {order.length > 0 && (
                   // Yakınlaşınca uzun takvimde lejant araç satırının altında görünür kalsın.
                   <CardContent ref={setHead} className="sticky top-(--bar-h) z-30 -mt-3 rounded-t-xl bg-card pt-3 pb-1">
-                    {calLens !== "category" ? (
-                      <ProjectLegend buckets={report.projects} tags={tags} />
-                    ) : (
-                      <Legend order={order} tags={tags} />
-                    )}
+                    <Legend order={order} tags={tags} />
                   </CardContent>
                 )}
                 <CardContent className="px-3">
@@ -760,7 +712,6 @@ export default function ReportView(p: Props) {
                             onRange={selectRange}
                             preview={preview}
                             hourPx={HOUR_PX * calZoom}
-                            lens={calLens}
                             sheet={sheet}
                             draft={draftMinutes}
                             onDraft={setDraftMinutes}
@@ -778,7 +729,6 @@ export default function ReportView(p: Props) {
                             onRange={selectRange}
                             preview={preview}
                             hourPx={HOUR_PX * calZoom}
-                            lens={calLens}
                             sheet={sheet}
                             entries={entries}
                             dayStatus={dayStatus}
