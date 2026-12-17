@@ -55,7 +55,7 @@ function savedPeriod(): Period {
   } catch {
     /* depolama kapalı */
   }
-  return "today";
+  return "week";
 }
 
 /** Seçili günün proje dağılım çubuğu. */

@@ -749,7 +749,30 @@ export default function Timesheet({
                   value={fresh ? report.issues : null}
                   label="sorun"
                   tone="bg-amber-500/10 text-amber-700 dark:text-amber-400"
-                  title="Göndermeden önce bakılacaklar (dönemi denetle)"
+                  title={
+                    fresh && report.issues > 0
+                      ? [
+                          report.details.length && `${report.details.length} gün boş açıklama`,
+                          report.stale.length && `${report.stale.length} gün takipte değişti`,
+                          report.unassigned.length && `${report.unassigned.length} gün atanmamış süre`,
+                          report.meetings.length && `${report.meetings.length} gün projesiz toplantı`,
+                          report.hours.length && `${report.hours.length} gün saat farkı`,
+                          report.empty.length && `${report.empty.length} iş günü kayıtsız`,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ") + (mode !== "day" ? " — ayrıntı için tıkla" : "")
+                      : "Göndermeden önce bakılacak sorun yok"
+                  }
+                  onClick={
+                    fresh && report.issues > 0 && mode !== "day"
+                      ? () => {
+                          setClosing(true);
+                          requestAnimationFrame(() =>
+                            closeRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }),
+                          );
+                        }
+                      : undefined
+                  }
                 />
                 <Stat
                   value={pending.length}

@@ -166,17 +166,30 @@ export function Stat({
   label,
   tone,
   title,
+  onClick,
 }: {
   value: number | null;
   label: string;
   tone: string;
   title?: string;
+  onClick?: () => void;
 }) {
+  const cls = cn(
+    "flex flex-col rounded-lg px-2 py-1.5 text-left transition-all",
+    value ? tone : "bg-muted text-muted-foreground",
+    onClick &&
+      "cursor-pointer outline-none hover:ring-1 hover:ring-current/40 focus-visible:ring-2 focus-visible:ring-ring/50",
+  );
+  if (onClick) {
+    return (
+      <button type="button" onClick={onClick} className={cls} title={title}>
+        <span className="text-base leading-tight font-semibold tabular">{value ?? "—"}</span>
+        <span className="text-[11px] opacity-80">{label}</span>
+      </button>
+    );
+  }
   return (
-    <div
-      className={cn("flex flex-col rounded-lg px-2 py-1.5", value ? tone : "bg-muted text-muted-foreground")}
-      title={title}
-    >
+    <div className={cls} title={title}>
       <span className="text-base leading-tight font-semibold tabular">{value ?? "—"}</span>
       <span className="text-[11px] opacity-80">{label}</span>
     </div>
