@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FileSpreadsheet, FolderKanban, Zap } from "lucide-react";
-import { api, formatDuration, type Report, type RuleField, type Unassigned, type UnassignedGroup } from "../api";
+import { FileSpreadsheet, FolderKanban } from "lucide-react";
+import { api, formatDuration, NO_PROJECT, type Report, type RuleField, type Tag } from "../api";
+import { HATCH } from "../components/calendar/grid";
 import { Button } from "../components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
-import { addDays, formatDate, isoDate, parseIsoDate, startOfWeek, today } from "../lib/dates";
+import { addDays, formatDate, formatTime, isoDate, parseIsoDate, startOfWeek, today } from "../lib/dates";
 import { friendlyError, notifyChanged, toast, undoable, useChanged } from "../lib/feedback";
-import { rememberRecent } from "../lib/projectOptions";
 import { useLatest } from "../lib/latest";
-import { buildGroupSlots, findNeighborContext, slotsForGroup, type TimeSlot } from "./review/context";
-import { DayStrip } from "./review/DayStrip";
-import { pickRowChoices, ReviewRow } from "./review/ReviewRow";
+import { rememberRecent } from "../lib/projectOptions";
+import { tagColor } from "../lib/tags";
+import { cn } from "../lib/utils";
+import { DayTimeline } from "./review/DayTimeline";
+import { GapInspector, pickGapChoices } from "./review/GapInspector";
+import { buildDayReviews, type DayReview, type ReviewGap } from "./review/gaps";
 import { AllDone, IgnoredList, ReviewSkeleton } from "./review/parts";
 
 type Period = "today" | "week" | "lastWeek" | "days30" | "custom";
@@ -52,19 +55,101 @@ function savedPeriod(): Period {
   } catch {
     /* depolama kapalı */
   }
-  return "week";
+  return "today";
+}
+
+/** Seçili günün proje dağılım çubuğu. */
+function DaySummaryBar({
+  day,
+  optimistic,
+  tags,
+}: {
+  day: DayReview;
+  optimistic: Map<string, string>;
+  tags: Map<string, Tag>;
+}) {
+  const { byProject, unassigned, total } = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const b of day.assignedBlocks) {
+      map.set(b.project.id, (map.get(b.project.id) ?? 0) + b.seconds);
+    }
+    let un = 0;
+    for (const g of day.gaps) {
+      const painted = optimistic.get(g.id);
+      if (painted && painted !== NO_PROJECT) {
+        map.set(painted, (map.get(painted) ?? 0) + g.seconds);
+      } else if (!painted) {
+        un += g.seconds;
+      }
+    }
+    const list = [...map.entries()]
+      .map(([id, seconds]) => ({ tag: tags.get(id), seconds }))
+      .filter((x): x is { tag: Tag; seconds: number } => !!x.tag && x.seconds > 0)
+      .sort((a, b) => b.seconds - a.seconds);
+    const sum = list.reduce((a, b) => a + b.seconds, 0) + un;
+    return { byProject: list, unassigned: un, total: sum };
+  }, [day, optimistic, tags]);
+
+  if (total <= 0) return null;
+  const pct = Math.round(((total - unassigned) / total) * 100);
+
+  return (
+    <div className="space-y-2 rounded-2xl border bg-card px-4 py-3 shadow-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          {byProject.slice(0, 5).map(({ tag, seconds }) => (
+            <span key={tag.id} className="inline-flex items-center gap-1.5 text-foreground">
+              <i className="size-2 rounded-full" style={{ background: tagColor(tag) }} aria-hidden />
+              <span className="font-medium">{tag.name}</span>
+              <span className="text-muted-foreground tabular">{formatDuration(seconds)}</span>
+            </span>
+          ))}
+          {unassigned > 0 ? (
+            <span className="inline-flex items-center gap-1.5 text-foreground">
+              <i
+                className="size-2 rounded-full border border-muted-foreground/50"
+                style={{ background: HATCH }}
+                aria-hidden
+              />
+              <span className="font-medium">Atanmamış</span>
+              <span className="text-muted-foreground tabular">{formatDuration(unassigned)}</span>
+            </span>
+          ) : (
+            <span className="font-medium text-emerald-600 dark:text-emerald-400">Gün tamamen sınıflandırıldı ✓</span>
+          )}
+        </div>
+        <span className="text-muted-foreground tabular">
+          Toplam <b className="font-semibold text-foreground">{formatDuration(total)}</b> · %{pct} projede
+        </span>
+      </div>
+      <div className="flex h-2 w-full overflow-hidden rounded-full bg-muted">
+        {byProject.map(({ tag, seconds }) => (
+          <div
+            key={tag.id}
+            style={{ width: `${(seconds / total) * 100}%`, background: tagColor(tag) }}
+            title={`${tag.name}: ${formatDuration(seconds)}`}
+          />
+        ))}
+        {unassigned > 0 && (
+          <div
+            style={{ width: `${(unassigned / total) * 100}%`, background: HATCH }}
+            title={`Atanmamış: ${formatDuration(unassigned)}`}
+          />
+        )}
+      </div>
+    </div>
+  );
 }
 
 /**
- * Gözden geçir: günün/dönemin proje dağılımı ve saatlik zaman şeridiyle birlikte,
- * projesiz kalan uygulama ve sitelerin bağlamlı gelen kutusu.
+ * Gözden geçir — Çift Bölmeli Stüdyo (Takvim + Müfettiş):
+ * Solda günün dikey zaman şeridi, sağda seçili atanmamış boşluğun uygulama dökümü ve tek tık boyama.
  */
 export default function Review({
   range,
   onOpenTimesheet,
   onOpenProjects,
 }: {
-  /** Verilirse sayfa bu aralıkla açılır; sekmelerden biri seçilince bırakılır. */
   range?: ReviewRange | null;
   onOpenTimesheet: () => void;
   onOpenProjects: () => void;
@@ -79,15 +164,14 @@ export default function Review({
     }
   };
   const { start, days } = periodRange(period, range ?? null);
-  const [data, setData] = useState<Unassigned | null>(null);
   const [report, setReport] = useState<Report | null>(null);
-  const [pending, setPending] = useState<string[]>([]);
   const [ignored, setIgnored] = useState<string[]>([]);
-  const [hoveredSlots, setHoveredSlots] = useState<TimeSlot[]>([]);
+  const [pending, setPending] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
-  // İşlem yapılan satır yanıt beklenmeden gizlenir; hata olursa geri gelir.
-  const hidden = useRef(new Map<string, boolean>());
-  const [hiddenRev, redraw] = useState(0);
+  const [selectedDay, setSelectedDay] = useState<string | null>(null);
+  const [selectedGapId, setSelectedGapId] = useState<string | null>(null);
+  // İyimser boyama: boşluk tıklandığı an sol şerit boyanır; yanıt gelince temizlenir.
+  const [optimistic, setOptimistic] = useState<Map<string, string>>(() => new Map());
 
   const begin = useLatest();
   const shown = useRef("");
@@ -99,24 +183,20 @@ export default function Review({
     const current = begin();
     const key = `${start}/${days}`;
     if (shown.current !== key) {
-      hidden.current.clear();
-      setData(null);
       setReport(null);
-      setHoveredSlots([]);
+      setSelectedDay(null);
+      setSelectedGapId(null);
+      setOptimistic(new Map());
     }
-    api.unassigned(start, days).then(
-      (u) => {
+    api.report(start, days, false).then(
+      (r) => {
         if (!current()) return;
         shown.current = key;
-        for (const [k, settled] of hidden.current) if (settled) hidden.current.delete(k);
-        setData(u);
+        setReport(r);
+        setOptimistic(new Map());
         setError(null);
       },
       (e) => current() && setError(friendlyError(e)),
-    );
-    api.report(start, days, false).then(
-      (r) => current() && setReport(r),
-      () => {},
     );
     api.ignoredUnassigned().then(
       (list) => current() && setIgnored(list),
@@ -141,83 +221,107 @@ export default function Review({
     () => Object.fromEntries((report?.projects ?? []).flatMap((b) => (b.id ? [[b.id, b.seconds]] : []))),
     [report],
   );
-  const slotMap = useMemo(() => buildGroupSlots(report?.windows ?? []), [report]);
-  const workBlocks = useMemo(() => report?.work.blocks ?? [], [report]);
+  const ignoredSet = useMemo(() => new Set(ignored), [ignored]);
 
-  const rows = useMemo(() => {
-    if (!data) return [];
-    return data.groups.filter((g) => !hidden.current.has(g.key)).sort((a, b) => b.seconds - a.seconds);
-    // `hidden` bir ref; değişince `hiddenRev` yeniden hesaplatır.
-  }, [data, hiddenRev]);
-
-  const totalSeconds = rows.reduce((a, g) => a + g.seconds, 0);
-
-  async function settle(key: string, work: () => Promise<unknown>): Promise<boolean> {
-    const startPeriod = periodKeyRef.current;
-    hidden.current.set(key, false);
-    setHoveredSlots([]);
-    redraw((x) => x + 1);
-    try {
-      await work();
-      if (periodKeyRef.current === startPeriod) hidden.current.set(key, true);
-      notifyChanged();
-      return true;
-    } catch (e) {
-      if (periodKeyRef.current === startPeriod) {
-        hidden.current.delete(key);
-        redraw((x) => x + 1);
-      }
-      toast(friendlyError(e), { tone: "error" });
-      return false;
-    }
-  }
-
-  function projectName(id: string) {
-    return projects.find((p) => p.id === id)?.name ?? "proje";
-  }
-
-  const assignGroup = useCallback(
-    async (g: UnassignedGroup, projectId: string, rule: [RuleField, string] | null): Promise<void> => {
-      rememberRecent(projectId);
-      await settle(g.key, () =>
-        undoable(
-          api.assignUnassigned(start, days, g.key, null, projectId, rule),
-          rule ? `${g.label} → ${projectName(projectId)}, kural eklendi` : `${g.label} → ${projectName(projectId)}`,
-        ),
-      );
-    },
-    [start, days, projects],
+  const dayReviews = useMemo(
+    () => (report ? buildDayReviews(report.windows, report.work.blocks, tagMap, ignoredSet) : []),
+    [report, tagMap, ignoredSet],
   );
 
-  async function ignore(key: string, label: string) {
-    if (!(await settle(key, () => api.ignoreUnassigned(key, true)))) return;
-    toast(`${label} listeden gizlendi`, {
-      action: {
-        label: "Geri al",
-        run: () =>
-          api.ignoreUnassigned(key, false).then(
-            () => notifyChanged(),
-            (e) => toast(friendlyError(e), { tone: "error" }),
-          ),
-      },
-    });
-  }
+  // Aktif gün: seçili gün hâlâ varsa o; yoksa boşluğu olan en son gün; o da yoksa en son gün.
+  const activeDay = useMemo<DayReview | null>(() => {
+    if (dayReviews.length === 0) return null;
+    if (selectedDay) {
+      const hit = dayReviews.find((d) => d.day === selectedDay);
+      if (hit) return hit;
+    }
+    for (let i = dayReviews.length - 1; i >= 0; i--) {
+      if (dayReviews[i].gaps.some((g) => !optimistic.has(g.id))) return dayReviews[i];
+    }
+    return dayReviews[dayReviews.length - 1];
+  }, [dayReviews, selectedDay, optimistic]);
 
-  // Klavye kısayolu: 1–3 en üstteki satırı ilgili projeye tek tuşla atar.
-  const firstRow = rows[0] ?? null;
-  const firstChoices = useMemo(
-    () => (firstRow ? pickRowChoices(projects, firstRow.likelyProject, projectSeconds) : []),
-    [firstRow, projects, projectSeconds],
+  const remainingGaps = useMemo(
+    () => (activeDay ? activeDay.gaps.filter((g) => !optimistic.has(g.id)) : []),
+    [activeDay, optimistic],
+  );
+
+  const activeGapIndex = useMemo(() => {
+    if (remainingGaps.length === 0) return -1;
+    if (selectedGapId) {
+      const idx = remainingGaps.findIndex((g) => g.id === selectedGapId);
+      if (idx >= 0) return idx;
+    }
+    return 0;
+  }, [remainingGaps, selectedGapId]);
+
+  const activeGap = activeGapIndex >= 0 ? remainingGaps[activeGapIndex] : null;
+
+  const nextIncompleteDay = useMemo(() => {
+    if (!activeDay) return null;
+    for (let i = dayReviews.length - 1; i >= 0; i--) {
+      const d = dayReviews[i];
+      if (d.day === activeDay.day) continue;
+      const count = d.gaps.filter((g) => !optimistic.has(g.id)).length;
+      if (count > 0) return { day: d.day, label: d.shortLabel, count };
+    }
+    return null;
+  }, [dayReviews, activeDay, optimistic]);
+
+  const totalRemainingGaps = dayReviews.reduce((sum, d) => sum + d.gaps.filter((g) => !optimistic.has(g.id)).length, 0);
+  const totalRemainingSecs = dayReviews.reduce(
+    (sum, d) => sum + d.gaps.filter((g) => !optimistic.has(g.id)).reduce((a, g) => a + g.seconds, 0),
+    0,
+  );
+
+  const paintGap = useCallback(
+    async (gap: ReviewGap, projectId: string, rule: [RuleField, string] | null) => {
+      const startPeriod = periodKeyRef.current;
+      if (projectId !== NO_PROJECT) rememberRecent(projectId);
+      setOptimistic((prev) => {
+        const next = new Map(prev);
+        next.set(gap.id, projectId);
+        return next;
+      });
+      const label = `${formatTime(new Date(gap.start))}–${formatTime(new Date(gap.end))}`;
+      const pName = projectId === NO_PROJECT ? "İş dışı" : (projects.find((p) => p.id === projectId)?.name ?? "proje");
+      try {
+        if (rule && projectId !== NO_PROJECT) {
+          await api.addRule(projectId, rule[0], rule[1]);
+        }
+        await undoable(
+          api.setRangeProject(gap.startIso, gap.endIso, projectId),
+          rule ? `${label} → ${pName}, kural eklendi` : `${label} → ${pName}`,
+        );
+        notifyChanged();
+      } catch (e) {
+        if (periodKeyRef.current === startPeriod) {
+          setOptimistic((prev) => {
+            const next = new Map(prev);
+            next.delete(gap.id);
+            return next;
+          });
+        }
+        toast(friendlyError(e), { tone: "error" });
+      }
+    },
+    [projects],
+  );
+
+  // Klavye kısayolu: 1–3 seçili boşluğu ilk 3 projeden birine tek tuşla boyar.
+  const activeChoices = useMemo(
+    () => (activeGap ? pickGapChoices(projects, activeGap.likely, projectSeconds) : []),
+    [activeGap, projects, projectSeconds],
   );
   const keyHandler = useRef<((e: KeyboardEvent) => void) | null>(null);
   keyHandler.current = (e) => {
-    if (!firstRow || e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey) return;
+    if (!activeGap || e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey) return;
     const el = e.target as HTMLElement | null;
     if (el?.closest("input, textarea, select, [contenteditable], [role=dialog], [role=listbox], [role=menu]")) return;
     const n = Number(e.key);
-    if (n >= 1 && n <= firstChoices.length) {
+    if (n >= 1 && n <= activeChoices.length) {
       e.preventDefault();
-      void assignGroup(firstRow, firstChoices[n - 1].id, null);
+      void paintGap(activeGap, activeChoices[n - 1].id, null);
     }
   };
   useEffect(() => {
@@ -228,20 +332,20 @@ export default function Review({
 
   return (
     <div className="w-full space-y-4 px-6 pt-1 pb-12">
+      {/* Üst çubuk: dönem özeti + dönem sekmeleri */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-          {data && rows.length > 0 ? (
-            <>
+        <div className="text-xs text-muted-foreground">
+          {report ? (
+            totalRemainingGaps > 0 ? (
               <span>
-                <b className="font-semibold text-foreground tabular">{rows.length} kalem</b> ·{" "}
-                <b className="font-semibold text-foreground tabular">{formatDuration(totalSeconds)}</b> atanmamış
+                <b className="font-semibold text-foreground tabular">{totalRemainingGaps} boşluk</b> ·{" "}
+                <b className="font-semibold text-foreground tabular">{formatDuration(totalRemainingSecs)}</b> atanmamış
               </span>
-              <span className="inline-flex items-center gap-1">
-                <Zap className="size-3" /> bundan sonra otomatik yaz
-              </span>
-            </>
+            ) : (
+              <span>Bu dönemde tüm çalışma süreleri sınıflandırılmış</span>
+            )
           ) : (
-            <span>Atanmamış uygulama ve siteler</span>
+            <span>Gün akışı ve atanmamış boşluklar</span>
           )}
         </div>
         <Tabs value={period} onValueChange={(v) => setPeriod(v as Period)}>
@@ -262,22 +366,10 @@ export default function Review({
 
       {error && <p className="px-1 text-xs text-destructive selectable">{error}</p>}
 
-      {!data && !error ? (
+      {!report && !error ? (
         <ReviewSkeleton />
-      ) : data ? (
+      ) : report ? (
         <>
-          {report && (
-            <DayStrip
-              days={days}
-              totalSeconds={report.totalSeconds}
-              unassignedSeconds={totalSeconds}
-              projectBuckets={report.projects}
-              blocks={workBlocks}
-              tags={tagMap}
-              highlightedSlots={hoveredSlots}
-            />
-          )}
-
           {projects.length === 0 ? (
             <div className="flex items-center gap-3 rounded-xl border border-dashed px-4 py-3 text-[13px]">
               <FolderKanban className="size-5 shrink-0 text-primary" />
@@ -286,32 +378,87 @@ export default function Review({
                 Proje ekle
               </Button>
             </div>
-          ) : rows.length > 0 ? (
-            <ul className="divide-y rounded-2xl border bg-card shadow-xs">
-              {rows.map((g, i) => {
-                const slots = slotsForGroup(g, slotMap);
-                const neighbor = findNeighborContext(slots, workBlocks, tagMap);
-                return (
-                  <ReviewRow
-                    key={g.key}
-                    group={g}
-                    projects={projects}
-                    projectSeconds={projectSeconds}
-                    slots={slots}
-                    neighbor={neighbor}
-                    multiDay={days > 1}
-                    first={i === 0}
-                    onHover={setHoveredSlots}
-                    onAssign={(p, rule) => assignGroup(g, p, rule)}
-                    onIgnore={() => void ignore(g.key, g.label)}
-                  />
-                );
-              })}
-            </ul>
+          ) : activeDay ? (
+            <>
+              {/* Çok günlü dönemde gün seçici haplar */}
+              {dayReviews.length > 1 && (
+                <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Gün seçimi">
+                  {dayReviews.slice(-10).map((d) => {
+                    const leftCount = d.gaps.filter((g) => !optimistic.has(g.id)).length;
+                    const leftSecs = d.gaps.filter((g) => !optimistic.has(g.id)).reduce((a, g) => a + g.seconds, 0);
+                    const isActive = d.day === activeDay.day;
+                    return (
+                      <button
+                        key={d.day}
+                        type="button"
+                        onClick={() => {
+                          setSelectedDay(d.day);
+                          setSelectedGapId(null);
+                        }}
+                        aria-pressed={isActive}
+                        className={cn(
+                          "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                          isActive
+                            ? "border-primary/70 bg-primary/12 font-semibold text-foreground"
+                            : "border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground",
+                        )}
+                      >
+                        <span>{d.shortLabel}</span>
+                        {leftCount > 0 ? (
+                          <span className="rounded bg-muted px-1 py-0.5 text-[10px] font-medium text-foreground tabular">
+                            {formatDuration(leftSecs)}
+                          </span>
+                        ) : (
+                          <span className="text-[11px] text-emerald-600 dark:text-emerald-400">✓</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Seçili günün proje dağılımı */}
+              <DaySummaryBar day={activeDay} optimistic={optimistic} tags={tagMap} />
+
+              {/* Çift Bölmeli Stüdyo: Sol = Dikey Gün Şeridi, Sağ = Boşluk Müfettişi */}
+              <div className="grid grid-cols-1 items-start gap-4 md:grid-cols-[310px_minmax(0,1fr)]">
+                <DayTimeline
+                  day={activeDay}
+                  selectedGapId={activeGap?.id ?? null}
+                  optimistic={optimistic}
+                  tags={tagMap}
+                  onSelectGap={setSelectedGapId}
+                />
+                <GapInspector
+                  gap={activeGap}
+                  gapIndex={activeGapIndex}
+                  gapCount={remainingGaps.length}
+                  projects={projects}
+                  projectSeconds={projectSeconds}
+                  nextIncompleteDay={nextIncompleteDay}
+                  onPrev={() =>
+                    remainingGaps.length > 1 &&
+                    setSelectedGapId(
+                      remainingGaps[(activeGapIndex - 1 + remainingGaps.length) % remainingGaps.length].id,
+                    )
+                  }
+                  onNext={() =>
+                    remainingGaps.length > 1 &&
+                    setSelectedGapId(remainingGaps[(activeGapIndex + 1) % remainingGaps.length].id)
+                  }
+                  onPaint={paintGap}
+                  onJumpDay={(day) => {
+                    setSelectedDay(day);
+                    setSelectedGapId(null);
+                  }}
+                />
+              </div>
+            </>
           ) : (
             <AllDone />
           )}
 
+          {/* Alt satır: gizlenenler + çizelge hatırlatması */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             {ignored.length > 0 ? (
               <IgnoredList
