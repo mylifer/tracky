@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FileSpreadsheet, FolderKanban, Zap } from "lucide-react";
-import { api, formatDuration, type RuleField, type Tag, type Unassigned, type UnassignedGroup } from "../api";
+import { api, formatDuration, type Report, type RuleField, type Unassigned, type UnassignedGroup } from "../api";
 import { Button } from "../components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { addDays, formatDate, isoDate, parseIsoDate, startOfWeek, today } from "../lib/dates";
 import { friendlyError, notifyChanged, toast, undoable, useChanged } from "../lib/feedback";
 import { rememberRecent } from "../lib/projectOptions";
 import { useLatest } from "../lib/latest";
+import { buildGroupSlots, findNeighborContext, slotsForGroup, type TimeSlot } from "./review/context";
+import { DayStrip } from "./review/DayStrip";
 import { pickRowChoices, ReviewRow } from "./review/ReviewRow";
 import { AllDone, IgnoredList, ReviewSkeleton } from "./review/parts";
 
@@ -54,8 +56,8 @@ function savedPeriod(): Period {
 }
 
 /**
- * Gözden geçir: projesiz kalan uygulama ve sitelerin hızlı gelen kutusu. Her satır tek tıkla
- * projeye atanır, isteğe bağlı ⚡ ile kural eklenir ya da ✕ ile gizlenir.
+ * Gözden geçir: günün/dönemin proje dağılımı ve saatlik zaman şeridiyle birlikte,
+ * projesiz kalan uygulama ve sitelerin bağlamlı gelen kutusu.
  */
 export default function Review({
   range,
@@ -78,10 +80,10 @@ export default function Review({
   };
   const { start, days } = periodRange(period, range ?? null);
   const [data, setData] = useState<Unassigned | null>(null);
-  const [tags, setTags] = useState<Tag[]>([]);
-  const [projectSeconds, setProjectSeconds] = useState<Record<string, number>>({});
+  const [report, setReport] = useState<Report | null>(null);
   const [pending, setPending] = useState<string[]>([]);
   const [ignored, setIgnored] = useState<string[]>([]);
+  const [hoveredSlots, setHoveredSlots] = useState<TimeSlot[]>([]);
   const [error, setError] = useState<string | null>(null);
   // İşlem yapılan satır yanıt beklenmeden gizlenir; hata olursa geri gelir.
   const hidden = useRef(new Map<string, boolean>());
@@ -99,7 +101,8 @@ export default function Review({
     if (shown.current !== key) {
       hidden.current.clear();
       setData(null);
-      setProjectSeconds({});
+      setReport(null);
+      setHoveredSlots([]);
     }
     api.unassigned(start, days).then(
       (u) => {
@@ -112,11 +115,7 @@ export default function Review({
       (e) => current() && setError(friendlyError(e)),
     );
     api.report(start, days, false).then(
-      (r) => {
-        if (!current()) return;
-        setTags(r.tags);
-        setProjectSeconds(Object.fromEntries(r.projects.flatMap((b) => (b.id ? [[b.id, b.seconds]] : []))));
-      },
+      (r) => current() && setReport(r),
       () => {},
     );
     api.ignoredUnassigned().then(
@@ -135,7 +134,15 @@ export default function Review({
   useEffect(load, [load]);
   useChanged(load);
 
+  const tags = useMemo(() => report?.tags ?? [], [report]);
+  const tagMap = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags]);
   const projects = useMemo(() => tags.filter((t) => t.kind === "project"), [tags]);
+  const projectSeconds = useMemo(
+    () => Object.fromEntries((report?.projects ?? []).flatMap((b) => (b.id ? [[b.id, b.seconds]] : []))),
+    [report],
+  );
+  const slotMap = useMemo(() => buildGroupSlots(report?.windows ?? []), [report]);
+  const workBlocks = useMemo(() => report?.work.blocks ?? [], [report]);
 
   const rows = useMemo(() => {
     if (!data) return [];
@@ -148,6 +155,7 @@ export default function Review({
   async function settle(key: string, work: () => Promise<unknown>): Promise<boolean> {
     const startPeriod = periodKeyRef.current;
     hidden.current.set(key, false);
+    setHoveredSlots([]);
     redraw((x) => x + 1);
     try {
       await work();
@@ -258,6 +266,18 @@ export default function Review({
         <ReviewSkeleton />
       ) : data ? (
         <>
+          {report && (
+            <DayStrip
+              days={days}
+              totalSeconds={report.totalSeconds}
+              unassignedSeconds={totalSeconds}
+              projectBuckets={report.projects}
+              blocks={workBlocks}
+              tags={tagMap}
+              highlightedSlots={hoveredSlots}
+            />
+          )}
+
           {projects.length === 0 ? (
             <div className="flex items-center gap-3 rounded-xl border border-dashed px-4 py-3 text-[13px]">
               <FolderKanban className="size-5 shrink-0 text-primary" />
@@ -268,17 +288,25 @@ export default function Review({
             </div>
           ) : rows.length > 0 ? (
             <ul className="divide-y rounded-2xl border bg-card shadow-xs">
-              {rows.map((g, i) => (
-                <ReviewRow
-                  key={g.key}
-                  group={g}
-                  projects={projects}
-                  projectSeconds={projectSeconds}
-                  first={i === 0}
-                  onAssign={(p, rule) => assignGroup(g, p, rule)}
-                  onIgnore={() => void ignore(g.key, g.label)}
-                />
-              ))}
+              {rows.map((g, i) => {
+                const slots = slotsForGroup(g, slotMap);
+                const neighbor = findNeighborContext(slots, workBlocks, tagMap);
+                return (
+                  <ReviewRow
+                    key={g.key}
+                    group={g}
+                    projects={projects}
+                    projectSeconds={projectSeconds}
+                    slots={slots}
+                    neighbor={neighbor}
+                    multiDay={days > 1}
+                    first={i === 0}
+                    onHover={setHoveredSlots}
+                    onAssign={(p, rule) => assignGroup(g, p, rule)}
+                    onIgnore={() => void ignore(g.key, g.label)}
+                  />
+                );
+              })}
             </ul>
           ) : (
             <AllDone />
