@@ -22,15 +22,15 @@ async function seed(page: Page, key: string, value: unknown) {
   await page.reload();
 }
 
-test("Gözden geçir: grup önerilen projeye tek tuşla atanır", async ({ app, page }) => {
+test("Gözden geçir: seçili boşluk önerilen projeye tek tuşla boyanır", async ({ app, page }) => {
   await app.open("Gözden geçir");
-  // Kartın pencere satırı (geçişte önceki sayfanın takviminde de aynı ad görünebilir).
+  // Müfettiş listesinde boşluktaki uygulama görünür (11:00–11:30 Safari · Hacker News).
   await expect(page.getByRole("listitem").filter({ hasText: "Hacker News" })).toBeVisible();
-  // 1: ilk seçenek, öncesinde/sonrasında çalışılan proje (Portal).
+  // 1: ilk seçenek, öncesinde çalışılan proje (Portal).
   await page.keyboard.press("1");
-  await expect.poll(async () => (await app.calls("assign_unassigned")).length).toBe(1);
-  const [call] = await app.calls("assign_unassigned");
-  expect(call.args).toMatchObject({ key: "app:com.apple.Safari", projectId: PORTAL, title: null });
+  await expect.poll(async () => (await app.calls("set_range_project")).length).toBe(1);
+  const [call] = await app.calls("set_range_project");
+  expect(call.args).toMatchObject({ projectId: PORTAL });
 });
 
 test("Ayarlar: eski sürümde kalan bilgisayar uyarılır", async ({ app, page }) => {
