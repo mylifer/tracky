@@ -1,23 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FileSpreadsheet, FolderKanban } from "lucide-react";
-import {
-  api,
-  NO_PROJECT,
-  type RuleField,
-  type RuleSuggestion,
-  type Tag,
-  type Unassigned,
-  type UnassignedGroup,
-} from "../api";
+import { FileSpreadsheet, FolderKanban, Zap } from "lucide-react";
+import { api, formatDuration, type RuleField, type Tag, type Unassigned, type UnassignedGroup } from "../api";
 import { Button } from "../components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { addDays, formatDate, isoDate, parseIsoDate, startOfWeek, today } from "../lib/dates";
-import { addSuggestedRule, friendlyError, notifyChanged, toast, undoable, useChanged } from "../lib/feedback";
+import { friendlyError, notifyChanged, toast, undoable, useChanged } from "../lib/feedback";
 import { rememberRecent } from "../lib/projectOptions";
-import { ruleSubject } from "../lib/ruleSuggestions";
 import { useLatest } from "../lib/latest";
-import { ReviewCard } from "./review/ReviewCard";
-import { AllDone, IgnoredList, Progress, ReviewSkeleton, RuleSuggestions, SkippedList } from "./review/parts";
+import { pickRowChoices, ReviewRow } from "./review/ReviewRow";
+import { AllDone, IgnoredList, ReviewSkeleton } from "./review/parts";
 
 type Period = "today" | "week" | "lastWeek" | "days30" | "custom";
 const PERIODS: { id: Period; label: string }[] = [
@@ -27,8 +18,6 @@ const PERIODS: { id: Period; label: string }[] = [
   { id: "days30", label: "Son 30 gün" },
 ];
 const PERIOD_KEY = "kum.review.period";
-/** Atlanan gruplar (`site:alan`, `app:kimlik`): kartta bir daha gelmez, altta listelenir. */
-const SKIPPED_KEY = "kum.review.skipped";
 
 /** Başka bir sayfadan verilen aralık (raporda bakılan gün/hafta/ay, zaman çizelgesindeki gün). */
 export type ReviewRange = { start: string; days: number };
@@ -64,28 +53,9 @@ function savedPeriod(): Period {
   return "week";
 }
 
-function savedSkipped(): string[] {
-  try {
-    const list: unknown = JSON.parse(localStorage.getItem(SKIPPED_KEY) ?? "[]");
-    return Array.isArray(list) ? list.filter((x): x is string => typeof x === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveSkipped(keys: string[]) {
-  try {
-    localStorage.setItem(SKIPPED_KEY, JSON.stringify(keys));
-  } catch {
-    /* depolama kapalıysa bu oturumla sınırlı kalır */
-  }
-}
-
 /**
- * Gözden geçir: hiçbir projeye düşmeyen süre, sırayla tek kart. Her kart bir site/uygulama
- * grubu; numaralı düğmeyle (1–4) projeye atanır, istenirse kural da eklenir (geçmişe ve geleceğe
- * uygulanır). Atlanan grup kartta bir daha gelmez, altta "Atlananlar"da durur. Boşta geçen süre
- * burada önerilmez (takvimden atanır). Her atama geri alınabilir.
+ * Gözden geçir: projesiz kalan uygulama ve sitelerin hızlı gelen kutusu. Her satır tek tıkla
+ * projeye atanır, isteğe bağlı ⚡ ile kural eklenir ya da ✕ ile gizlenir.
  */
 export default function Review({
   range,
@@ -100,7 +70,6 @@ export default function Review({
   const [period, setPeriodState] = useState<Period>(() => (range ? "custom" : savedPeriod()));
   const setPeriod = (p: Period) => {
     setPeriodState(p);
-    setDone(0);
     try {
       if (p !== "custom") localStorage.setItem(PERIOD_KEY, p);
     } catch {
@@ -109,41 +78,27 @@ export default function Review({
   };
   const { start, days } = periodRange(period, range ?? null);
   const [data, setData] = useState<Unassigned | null>(null);
-  const [worked, setWorked] = useState(0);
   const [tags, setTags] = useState<Tag[]>([]);
   const [projectSeconds, setProjectSeconds] = useState<Record<string, number>>({});
   const [pending, setPending] = useState<string[]>([]);
   const [ignored, setIgnored] = useState<string[]>([]);
-  const [suggestions, setSuggestions] = useState<RuleSuggestion[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [skipped, setSkippedState] = useState<string[]>(savedSkipped);
-  const setSkipped = (f: (keys: string[]) => string[]) =>
-    setSkippedState((keys) => {
-      const next = f(keys);
-      saveSkipped(next);
-      return next;
-    });
-  /** Bu dönemde bu sayfada atanan kart sayısı (sayaç için). */
-  const [done, setDone] = useState(0);
-  // Atanan kart yanıt beklenmeden gizlenir; atama bitince ve yeni liste gelince bırakılır
-  // (geri alınınca kart yeniden görünsün).
+  // İşlem yapılan satır yanıt beklenmeden gizlenir; hata olursa geri gelir.
   const hidden = useRef(new Map<string, boolean>());
   const [hiddenRev, redraw] = useState(0);
 
-  // Dönem hızlı değişince yavaş kalan eski yanıt yenisinin üstüne yazmasın: atama da
-  // ekrandaki grubun anahtarını şimdiki aralıkla gönderir.
   const begin = useLatest();
   const shown = useRef("");
   const periodKey = `${start}/${days}`;
   const periodKeyRef = useRef(periodKey);
   periodKeyRef.current = periodKey;
+
   const load = useCallback(() => {
     const current = begin();
     const key = `${start}/${days}`;
     if (shown.current !== key) {
       hidden.current.clear();
       setData(null);
-      setWorked(0);
       setProjectSeconds({});
     }
     api.unassigned(start, days).then(
@@ -159,7 +114,6 @@ export default function Review({
     api.report(start, days, false).then(
       (r) => {
         if (!current()) return;
-        setWorked(r.totalSeconds);
         setTags(r.tags);
         setProjectSeconds(Object.fromEntries(r.projects.flatMap((b) => (b.id ? [[b.id, b.seconds]] : []))));
       },
@@ -168,11 +122,6 @@ export default function Review({
     api.ignoredUnassigned().then(
       (list) => current() && setIgnored(list),
       () => {},
-    );
-    // Kural önerileri dönemden bağımsızdır (son 30 günün elle atamaları).
-    api.ruleSuggestions().then(
-      (list) => current() && setSuggestions(list),
-      () => current() && setSuggestions([]),
     );
     api.pendingTimesheetDays().then(
       (list) => {
@@ -188,27 +137,21 @@ export default function Review({
 
   const projects = useMemo(() => tags.filter((t) => t.kind === "project"), [tags]);
 
-  const queue = useMemo(() => {
+  const rows = useMemo(() => {
     if (!data) return [];
     return data.groups.filter((g) => !hidden.current.has(g.key)).sort((a, b) => b.seconds - a.seconds);
     // `hidden` bir ref; değişince `hiddenRev` yeniden hesaplatır.
   }, [data, hiddenRev]);
-  const waiting = queue.filter((g) => !skipped.includes(g.key));
-  const skippedGroups = queue.filter((g) => skipped.includes(g.key));
-  const current = waiting[0] ?? null;
-  const left = queue.reduce((a, g) => a + g.seconds, 0);
 
-  /** Kartı gizleyip işi yapar; hata olursa kart geri gelir. */
+  const totalSeconds = rows.reduce((a, g) => a + g.seconds, 0);
+
   async function settle(key: string, work: () => Promise<unknown>): Promise<boolean> {
     const startPeriod = periodKeyRef.current;
     hidden.current.set(key, false);
     redraw((x) => x + 1);
     try {
       await work();
-      if (periodKeyRef.current === startPeriod) {
-        hidden.current.set(key, true);
-        setDone((d) => d + 1);
-      }
+      if (periodKeyRef.current === startPeriod) hidden.current.set(key, true);
       notifyChanged();
       return true;
     } catch (e) {
@@ -222,41 +165,25 @@ export default function Review({
   }
 
   function projectName(id: string) {
-    return id === NO_PROJECT ? "Projesiz" : (projects.find((p) => p.id === id)?.name ?? "proje");
+    return projects.find((p) => p.id === id)?.name ?? "proje";
   }
 
-  async function assignGroup(g: UnassignedGroup, projectId: string, rule: [RuleField, string] | null): Promise<void> {
-    if (projectId !== NO_PROJECT) rememberRecent(projectId);
-    await settle(g.key, () =>
-      undoable(
-        api.assignUnassigned(start, days, g.key, null, projectId, rule),
-        projectId === NO_PROJECT
-          ? `${g.label} projesiz sayıldı`
-          : rule
-            ? `${g.label} → ${projectName(projectId)}, kural eklendi`
-            : `${g.label} → ${projectName(projectId)}`,
-      ),
-    );
-  }
-
-  /** Grubun tek başlığı; kart yerinde kalır, liste yenilenince başlık düşer. */
-  async function assignTitle(g: UnassignedGroup, title: string, projectId: string, rule: [RuleField, string] | null) {
-    rememberRecent(projectId);
-    const what = `“${short(title || "(başlıksız)")}”`;
-    try {
-      await undoable(
-        api.assignUnassigned(start, days, g.key, title, projectId, rule),
-        rule ? `${what} → ${projectName(projectId)}, kural eklendi` : `${what} → ${projectName(projectId)}`,
+  const assignGroup = useCallback(
+    async (g: UnassignedGroup, projectId: string, rule: [RuleField, string] | null): Promise<void> => {
+      rememberRecent(projectId);
+      await settle(g.key, () =>
+        undoable(
+          api.assignUnassigned(start, days, g.key, null, projectId, rule),
+          rule ? `${g.label} → ${projectName(projectId)}, kural eklendi` : `${g.label} → ${projectName(projectId)}`,
+        ),
       );
-      notifyChanged();
-    } catch (e) {
-      toast(friendlyError(e), { tone: "error" });
-    }
-  }
+    },
+    [start, days, projects],
+  );
 
   async function ignore(key: string, label: string) {
     if (!(await settle(key, () => api.ignoreUnassigned(key, true)))) return;
-    toast(`${label} listede gösterilmeyecek`, {
+    toast(`${label} listeden gizlendi`, {
       action: {
         label: "Geri al",
         run: () =>
@@ -268,30 +195,47 @@ export default function Review({
     });
   }
 
-  function skip(key: string) {
-    setSkipped((keys) => [...keys.filter((k) => k !== key), key]);
-  }
-
-  function unskip(key: string) {
-    setSkipped((keys) => keys.filter((k) => k !== key));
-  }
-
-  async function dismissSuggestion(s: RuleSuggestion) {
-    setSuggestions((list) => list.filter((x) => x.key !== s.key));
-    try {
-      await api.dismissRuleSuggestion(s.key);
-      toast(`“${ruleSubject(s)}” bir daha önerilmeyecek`);
-    } catch (e) {
-      toast(friendlyError(e), { tone: "error" });
-      load();
+  // Klavye kısayolu: 1–3 en üstteki satırı ilgili projeye tek tuşla atar.
+  const firstRow = rows[0] ?? null;
+  const firstChoices = useMemo(
+    () => (firstRow ? pickRowChoices(projects, firstRow.likelyProject, projectSeconds) : []),
+    [firstRow, projects, projectSeconds],
+  );
+  const keyHandler = useRef<((e: KeyboardEvent) => void) | null>(null);
+  keyHandler.current = (e) => {
+    if (!firstRow || e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey) return;
+    const el = e.target as HTMLElement | null;
+    if (el?.closest("input, textarea, select, [contenteditable], [role=dialog], [role=listbox], [role=menu]")) return;
+    const n = Number(e.key);
+    if (n >= 1 && n <= firstChoices.length) {
+      e.preventDefault();
+      void assignGroup(firstRow, firstChoices[n - 1].id, null);
     }
-  }
-
-  const share = worked > 0 ? Math.max(0, Math.min(1, (worked - left) / worked)) : 0;
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => keyHandler.current?.(e);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
 
   return (
-    <div className="w-full space-y-5 px-6 pt-1 pb-12">
-      <div className="flex flex-wrap items-center justify-end gap-3">
+    <div className="w-full space-y-4 px-6 pt-1 pb-12">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+          {data && rows.length > 0 ? (
+            <>
+              <span>
+                <b className="font-semibold text-foreground tabular">{rows.length} kalem</b> ·{" "}
+                <b className="font-semibold text-foreground tabular">{formatDuration(totalSeconds)}</b> atanmamış
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <Zap className="size-3" /> bundan sonra otomatik yaz
+              </span>
+            </>
+          ) : (
+            <span>Atanmamış uygulama ve siteler</span>
+          )}
+        </div>
         <Tabs value={period} onValueChange={(v) => setPeriod(v as Period)}>
           <TabsList aria-label="Dönem">
             {range && (
@@ -314,8 +258,6 @@ export default function Review({
         <ReviewSkeleton />
       ) : data ? (
         <>
-          <Progress left={left} worked={worked} share={share} />
-
           {projects.length === 0 ? (
             <div className="flex items-center gap-3 rounded-xl border border-dashed px-4 py-3 text-[13px]">
               <FolderKanban className="size-5 shrink-0 text-primary" />
@@ -324,75 +266,52 @@ export default function Review({
                 Proje ekle
               </Button>
             </div>
-          ) : current ? (
-            <div className="space-y-3">
-              <p className="text-center text-xs text-muted-foreground tabular">
-                <b className="font-semibold text-foreground">{done + 1}</b> / {done + waiting.length}
-              </p>
-              <ReviewCard
-                key={current.key}
-                group={current}
-                projects={projects}
-                tags={tags}
-                projectSeconds={projectSeconds}
-                onAssign={(p, rule) => assignGroup(current, p, rule)}
-                onAssignTitle={(title, p, rule) => assignTitle(current, title, p, rule)}
-                onSkip={() => skip(current.key)}
-                onIgnore={() => ignore(current.key, current.label)}
-              />
-            </div>
+          ) : rows.length > 0 ? (
+            <ul className="divide-y rounded-2xl border bg-card shadow-xs">
+              {rows.map((g, i) => (
+                <ReviewRow
+                  key={g.key}
+                  group={g}
+                  projects={projects}
+                  projectSeconds={projectSeconds}
+                  first={i === 0}
+                  onAssign={(p, rule) => assignGroup(g, p, rule)}
+                  onIgnore={() => void ignore(g.key, g.label)}
+                />
+              ))}
+            </ul>
           ) : (
-            <AllDone skipped={skippedGroups.length} />
+            <AllDone />
           )}
 
-          {skippedGroups.length > 0 && projects.length > 0 && (
-            <SkippedList
-              groups={skippedGroups}
-              projects={projects}
-              onAssign={(g, p) => assignGroup(g, p, null)}
-              onRestore={unskip}
-            />
-          )}
-
-          {pending.length > 0 && (
-            <button
-              onClick={onOpenTimesheet}
-              className="mx-auto flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
-            >
-              <FileSpreadsheet className="size-3.5 text-emerald-500" />
-              Bu hafta <b className="font-semibold tabular">{pending.length} gün</b> zaman çizelgesine aktarılmadı
-            </button>
-          )}
-
-          {suggestions.length > 0 && projects.length > 0 && (
-            <RuleSuggestions
-              suggestions={suggestions}
-              projects={projects}
-              tags={tags}
-              onAdd={async (s) => {
-                if (await addSuggestedRule(s)) setSuggestions((list) => list.filter((x) => x.key !== s.key));
-              }}
-              onDismiss={dismissSuggestion}
-            />
-          )}
-
-          {ignored.length > 0 && (
-            <IgnoredList
-              keys={ignored}
-              onShow={(key) =>
-                api.ignoreUnassigned(key, false).then(
-                  () => notifyChanged(),
-                  (e) => toast(friendlyError(e), { tone: "error" }),
-                )
-              }
-            />
-          )}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            {ignored.length > 0 ? (
+              <IgnoredList
+                keys={ignored}
+                onShow={(key) =>
+                  api.ignoreUnassigned(key, false).then(
+                    () => notifyChanged(),
+                    (e) => toast(friendlyError(e), { tone: "error" }),
+                  )
+                }
+              />
+            ) : (
+              <span />
+            )}
+            {pending.length > 0 && (
+              <button
+                type="button"
+                onClick={onOpenTimesheet}
+                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+              >
+                <FileSpreadsheet className="size-3.5 text-emerald-500" />
+                Bu hafta <b className="font-semibold text-foreground tabular">{pending.length} gün</b> çizelgeye
+                aktarılmadı
+              </button>
+            )}
+          </div>
         </>
       ) : null}
     </div>
   );
-}
-
-function short(s: string, n = 40) {
-  return s.length > n ? `${s.slice(0, n - 1)}…` : s;
 }
