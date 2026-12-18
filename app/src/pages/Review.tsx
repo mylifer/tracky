@@ -182,17 +182,17 @@ export default function Review({
   const load = useCallback(() => {
     const current = begin();
     const key = `${start}/${days}`;
-    if (shown.current !== key) {
-      setReport(null);
-      setSelectedDay(null);
-      setSelectedGapId(null);
-      setOptimistic(new Map());
-    }
-    api.report(start, days, false).then(
+    const switched = shown.current !== key;
+    // `timeline: true` zorunlu: Rust `windows` ve `work.blocks` alanlarını yalnızca bu açıkken doldurur.
+    api.report(start, days, true).then(
       (r) => {
         if (!current()) return;
         shown.current = key;
         setReport(r);
+        if (switched) {
+          setSelectedDay(null);
+          setSelectedGapId(null);
+        }
         setOptimistic(new Map());
         setError(null);
       },
