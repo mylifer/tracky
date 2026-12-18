@@ -1,5 +1,7 @@
 import { formatTime, isoDate, parseIsoDate, today } from "../../lib/dates";
-import { NO_PROJECT, type Tag, type WindowSpan, type WorkBlock } from "../../api";
+import { subtract } from "../../lib/plan";
+import { UNASSIGNED_MIN } from "../../lib/timesheet";
+import { NO_PROJECT, type PlanBlock, type Tag, type WindowSpan, type WorkBlock } from "../../api";
 
 /** Bir boşluğun içinde kullanılan uygulama/site özeti. */
 export type GapApp = {
@@ -14,7 +16,7 @@ export type GapApp = {
   seconds: number;
 };
 
-/** Günün zaman çizelgesinde tek tıkla atanabilecek bir atanmamış aralık. */
+/** Günün zaman çizelgesinde tek tıkla atanabilecek, işle ilişkili atanmamış aralık. */
 export type ReviewGap = {
   id: string;
   day: string;
@@ -27,9 +29,11 @@ export type ReviewGap = {
   before: Tag | null;
   after: Tag | null;
   likely: string | null;
+  /** Kum'un bu aralığı neden iş akışıyla ilişkilendirdiği (kısa gerekçe). */
+  relation: string | null;
 };
 
-/** Dikey gün şeridinde gösterilen atanmış proje bloğu. */
+/** Dikey gün şeridinde gösterilen atanmış / planlanmış proje bloğu. */
 export type TimelineBlock = {
   id: string;
   start: number;
@@ -57,23 +61,60 @@ export type DayReview = {
 const GAP_MERGE_MS = 5 * 60_000;
 /** Önceki/sonraki komşu proje bloğu en fazla 60 dk mesafede aranır. */
 const NEIGHBOR_MAX_MS = 60 * 60_000;
-/** 30 saniyeden kısa tekil anlık geçişler gürültü oluşturmasın. */
-const MIN_GAP_SECONDS = 30;
+/** Anlamlı boşluk alt sınırı (15 dk): kısa geçiş gürültüleri elenir. */
+const MIN_GAP_SECONDS = UNASSIGNED_MIN;
 
 /**
- * Rapor pencereleri ve çalışma bloklarından gün bazlı dikey zaman şeridi + atanmamış boşluklar üretir.
- * `ignoredKeys` içindeki site/uygulama pencereleri boşluk hesabından hariç tutulur.
+ * Rapor pencereleri, çalışma blokları ve onaylı plan bloklarından gün bazlı dikey zaman şeridi
+ * ile yalnızca **planla kaplanmamış, anlamlı (≥ 15 dk) ve bir projeyle ilişki kurulabilen**
+ * boşlukları üretir.
  */
 export function buildDayReviews(
   windows: WindowSpan[],
   blocks: WorkBlock[],
   tags: Map<string, Tag>,
   ignoredKeys: Set<string> = new Set(),
+  planBlocks: PlanBlock[] = [],
+  likelyByKey: Map<string, string> = new Map(),
 ): DayReview[] {
   const daySet = new Set<string>();
   const assignedByDay = new Map<string, TimelineBlock[]>();
-  const unassignedByDay = new Map<string, WindowSpan[]>();
+  const plannedIntervalsByDay = new Map<string, { start: number; end: number }[]>();
+  const unassignedByDay = new Map<string, { start: number; end: number; w: WindowSpan }[]>();
 
+  // 1. Onaylı plan blokları: gün şeridinde birinci kaynak ve boşluklardan düşülecek kaplama.
+  for (const pb of planBlocks) {
+    const s = +new Date(pb.start);
+    const e = +new Date(pb.end);
+    if (!(e > s)) continue;
+    const day = isoDate(new Date(s));
+    if (pb.projectId) {
+      const list = plannedIntervalsByDay.get(day);
+      if (list) list.push({ start: s, end: e });
+      else plannedIntervalsByDay.set(day, [{ start: s, end: e }]);
+    }
+    if (!pb.projectId || pb.projectId === NO_PROJECT) continue;
+    const project = tags.get(pb.projectId);
+    if (!project) continue;
+    daySet.add(day);
+    const secs = Math.round((e - s) / 1000);
+    const note = pb.note.trim();
+    const tooltip = `${formatTime(new Date(s))}–${formatTime(new Date(e))} · ${project.name}${note ? ` (${note})` : ""}`;
+    const tb: TimelineBlock = {
+      id: `plan:${pb.id}`,
+      start: s,
+      end: e,
+      seconds: secs,
+      project,
+      apps: note ? [note] : [],
+      tooltip,
+    };
+    const list = assignedByDay.get(day);
+    if (list) list.push(tb);
+    else assignedByDay.set(day, [tb]);
+  }
+
+  // 2. Ham atanmış çalışma blokları (plan bloğuyla çakışmayanlar — eski günler veya plansız günler).
   for (const b of blocks) {
     if (!b.projectId || b.projectId === NO_PROJECT) continue;
     const project = tags.get(b.projectId);
@@ -82,35 +123,46 @@ export function buildDayReviews(
     const e = +new Date(b.end);
     if (!(e > s)) continue;
     const day = isoDate(new Date(s));
-    daySet.add(day);
-    const apps = b.topApps.slice(0, 3).map((a) => a.appName);
-    const tooltip = `${formatTime(new Date(s))}–${formatTime(new Date(e))} · ${project.name}${apps.length ? ` (${apps.join(", ")})` : ""}`;
-    const tb: TimelineBlock = {
-      id: `${b.start}-${b.end}`,
-      start: s,
-      end: e,
-      seconds: b.activeSeconds,
-      project,
-      apps,
-      tooltip,
-    };
-    const list = assignedByDay.get(day);
-    if (list) list.push(tb);
-    else assignedByDay.set(day, [tb]);
+    const cut = plannedIntervalsByDay.get(day) ?? [];
+    const pieces = cut.length > 0 ? subtract(s, e, cut) : ([[s, e]] as [number, number][]);
+    for (const [ps, pe] of pieces) {
+      if (pe - ps < 60_000) continue;
+      daySet.add(day);
+      const apps = b.topApps.slice(0, 3).map((a) => a.appName);
+      const tooltip = `${formatTime(new Date(ps))}–${formatTime(new Date(pe))} · ${project.name}${apps.length ? ` (${apps.join(", ")})` : ""}`;
+      const tb: TimelineBlock = {
+        id: `work:${ps}-${pe}`,
+        start: ps,
+        end: pe,
+        seconds: Math.round((pe - ps) / 1000),
+        project,
+        apps,
+        tooltip,
+      };
+      const list = assignedByDay.get(day);
+      if (list) list.push(tb);
+      else assignedByDay.set(day, [tb]);
+    }
   }
 
+  // 3. Atanmamış pencereler — plan bloklarıyla kaplanmış kısımlar çıkarılır!
   for (const w of windows) {
-    if (w.projectId) continue; // Hem projeye atanmış hem de NO_PROJECT ("İş dışı") olanlar hariç
+    if (w.projectId) continue;
     const key = w.domain ? `site:${w.domain}` : `app:${w.appId}`;
     if (ignoredKeys.has(key)) continue;
     const s = +new Date(w.start);
     const e = +new Date(w.end);
     if (!(e > s)) continue;
     const day = isoDate(new Date(s));
-    daySet.add(day);
-    const list = unassignedByDay.get(day);
-    if (list) list.push(w);
-    else unassignedByDay.set(day, [w]);
+    const cut = plannedIntervalsByDay.get(day) ?? [];
+    const pieces = cut.length > 0 ? subtract(s, e, cut) : ([[s, e]] as [number, number][]);
+    for (const [ps, pe] of pieces) {
+      if (pe <= ps) continue;
+      daySet.add(day);
+      const list = unassignedByDay.get(day);
+      if (list) list.push({ start: ps, end: pe, w });
+      else unassignedByDay.set(day, [{ start: ps, end: pe, w }]);
+    }
   }
 
   const todayIso = isoDate(today());
@@ -118,19 +170,17 @@ export function buildDayReviews(
 
   return days.map((day) => {
     const assigned = (assignedByDay.get(day) ?? []).sort((a, b) => a.start - b.start);
-    const rawUn = (unassignedByDay.get(day) ?? []).sort((a, b) => +new Date(a.start) - +new Date(b.start));
+    const rawUn = (unassignedByDay.get(day) ?? []).sort((a, b) => a.start - b.start);
 
     // Ardışık atanmamış pencereleri tek zaman boşluğunda birleştir.
-    const clusters: { start: number; end: number; spans: WindowSpan[] }[] = [];
-    for (const w of rawUn) {
-      const s = +new Date(w.start);
-      const e = +new Date(w.end);
+    const clusters: { start: number; end: number; spans: { start: number; end: number; w: WindowSpan }[] }[] = [];
+    for (const item of rawUn) {
       const prev = clusters[clusters.length - 1];
-      if (prev && s - prev.end <= GAP_MERGE_MS) {
-        prev.end = Math.max(prev.end, e);
-        prev.spans.push(w);
+      if (prev && item.start - prev.end <= GAP_MERGE_MS) {
+        prev.end = Math.max(prev.end, item.end);
+        prev.spans.push(item);
       } else {
-        clusters.push({ start: s, end: e, spans: [w] });
+        clusters.push({ start: item.start, end: item.end, spans: [item] });
       }
     }
 
@@ -138,8 +188,8 @@ export function buildDayReviews(
     for (const c of clusters) {
       const byApp = new Map<string, GapApp & { titles: Map<string, number> }>();
       let totalSecs = 0;
-      for (const w of c.spans) {
-        const secs = Math.max(1, Math.round((+new Date(w.end) - +new Date(w.start)) / 1000));
+      for (const { start: ws, end: we, w } of c.spans) {
+        const secs = Math.max(1, Math.round((we - ws) / 1000));
         totalSecs += secs;
         const kind: "site" | "app" = w.domain ? "site" : "app";
         const key = w.domain ? `site:${w.domain}` : `app:${w.appId}`;
@@ -166,7 +216,8 @@ export function buildDayReviews(
         if (title) entry.titles.set(title, (entry.titles.get(title) ?? 0) + secs);
       }
 
-      if (totalSecs < MIN_GAP_SECONDS && clusters.length > 1) continue;
+      // 15 dk altındaki kısa geçiş gürültülerini atla.
+      if (totalSecs < MIN_GAP_SECONDS) continue;
 
       const apps: GapApp[] = [...byApp.values()]
         .map(({ titles, ...rest }) => {
@@ -182,7 +233,7 @@ export function buildDayReviews(
         })
         .sort((a, b) => b.seconds - a.seconds);
 
-      // Hemen öncesi ve sonrası proje bloğu
+      // Hemen öncesi ve sonrası proje bloğu (hem plan hem ham çalışma bloklarından).
       let before: { gap: number; tag: Tag } | null = null;
       let after: { gap: number; tag: Tag } | null = null;
       for (const b of assigned) {
@@ -196,8 +247,35 @@ export function buildDayReviews(
         }
       }
 
+      // Arka plan algoritmasının (`inbox::unassigned`) bulduğu olası proje ilişkisi.
+      let algoLikely: string | null = null;
+      for (const a of apps) {
+        const hit = likelyByKey.get(a.key);
+        if (hit && tags.has(hit)) {
+          algoLikely = hit;
+          break;
+        }
+      }
+
       const likely =
-        before && after && before.tag.id === after.tag.id ? before.tag.id : (before?.tag.id ?? after?.tag.id ?? null);
+        before && after && before.tag.id === after.tag.id
+          ? before.tag.id
+          : (before?.tag.id ?? after?.tag.id ?? algoLikely);
+
+      // Hiçbir projeyle ilişki kurulamayan alakasız/boş aralıkları gösterme.
+      if (!likely) continue;
+
+      const likelyTag = tags.get(likely);
+      const relation =
+        before && after && before.tag.id === after.tag.id
+          ? `${before.tag.name} arasında`
+          : before
+            ? `${before.tag.name} devamı`
+            : after
+              ? `${after.tag.name} öncesi`
+              : likelyTag
+                ? `${likelyTag.name} ile ilişkili`
+                : null;
 
       gaps.push({
         id: `${day}:${c.start}:${c.end}`,
@@ -211,10 +289,11 @@ export function buildDayReviews(
         before: before?.tag ?? null,
         after: after?.tag ?? null,
         likely,
+        relation,
       });
     }
 
-    // Dikey gün şeridi saat aralığı (en az 09:00–18:00 veya etkinliklere göre genişler)
+    // Dikey gün şeridi saat aralığı (yalnızca gösterilen blok ve ilişkili boşluklara göre)
     const d = parseIsoDate(day);
     const day0 = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
     let minH = 9;

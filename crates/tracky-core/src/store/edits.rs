@@ -247,8 +247,20 @@ impl Store {
     }
 
     /// `[from, to)` aralığının atanmamış süresi, gruplanmış.
+    /// Plan bloklarıyla (`plan_blocks`) zaten kaplanmış aralıklar atanmış sayılır.
     pub fn unassigned(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Unassigned> {
-        let sessions = self.merged_sessions_with_idle_between(from, to)?;
+        let mut sessions = self.merged_sessions_with_idle_between(from, to)?;
+        let plan_since = super::plan_since();
+        if to > plan_since {
+            let planned: Vec<(DateTime<Utc>, DateTime<Utc>, String)> = self
+                .plan_between_non_overlapping(from.max(plan_since), to)?
+                .into_iter()
+                .filter_map(|b| b.project_id.map(|p| (b.start, b.end, p)))
+                .collect();
+            if !planned.is_empty() {
+                sessions = apply_planned_projects(sessions, &planned);
+            }
+        }
         let classifier = Classifier::new(&self.tags()?, &self.rules()?);
         let ignored: HashSet<String> = self.ignored_unassigned()?.into_iter().collect();
         Ok(inbox::unassigned(
@@ -448,6 +460,55 @@ impl Store {
             })
         }))
     }
+}
+
+/// Plan bloklarıyla (`planned`: sıralı, çakışmayan) örtüşen ham oturum dilimlerine o bloğun
+/// projesini uygular; böylece planlanmış süreler atanmamış sayılmaz ve komşu bağlamı sağlar.
+fn apply_planned_projects(
+    sessions: Vec<crate::Session>,
+    planned: &[(DateTime<Utc>, DateTime<Utc>, String)],
+) -> Vec<crate::Session> {
+    let mut out = Vec::with_capacity(sessions.len());
+    for s in sessions {
+        if s.project_id.is_some() {
+            out.push(s);
+            continue;
+        }
+        let mut cursor = s.started_at;
+        for (ps, pe, proj) in planned {
+            if *pe <= cursor {
+                continue;
+            }
+            if *ps >= s.ended_at {
+                break;
+            }
+            if *ps > cursor {
+                let mut before = s.clone();
+                before.started_at = cursor;
+                before.ended_at = *ps;
+                out.push(before);
+            }
+            let a = cursor.max(*ps);
+            let b = s.ended_at.min(*pe);
+            if b > a && !s.is_idle() {
+                let mut covered = s.clone();
+                covered.started_at = a;
+                covered.ended_at = b;
+                covered.project_id = Some(proj.clone());
+                out.push(covered);
+            }
+            cursor = b;
+            if cursor >= s.ended_at {
+                break;
+            }
+        }
+        if cursor < s.ended_at {
+            let mut tail = s.clone();
+            tail.started_at = cursor;
+            out.push(tail);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -690,5 +751,36 @@ mod tests {
             state(&store),
             [(0, 10, None), (10, 20, None), (20, 30, None)]
         );
+    }
+
+    #[test]
+    fn unassigned_excludes_intervals_covered_by_plan_blocks() {
+        let store = Store::open_in_memory().unwrap();
+        let p = project(&store, "Trumore");
+        let base = super::super::plan_since() + chrono::Duration::days(10);
+        let at = |m: i64| base + chrono::Duration::minutes(m);
+        let s = Session {
+            started_at: at(0),
+            ended_at: at(120),
+            ..session("Work", 0, 120)
+        };
+        store.upsert_session(&s).unwrap();
+        // İlk 90 dk plan bloğuyla kaplandı; yalnızca son 30 dk atanmamış kalmalı.
+        store
+            .replace_plan(
+                at(0),
+                at(180),
+                &[crate::store::PlanBlock {
+                    id: Uuid::new_v4().to_string(),
+                    start: at(0),
+                    end: at(90),
+                    project_id: Some(p.clone()),
+                    note: String::new(),
+                }],
+            )
+            .unwrap();
+        let u = store.unassigned(at(0), at(180)).unwrap();
+        assert_eq!(u.total_seconds, 30 * 60);
+        assert_eq!(u.groups[0].likely_project.as_deref(), Some(p.as_str()));
     }
 }

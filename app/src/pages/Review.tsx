@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FileSpreadsheet, FolderKanban } from "lucide-react";
-import { api, formatDuration, NO_PROJECT, type Report, type RuleField, type Tag } from "../api";
+import { api, formatDuration, NO_PROJECT, type PlanBlock, type Report, type RuleField, type Tag } from "../api";
 import { HATCH } from "../components/calendar/grid";
 import { Button } from "../components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
@@ -165,6 +165,8 @@ export default function Review({
   };
   const { start, days } = periodRange(period, range ?? null);
   const [report, setReport] = useState<Report | null>(null);
+  const [planBlocks, setPlanBlocks] = useState<PlanBlock[]>([]);
+  const [likelyByKey, setLikelyByKey] = useState<Map<string, string>>(() => new Map());
   const [ignored, setIgnored] = useState<string[]>([]);
   const [pending, setPending] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -183,12 +185,23 @@ export default function Review({
     const current = begin();
     const key = `${start}/${days}`;
     const switched = shown.current !== key;
+    const startDate = parseIsoDate(start);
+    const rangeStartIso = startDate.toISOString();
+    const rangeEndIso = addDays(startDate, days).toISOString();
     // `timeline: true` zorunlu: Rust `windows` ve `work.blocks` alanlarını yalnızca bu açıkken doldurur.
-    api.report(start, days, true).then(
-      (r) => {
+    Promise.all([
+      api.report(start, days, true),
+      api.getPlan(rangeStartIso, rangeEndIso).catch(() => [] as PlanBlock[]),
+      api.unassigned(start, days).catch(() => null),
+    ]).then(
+      ([r, pb, u]) => {
         if (!current()) return;
         shown.current = key;
         setReport(r);
+        setPlanBlocks(pb);
+        setLikelyByKey(
+          new Map((u?.groups ?? []).flatMap((g) => (g.likelyProject ? ([[g.key, g.likelyProject]] as const) : []))),
+        );
         if (switched) {
           setSelectedDay(null);
           setSelectedGapId(null);
@@ -224,8 +237,9 @@ export default function Review({
   const ignoredSet = useMemo(() => new Set(ignored), [ignored]);
 
   const dayReviews = useMemo(
-    () => (report ? buildDayReviews(report.windows, report.work.blocks, tagMap, ignoredSet) : []),
-    [report, tagMap, ignoredSet],
+    () =>
+      report ? buildDayReviews(report.windows, report.work.blocks, tagMap, ignoredSet, planBlocks, likelyByKey) : [],
+    [report, tagMap, ignoredSet, planBlocks, likelyByKey],
   );
 
   // Aktif gün: seçili gün hâlâ varsa o; yoksa boşluğu olan en son gün; o da yoksa en son gün.

@@ -104,8 +104,8 @@ export function GapInspector({
         {/* Başlık: saat aralığı + Önce / Sonra bağlamı */}
         <div className="flex flex-wrap items-start justify-between gap-3 border-b pb-3.5">
           <div className="space-y-1">
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              <span>Seçili boşluk</span>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <span>{gap.relation ?? "Seçili boşluk"}</span>
               {gapCount > 1 && (
                 <span className="inline-flex items-center gap-0.5 tabular">
                   <button

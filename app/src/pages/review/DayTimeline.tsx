@@ -67,10 +67,11 @@ export function DayTimeline({
           </div>
         ))}
 
-        {/* Atanmış proje blokları */}
+        {/* Atanmış / planlanmış proje blokları */}
         {day.assignedBlocks.map((b) => {
-          const top = Math.max(0, ((b.start - day.startMs) / span) * 100);
-          const height = Math.max(3.2, ((Math.min(b.end, day.endMs) - b.start) / span) * 100);
+          const topPx = Math.max(0, ((b.start - day.startMs) / span) * heightPx);
+          const rawH = ((Math.min(b.end, day.endMs) - b.start) / span) * heightPx;
+          const hPx = Math.max(14, rawH - 2);
           const color = tagColor(b.project);
           return (
             <div
@@ -78,22 +79,27 @@ export function DayTimeline({
               title={b.tooltip}
               className="absolute right-0.5 left-11 flex items-center justify-between gap-1.5 overflow-hidden rounded-md px-2 text-[11px] font-medium"
               style={{
-                top: `${top}%`,
-                height: `${height}%`,
+                top: `${topPx}px`,
+                height: `${hPx}px`,
                 background: `color-mix(in srgb, ${color} 18%, var(--card))`,
                 borderLeft: `3px solid ${color}`,
               }}
             >
               <span className="truncate text-foreground/90">{b.project.name}</span>
-              <span className="shrink-0 text-[10.5px] text-muted-foreground tabular">{formatDuration(b.seconds)}</span>
+              {hPx >= 18 && (
+                <span className="shrink-0 text-[10.5px] text-muted-foreground tabular">
+                  {formatDuration(b.seconds)}
+                </span>
+              )}
             </div>
           );
         })}
 
-        {/* Atanmamış boşluklar (veya iyimser olarak yeni boyananlar) */}
+        {/* Atanmamış ilişkili boşluklar (veya iyimser olarak yeni boyananlar) */}
         {day.gaps.map((g) => {
-          const top = Math.max(0, ((g.start - day.startMs) / span) * 100);
-          const height = Math.max(4.8, ((Math.min(g.end, day.endMs) - g.start) / span) * 100);
+          const topPx = Math.max(0, ((g.start - day.startMs) / span) * heightPx);
+          const rawH = ((Math.min(g.end, day.endMs) - g.start) / span) * heightPx;
+          const hPx = Math.max(18, rawH - 2);
           const paintedId = optimistic.get(g.id);
           if (paintedId) {
             const p = paintedId !== NO_PROJECT ? tags.get(paintedId) : undefined;
@@ -103,8 +109,8 @@ export function DayTimeline({
                 key={g.id}
                 className="absolute right-0.5 left-11 flex items-center justify-between gap-1.5 overflow-hidden rounded-md px-2 text-[11px] font-medium transition-all duration-300"
                 style={{
-                  top: `${top}%`,
-                  height: `${height}%`,
+                  top: `${topPx}px`,
+                  height: `${hPx}px`,
                   background: `color-mix(in srgb, ${color} 20%, var(--card))`,
                   borderLeft: `3px solid ${color}`,
                 }}
@@ -133,8 +139,8 @@ export function DayTimeline({
                   : "border border-dashed border-muted-foreground/70 text-foreground/85 hover:border-primary",
               )}
               style={{
-                top: `${top}%`,
-                height: `${height}%`,
+                top: `${topPx}px`,
+                height: `${hPx}px`,
                 background: `${HATCH}, var(--card)`,
               }}
             >
