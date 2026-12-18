@@ -1616,3 +1616,140 @@ fn midnight_crossing_plan_block_undo_preserves_adjacent_day_tail() {
     assert_eq!(day2_still_intact[0].start, d2_start);
     assert_eq!(day2_still_intact[0].end, end);
 }
+
+#[test]
+fn widening_saved_plan_block_does_not_spawn_duplicate_timesheet_entry() {
+    use crate::timesheet::{EntryKind, ProjectMapping, Timesheet, TimesheetConfig, TimesheetEntry};
+
+    let store = Store::open_in_memory().unwrap();
+    let p_id = "proj-trumore".to_string();
+    store
+        .upsert_tag(
+            &Tag {
+                id: p_id.clone(),
+                kind: TagKind::Project,
+                name: "Trumore".into(),
+                color: 1,
+            },
+            0,
+        )
+        .unwrap();
+    let sheet = Timesheet {
+        id: "ts-togg".into(),
+        company: "Togg".into(),
+        consultant: "Kaan".into(),
+        default_party: "ADBA".into(),
+        projects: vec![ProjectMapping {
+            project_id: p_id.clone(),
+            division: "Trumore".into(),
+            party: None,
+            default_details: None,
+        }],
+        ..Timesheet::default()
+    };
+    store
+        .save_timesheet_config(&TimesheetConfig {
+            timesheets: vec![sheet.clone()],
+            ..TimesheetConfig::default()
+        })
+        .unwrap();
+
+    let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 18).unwrap();
+    let day0 = crate::local_midnight_utc(day);
+    let day1 = crate::local_midnight_utc(day + chrono::Days::new(1));
+    let at = |h: i64, m: i64| day0 + chrono::Duration::minutes(h * 60 + m);
+
+    // 1. İlk plan bloğu: 09:05–10:15
+    let pb_id = Uuid::new_v4().to_string();
+    store
+        .replace_plan(
+            day0,
+            day1,
+            &[PlanBlock {
+                id: pb_id.clone(),
+                start: at(9, 5),
+                end: at(10, 15),
+                project_id: Some(p_id.clone()),
+                note: "Smart Device App UI/UX".into(),
+            }],
+        )
+        .unwrap();
+
+    // Kullanıcı çizelgede bu satırı 09:00, 3.00 sa olarak düzenleyip kaydetmiş olsun.
+    store
+        .save_timesheet_entry(
+            None,
+            &TimesheetEntry {
+                date: day,
+                start: chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
+                hours: 3.0,
+                actual_hours: Some(70.0 / 60.0),
+                kind: EntryKind::Working,
+                details: "Smart Device App UI/UX".into(),
+                party: "ADBA".into(),
+                project_id: p_id.clone(),
+                division: "Trumore".into(),
+                coverage: Some(vec![[
+                    at(9, 5).timestamp_millis(),
+                    at(10, 15).timestamp_millis(),
+                ]]),
+            },
+        )
+        .unwrap();
+
+    // 2. Aynı plan bloğunu 09:05–11:25 (ve hatta 08:30–11:25) genişlet -> 2. satır oluşmamalı!
+    store
+        .replace_plan(
+            day0,
+            day1,
+            &[PlanBlock {
+                id: pb_id.clone(),
+                start: at(8, 30),
+                end: at(11, 25),
+                project_id: Some(p_id.clone()),
+                note: "Smart Device App UI/UX".into(),
+            }],
+        )
+        .unwrap();
+    let ctx = store.timesheet_context().unwrap();
+    let pieces = store.timesheet_pieces(&ctx, day0, day1, &[]).unwrap();
+    let res = store.timesheet_day(&ctx, &sheet, day, &pieces).unwrap();
+    assert_eq!(
+        res.rows.len(),
+        1,
+        "genişletilen aynı plan bloğu 2. satır üretmemeli"
+    );
+    assert_eq!(res.rows[0].entry.hours, 3.0);
+
+    // 3. Bitişik ama AYRI ikinci plan bloğu (11:25–12:25) kendi satırını üretmeye devam etmeli.
+    store
+        .replace_plan(
+            day0,
+            day1,
+            &[
+                PlanBlock {
+                    id: pb_id,
+                    start: at(8, 30),
+                    end: at(11, 25),
+                    project_id: Some(p_id.clone()),
+                    note: "Smart Device App UI/UX".into(),
+                },
+                PlanBlock {
+                    id: Uuid::new_v4().to_string(),
+                    start: at(11, 25),
+                    end: at(12, 25),
+                    project_id: Some(p_id),
+                    note: "İkinci blok".into(),
+                },
+            ],
+        )
+        .unwrap();
+    let pieces2 = store.timesheet_pieces(&ctx, day0, day1, &[]).unwrap();
+    let res2 = store.timesheet_day(&ctx, &sheet, day, &pieces2).unwrap();
+    assert_eq!(
+        res2.rows.len(),
+        2,
+        "ayrı bitişik plan bloğu kendi satırını üretmeli"
+    );
+    assert_eq!(res2.rows[1].entry.details, "İkinci blok");
+}
