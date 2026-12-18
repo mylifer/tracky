@@ -37,7 +37,7 @@ import { Button } from "./ui/button";
 // görünümü) ilk açıldıklarında yüklenir; gün takvimi ve hafta takvimi hemen.
 const AppTimeline = lazy(() => import("./AppTimeline"));
 import MiniCalendar from "./MiniCalendar";
-import { timesheetTotal } from "../lib/insights";
+import { startedBefore } from "../lib/insights";
 const MonthCalendar = lazy(() => import("./MonthCalendar"));
 const DaySheet = lazy(() => import("./DaySheet"));
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
@@ -56,12 +56,26 @@ import {
 
 export type Mode = "day" | "week" | "month";
 
-/** Dönemin bütün zaman çizelgelerindeki satırları; projesi olan çizelge yoksa `null`. */
+/** Dönemin bütün zaman çizelgelerindeki satırları (projesi olan çizelge yoksa `null`); tekrarları ayıklar. */
 async function dayEntries(day: string, count = 1): Promise<EntryView[] | null> {
   const sheets = (await api.timesheetConfig()).timesheets.filter((t) => t.projects.length > 0);
   if (sheets.length === 0) return null;
   const days = await Promise.all(sheets.map((t) => api.timesheetDays(t.id, day, count)));
-  return days.flat().flatMap((d) => d?.entries ?? []);
+  const seen = new Set<string>();
+  const out: EntryView[] = [];
+  for (const e of days.flat().flatMap((d) => d?.entries ?? [])) {
+    const key = e.id ?? `${e.date}:${e.start}:${e.projectId}:${e.hours}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(e);
+  }
+  return out;
+}
+
+/** `entries` içinden `cut` anına kadar başlamış satırların toplam saniyesi (gönderilmiş + bekleyen). */
+function entriesTotal(entries: EntryView[] | null, cut: Date): number | null {
+  if (entries === null) return null;
+  return entries.reduce((s, e) => s + (startedBefore(e, cut) ? e.hours * 3600 : 0), 0);
 }
 
 /** Süren dönemde raporun canlı yenilenme aralığı. */
@@ -165,21 +179,25 @@ export default function ReportView(p: Props) {
       (r) => current() && setPreviousOf({ key: prevKey, report: r }),
       () => current() && setPreviousOf(null),
     );
-    Promise.all([
-      timesheetTotal(start, days),
-      timesheetTotal(prevStart, fullPrev, until ? new Date(until) : undefined).catch(() => null),
-    ]).then(
-      ([cur, prev]) => current() && setSheetOf(cur === null ? null : { key, cur, prev }),
-      () => current() && setSheetOf(null),
+    const day = p.start;
+    const prevCut = until ? new Date(until) : new Date();
+    Promise.all([dayEntries(day, days), dayEntries(isoDate(prevStart), fullPrev).catch(() => null)]).then(
+      ([curList, prevList]) => {
+        if (!current()) return;
+        setEntriesOf({ start: day, days, list: curList });
+        const cur = entriesTotal(curList, new Date());
+        const prev = entriesTotal(prevList, prevCut);
+        setSheetOf(cur === null ? null : { key, cur, prev });
+      },
+      () => {
+        if (!current()) return;
+        setEntriesOf(null);
+        setSheetOf(null);
+      },
     );
     api.unassigned(p.start, days).then(
       (u) => current() && setReviewOf({ key, seconds: u.totalSeconds, idle: u.idleSeconds }),
       () => current() && setReviewOf(null),
-    );
-    const day = p.start;
-    dayEntries(day, days).then(
-      (list) => current() && setEntriesOf({ start: day, days, list }),
-      () => current() && setEntriesOf(null),
     );
   }, [p.start, p.mode, days, timeline, device]);
 
