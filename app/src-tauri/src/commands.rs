@@ -1247,7 +1247,7 @@ pub async fn rhythm(
     let clamped = i64::from(if parsed_start.is_some() {
         days.clamp(1, 366)
     } else {
-        days.clamp(7, 180)
+        days.clamp(7, 366)
     });
     tauri::async_runtime::spawn_blocking(move || {
         let (from, to) = match parsed_start {

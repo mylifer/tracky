@@ -539,8 +539,10 @@ function EntryLine({
   };
   const commitHours = () => {
     const h = Number(hours.replace(",", "."));
-    if (!(h > 0)) return setHours(num.format(e.hours));
-    save({ hours: Math.round(h * 4) / 4 });
+    if (!Number.isFinite(h) || !(h > 0) || h > 24) return setHours(num.format(e.hours));
+    const rounded = Math.min(24, Math.max(0.25, Math.round(h * 4) / 4));
+    setHours(num.format(rounded));
+    save({ hours: rounded });
   };
   /**
    * Satırı başka projeye taşır: takipteki aralıkları da (blok = satır, takvim de değişir).

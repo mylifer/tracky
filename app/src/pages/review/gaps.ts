@@ -293,18 +293,28 @@ export function buildDayReviews(
       });
     }
 
-    // Dikey gün şeridi saat aralığı (yalnızca gösterilen blok ve ilişkili boşluklara göre)
+    // Dikey gün şeridi saat aralığı (gece yarısı aşımı ve yaz saati/DST güvenli)
     const d = parseIsoDate(day);
-    const day0 = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const dayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const dayEnd = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
     let minH = 9;
     let maxH = 18;
     for (const item of [...assigned, ...gaps]) {
-      const sh = new Date(item.start).getHours();
-      const ed = new Date(item.end);
-      const eh = ed.getHours() + (ed.getMinutes() > 0 || ed.getSeconds() > 0 ? 1 : 0);
+      const cs = Math.max(dayStart, item.start);
+      const ce = Math.min(dayEnd, item.end);
+      const sh = new Date(cs).getHours();
       if (sh < minH) minH = sh;
-      if (eh > maxH) maxH = Math.min(24, eh);
+      if (ce >= dayEnd) {
+        maxH = 24;
+      } else {
+        const ed = new Date(ce);
+        const eh = ed.getHours() + (ed.getMinutes() > 0 || ed.getSeconds() > 0 ? 1 : 0);
+        if (eh > maxH) maxH = Math.min(24, eh);
+      }
     }
+    const endH = Math.max(minH + 2, maxH);
+    const startMs = new Date(d.getFullYear(), d.getMonth(), d.getDate(), minH).getTime();
+    const endMs = endH >= 24 ? dayEnd : new Date(d.getFullYear(), d.getMonth(), d.getDate(), endH).getTime();
 
     const assignedSecs = assigned.reduce((a, b) => a + b.seconds, 0);
     const unassignedSecs = gaps.reduce((a, g) => a + g.seconds, 0);
@@ -321,8 +331,8 @@ export function buildDayReviews(
       day,
       label,
       shortLabel,
-      startMs: day0 + minH * 3600_000,
-      endMs: day0 + Math.max(minH + 2, maxH) * 3600_000,
+      startMs,
+      endMs,
       assignedBlocks: assigned,
       gaps,
       totalSeconds: assignedSecs + unassignedSecs,

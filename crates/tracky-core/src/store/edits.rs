@@ -273,6 +273,7 @@ impl Store {
     }
 
     /// Bir gruptaki (ve verilirse yalnızca o başlıktaki) atanmamış oturumlar.
+    /// Plan bloklarıyla tamamen kaplanmış oturumlar hariç tutulur.
     pub fn unassigned_sessions(
         &self,
         from: DateTime<Utc>,
@@ -281,6 +282,16 @@ impl Store {
         title: Option<&str>,
     ) -> Result<Vec<Uuid>> {
         let classifier = Classifier::new(&self.tags()?, &self.rules()?);
+        let plan_since = super::plan_since();
+        let planned: Vec<(DateTime<Utc>, DateTime<Utc>)> = if to > plan_since {
+            self.plan_between_non_overlapping(from.max(plan_since), to)?
+                .into_iter()
+                .filter(|b| b.project_id.is_some())
+                .map(|b| (b.start, b.end))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut ids: Vec<Uuid> = self
             .merged_sessions_between(from, to)?
             .into_iter()
@@ -288,6 +299,9 @@ impl Store {
                 !s.is_idle()
                     && s.ended_at > from
                     && s.started_at < to
+                    && !planned
+                        .iter()
+                        .any(|(ps, pe)| *ps <= s.started_at && *pe >= s.ended_at)
                     && inbox::is_unassigned(s, &classifier)
                     && inbox::group_of(s).0 == key
                     && title.is_none_or(|t| inbox::item_title(s) == t)

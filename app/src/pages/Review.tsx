@@ -7,6 +7,7 @@ import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { addDays, formatDate, formatTime, isoDate, parseIsoDate, startOfWeek, today } from "../lib/dates";
 import { friendlyError, notifyChanged, toast, undoable, useChanged } from "../lib/feedback";
 import { useLatest } from "../lib/latest";
+import { draw, fromApi, planApplies, toApi } from "../lib/plan";
 import { rememberRecent } from "../lib/projectOptions";
 import { tagColor } from "../lib/tags";
 import { cn } from "../lib/utils";
@@ -209,7 +210,11 @@ export default function Review({
         setOptimistic(new Map());
         setError(null);
       },
-      (e) => current() && setError(friendlyError(e)),
+      (e) => {
+        if (!current()) return;
+        if (switched) setReport(null);
+        setError(friendlyError(e));
+      },
     );
     api.ignoredUnassigned().then(
       (list) => current() && setIgnored(list),
@@ -292,6 +297,7 @@ export default function Review({
     async (gap: ReviewGap, projectId: string, rule: [RuleField, string] | null) => {
       const startPeriod = periodKeyRef.current;
       if (projectId !== NO_PROJECT) rememberRecent(projectId);
+      setSelectedDay((d) => d ?? gap.day);
       setOptimistic((prev) => {
         const next = new Map(prev);
         next.set(gap.id, projectId);
@@ -299,14 +305,28 @@ export default function Review({
       });
       const label = `${formatTime(new Date(gap.start))}–${formatTime(new Date(gap.end))}`;
       const pName = projectId === NO_PROJECT ? "İş dışı" : (projects.find((p) => p.id === projectId)?.name ?? "proje");
+      const msg = rule ? `${label} → ${pName}, kural eklendi` : `${label} → ${pName}`;
       try {
+        const dayDate = parseIsoDate(gap.day);
+        if (planApplies(dayDate)) {
+          const dayStart = dayDate.getTime();
+          const dayEnd = addDays(dayDate, 1).getTime();
+          const dayStartIso = new Date(dayStart).toISOString();
+          const dayEndIso = new Date(dayEnd).toISOString();
+          const existing = await api.getPlan(dayStartIso, dayEndIso);
+          const nextSlots = draw(existing.map(fromApi), gap.start, gap.end, projectId);
+          await undoable(
+            api.savePlan(dayStartIso, dayEndIso, nextSlots.map(toApi), [
+              { start: gap.startIso, end: gap.endIso, projectId },
+            ]),
+            msg,
+          );
+        } else {
+          await undoable(api.setRangeProject(gap.startIso, gap.endIso, projectId), msg);
+        }
         if (rule && projectId !== NO_PROJECT) {
           await api.addRule(projectId, rule[0], rule[1]);
         }
-        await undoable(
-          api.setRangeProject(gap.startIso, gap.endIso, projectId),
-          rule ? `${label} → ${pName}, kural eklendi` : `${label} → ${pName}`,
-        );
         notifyChanged();
       } catch (e) {
         if (periodKeyRef.current === startPeriod) {
@@ -329,7 +349,7 @@ export default function Review({
   );
   const keyHandler = useRef<((e: KeyboardEvent) => void) | null>(null);
   keyHandler.current = (e) => {
-    if (!activeGap || e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey) return;
+    if (!activeGap || e.repeat || e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey) return;
     const el = e.target as HTMLElement | null;
     if (el?.closest("input, textarea, select, [contenteditable], [role=dialog], [role=listbox], [role=menu]")) return;
     const n = Number(e.key);
@@ -397,37 +417,39 @@ export default function Review({
               {/* Çok günlü dönemde gün seçici haplar */}
               {dayReviews.length > 1 && (
                 <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Gün seçimi">
-                  {dayReviews.slice(-10).map((d) => {
-                    const leftCount = d.gaps.filter((g) => !optimistic.has(g.id)).length;
-                    const leftSecs = d.gaps.filter((g) => !optimistic.has(g.id)).reduce((a, g) => a + g.seconds, 0);
-                    const isActive = d.day === activeDay.day;
-                    return (
-                      <button
-                        key={d.day}
-                        type="button"
-                        onClick={() => {
-                          setSelectedDay(d.day);
-                          setSelectedGapId(null);
-                        }}
-                        aria-pressed={isActive}
-                        className={cn(
-                          "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
-                          isActive
-                            ? "border-primary/70 bg-primary/12 font-semibold text-foreground"
-                            : "border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground",
-                        )}
-                      >
-                        <span>{d.shortLabel}</span>
-                        {leftCount > 0 ? (
-                          <span className="rounded bg-muted px-1 py-0.5 text-[10px] font-medium text-foreground tabular">
-                            {formatDuration(leftSecs)}
-                          </span>
-                        ) : (
-                          <span className="text-[11px] text-emerald-600 dark:text-emerald-400">✓</span>
-                        )}
-                      </button>
-                    );
-                  })}
+                  {dayReviews
+                    .filter((d, idx) => idx >= dayReviews.length - 10 || d.gaps.some((g) => !optimistic.has(g.id)))
+                    .map((d) => {
+                      const leftCount = d.gaps.filter((g) => !optimistic.has(g.id)).length;
+                      const leftSecs = d.gaps.filter((g) => !optimistic.has(g.id)).reduce((a, g) => a + g.seconds, 0);
+                      const isActive = d.day === activeDay.day;
+                      return (
+                        <button
+                          key={d.day}
+                          type="button"
+                          onClick={() => {
+                            setSelectedDay(d.day);
+                            setSelectedGapId(null);
+                          }}
+                          aria-pressed={isActive}
+                          className={cn(
+                            "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                            isActive
+                              ? "border-primary/70 bg-primary/12 font-semibold text-foreground"
+                              : "border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground",
+                          )}
+                        >
+                          <span>{d.shortLabel}</span>
+                          {leftCount > 0 ? (
+                            <span className="rounded bg-muted px-1 py-0.5 text-[10px] font-medium text-foreground tabular">
+                              {formatDuration(leftSecs)}
+                            </span>
+                          ) : (
+                            <span className="text-[11px] text-emerald-600 dark:text-emerald-400">✓</span>
+                          )}
+                        </button>
+                      );
+                    })}
                 </div>
               )}
 

@@ -225,10 +225,16 @@ export function Block({
           // Yakındaki toplantı ya da uygulama kümesi sınırı dilimden önce gelir; kenar ondan ancak
           // biraz daha öteye çekilince (ya da tuş basılıyken) kurtulur.
           const { pull, release } = snapReach(hourPx);
+          const dayEnd = new Date(
+            new Date(dayStart).getFullYear(),
+            new Date(dayStart).getMonth(),
+            new Date(dayStart).getDate() + 1,
+          ).getTime();
+          const maxEnd = Math.min(dayEnd, Date.now());
           const target = e.altKey
             ? null
             : snapEdge(raw, snaps, pull, release, resize.snap, (t) =>
-                resize.edge === "start" ? t <= end - SNAP_MS : t >= start + SNAP_MS && t <= Date.now(),
+                resize.edge === "start" ? t >= dayStart && t <= end - SNAP_MS : t >= start + SNAP_MS && t <= maxEnd,
               );
           if (target) {
             if (target !== resize.snap || resize.at !== target.at)
@@ -244,8 +250,8 @@ export function Block({
             snap: null,
             at:
               resize.edge === "start"
-                ? Math.min(at, end - SNAP_MS)
-                : Math.min(Math.max(at, start + SNAP_MS), Date.now()),
+                ? Math.max(dayStart, Math.min(at, end - SNAP_MS))
+                : Math.min(Math.max(at, start + SNAP_MS), maxEnd),
           });
         }}
         onPointerUp={() => {

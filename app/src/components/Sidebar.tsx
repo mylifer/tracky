@@ -19,6 +19,7 @@ import {
 import { api, formatDuration, type Suggestions, type SyncStatus, type TrackingStatus, type UpdateStatus } from "../api";
 import { isoDate, formatTime, parseIsoDate, startOfWeek, today } from "../lib/dates";
 import { useChanged } from "../lib/feedback";
+import { useLatest } from "../lib/latest";
 import { useTauriEvent } from "../lib/useTauriEvent";
 import { UNASSIGNED_MIN } from "../lib/timesheet";
 import { cn } from "../lib/utils";
@@ -79,10 +80,16 @@ export function useSidebarBadges(_view: View): SidebarBadges {
   // Kenar çubuğu rozetleri: bu haftanın atanmamış süresi ve aktarılmamış günleri.
   const [unassigned, setUnassigned] = useState(0);
   const [pendingDates, setPendingDates] = useState<string[]>([]);
+  const begin = useLatest();
   const refreshBadges = useCallback(() => {
-    api.suggestions().then(onSuggestions, () => {});
+    const current = begin();
+    api.suggestions().then(
+      (s) => current() && onSuggestions(s),
+      () => {},
+    );
     Promise.all([api.unassigned(isoDate(startOfWeek(today())), 7), api.taxonomy()]).then(
       ([u, tax]) => {
+        if (!current()) return;
         const hasProjects = tax.tags.some((t) => t.kind === "project" && !t.archived);
         const secs = u.totalSeconds;
         setUnassigned(hasProjects && secs >= UNASSIGNED_MIN ? secs : 0);
@@ -91,12 +98,13 @@ export function useSidebarBadges(_view: View): SidebarBadges {
     );
     api.pendingTimesheetDays().then(
       (d) => {
+        if (!current()) return;
         const todayIso = isoDate(today());
         setPendingDates(d.filter((day) => day < todayIso));
       },
       () => {},
     );
-  }, [onSuggestions]);
+  }, [begin, onSuggestions]);
   // Sayfa geçişlerinde değil, yalnızca açılışta, veri değiştiğinde (`useChanged`) ve saatte bir yenile.
   useEffect(() => {
     refreshBadges();

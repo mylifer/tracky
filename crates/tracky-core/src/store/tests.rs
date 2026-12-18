@@ -1409,3 +1409,210 @@ fn only_this_computers_calls_prove_the_microphone_signal() {
         .unwrap();
     assert!(!store.has_own_calls().unwrap());
 }
+
+/// Çapraz katman değişmezi: 1 Kasım sonrası plan gününde onaylı plan blokları
+/// `unassigned`, `unassigned_sessions`, `project_totals`, `project_totals_all_time` (TotalsCache),
+/// `monthly_project_totals`, `report`, `project_stats`, `trends`, `rhythm` ve `client_report`
+/// katmanlarının tamamında tutarlı yansır.
+#[test]
+fn plan_day_cross_layer_invariants_hold_across_all_views() {
+    let store = Store::open_in_memory().unwrap();
+    let p_id = "proj-trumore".to_string();
+    store
+        .upsert_tag(
+            &Tag {
+                id: p_id.clone(),
+                kind: TagKind::Project,
+                name: "Trumore".into(),
+                color: 1,
+            },
+            0,
+        )
+        .unwrap();
+
+    // 15 Kasım 2026 (plan_since sonrası)
+    let day = chrono::NaiveDate::from_ymd_opt(2026, 11, 15).unwrap();
+    let day0 = crate::local_midnight_utc(day);
+    let day1 = crate::local_midnight_utc(day + chrono::Days::new(1));
+    let at = |mins: i64| day0 + chrono::Duration::minutes(mins);
+
+    // 09:00–12:00 (3sa) ve 12:00–12:30 (30dk) ham oturumlar, project_id = None
+    let s1 = Session {
+        id: Uuid::new_v4(),
+        app_id: "com.apple.Safari".into(),
+        app_name: "Safari".into(),
+        title: "Work".into(),
+        url: None,
+        domain: None,
+        started_at: at(9 * 60),
+        ended_at: at(12 * 60),
+        category_id: None,
+        project_id: None,
+        block_from: None,
+        passive: false,
+    };
+    let s2 = Session {
+        id: Uuid::new_v4(),
+        started_at: at(12 * 60),
+        ended_at: at(12 * 60 + 30),
+        ..s1.clone()
+    };
+    store.upsert_session(&s1).unwrap();
+    store.upsert_session(&s2).unwrap();
+
+    // Onaylı plan: 09:00–12:00 (3sa ham oturum üstüne) + 13:00–14:00 (1sa çevrimdışı/manuel blok)
+    let pb1_id = Uuid::new_v4().to_string();
+    let pb2_id = Uuid::new_v4().to_string();
+    store
+        .replace_plan(
+            day0,
+            day1,
+            &[
+                PlanBlock {
+                    id: pb1_id.clone(),
+                    start: at(9 * 60),
+                    end: at(12 * 60),
+                    project_id: Some(p_id.clone()),
+                    note: "Geliştirme".into(),
+                },
+                PlanBlock {
+                    id: pb2_id.clone(),
+                    start: at(13 * 60),
+                    end: at(14 * 60),
+                    project_id: Some(p_id.clone()),
+                    note: "Çevrimdışı toplantı".into(),
+                },
+            ],
+        )
+        .unwrap();
+
+    // 1. unassigned ve unassigned_sessions yalnızca plan dışındaki 30 dk'yı görmeli.
+    let un = store.unassigned(day0, day1).unwrap();
+    assert_eq!(un.total_seconds, 30 * 60);
+    let un_ids = store
+        .unassigned_sessions(day0, day1, "app:com.apple.Safari", None)
+        .unwrap();
+    assert_eq!(un_ids, vec![s2.id]);
+
+    // 2. Bütçe ve toplamlar (project_totals, project_totals_all_time, monthly_project_totals) = 4sa (3sa + 1sa çevrimdışı)
+    let totals = store.project_totals(day0, day1).unwrap();
+    assert_eq!(totals.get(&p_id).copied(), Some(4 * 3600));
+
+    let future_now = day1 + chrono::Duration::days(10);
+    let all_time = store.project_totals_all_time(future_now).unwrap();
+    assert_eq!(all_time.get(&p_id).copied(), Some(4 * 3600));
+
+    let monthly = store.monthly_project_totals(2026).unwrap();
+    assert_eq!(monthly[10].get(&p_id).copied(), Some(4 * 3600)); // Kasım = index 10
+
+    // 3. Report (takip toplamı şişmeden proje dağılımı 3sa göstermeli)
+    let rep = store.report(day0, day1, &[day0], true).unwrap();
+    assert_eq!(rep.total_seconds, 3 * 3600 + 30 * 60);
+    let rep_proj = rep
+        .projects
+        .iter()
+        .find(|b| b.id.as_deref() == Some(p_id.as_str()))
+        .map(|b| b.seconds);
+    assert_eq!(rep_proj, Some(3 * 3600));
+
+    // 4. ProjectStats, Trends ve Rhythm plan bloğunu görmeli
+    let ps = store
+        .project_stats(&p_id, day0, day1, &[day0], |_| 0)
+        .unwrap();
+    assert_eq!(ps.total_seconds, 3 * 3600);
+
+    let tr = store.trends(&[day0, day1]).unwrap();
+    let tr_proj = tr
+        .projects
+        .iter()
+        .find(|s| s.id.as_deref() == Some(p_id.as_str()))
+        .map(|s| s.seconds[0]);
+    assert_eq!(tr_proj, Some(3 * 3600));
+
+    let rh = store.rhythm(day0, day1).unwrap();
+    assert!(rh.projects.iter().any(|p| p.project_id == p_id));
+
+    // 5. ClientReport (Tracked) = 4sa (3sa + 1sa çevrimdışı plan bloğu)
+    let cr = store
+        .client_report(
+            vec![day],
+            &[day0, day1],
+            None,
+            Some(crate::client_report::ReportSource::Tracked),
+            &[],
+        )
+        .unwrap();
+    assert!((cr.total - 4.0).abs() < 1e-6, "hours={}", cr.total);
+
+    // 6. Eski plan bloğunu değiştirince TotalsCache parmak izi geçersizleşmeli (4sa -> 3sa)
+    store
+        .replace_plan(
+            day0,
+            day1,
+            &[PlanBlock {
+                id: pb1_id,
+                start: at(9 * 60),
+                end: at(12 * 60),
+                project_id: Some(p_id.clone()),
+                note: "Geliştirme".into(),
+            }],
+        )
+        .unwrap();
+    let all_time_after = store.project_totals_all_time(future_now).unwrap();
+    assert_eq!(all_time_after.get(&p_id).copied(), Some(3 * 3600));
+}
+
+#[test]
+fn midnight_crossing_plan_block_undo_preserves_adjacent_day_tail() {
+    let store = Store::open_in_memory().unwrap();
+    store
+        .upsert_tag(
+            &Tag {
+                id: "p1".into(),
+                kind: TagKind::Project,
+                name: "P1".into(),
+                color: 1,
+            },
+            0,
+        )
+        .unwrap();
+    let day1 = chrono::NaiveDate::from_ymd_opt(2026, 11, 16).unwrap();
+    let d1_start = crate::local_midnight_utc(day1);
+    let d2_start = crate::local_midnight_utc(day1 + chrono::Days::new(1));
+    let d3_start = crate::local_midnight_utc(day1 + chrono::Days::new(2));
+
+    let cross_id = Uuid::new_v4().to_string();
+    let start = d2_start - chrono::Duration::hours(1); // 23:00 Day 1
+    let end = d2_start + chrono::Duration::hours(1); // 01:00 Day 2
+    store
+        .replace_plan(
+            d1_start,
+            d3_start,
+            &[PlanBlock {
+                id: cross_id,
+                start,
+                end,
+                project_id: Some("p1".into()),
+                note: "Gece".into(),
+            }],
+        )
+        .unwrap();
+
+    // Day 1'den bloğu kaldır -> Day 2'deki [00:00..01:00) kuyruğu korunmalı.
+    let prev = store.replace_plan(d1_start, d2_start, &[]).unwrap();
+    let day2_after_remove = store.plan_between(d2_start, d3_start).unwrap();
+    assert_eq!(day2_after_remove.len(), 1);
+    assert_eq!(day2_after_remove[0].start, d2_start);
+    assert_eq!(day2_after_remove[0].end, end);
+
+    // Geri al (Undo): Day 1 geri gelirken Day 2'deki kuyruk ezilmemeli!
+    store.replace_plan(d1_start, d2_start, &prev).unwrap();
+    let day1_restored = store.plan_between(d1_start, d2_start).unwrap();
+    let day2_still_intact = store.plan_between(d2_start, d3_start).unwrap();
+    assert_eq!(day1_restored.len(), 1);
+    assert_eq!(day1_restored[0].start, start);
+    assert_eq!(day1_restored[0].end, d2_start);
+    assert_eq!(day2_still_intact.len(), 1);
+    assert_eq!(day2_still_intact[0].start, d2_start);
+    assert_eq!(day2_still_intact[0].end, end);
+}

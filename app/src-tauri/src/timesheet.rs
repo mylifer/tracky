@@ -242,7 +242,7 @@ pub async fn timesheet_days(
     days: u32,
 ) -> CmdResult<Vec<Day>> {
     let first = parse_date(&start)?;
-    let days = days.clamp(1, 62);
+    let days = days.clamp(1, 366);
     let meetings = crate::calendar::meetings(
         &app,
         local_midnight(first),
@@ -326,7 +326,7 @@ pub async fn calendar_meetings(
     days: u32,
 ) -> CmdResult<Vec<CalendarMeeting>> {
     let first = parse_date(&start)?;
-    let days = days.clamp(1, 62);
+    let days = days.clamp(1, 366);
     let meetings = crate::calendar::meetings(
         &app,
         local_midnight(first),

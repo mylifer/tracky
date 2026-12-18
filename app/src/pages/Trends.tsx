@@ -19,7 +19,7 @@ import { WeeklyTempoCard } from "../components/WeeklyTempoCard";
 import { ErrorText, Page } from "../components/settings";
 import { Button } from "../components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
-import { addDays, formatDate, isoDate, today } from "../lib/dates";
+import { addDays, formatDate, isoDate, parseIsoDate, today } from "../lib/dates";
 import { UNCATEGORIZED, tagColor } from "../lib/tags";
 import { cn } from "../lib/utils";
 import { CHANGED, friendlyError, useChanged } from "../lib/feedback";
@@ -428,7 +428,13 @@ export default function Trends({
               <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)_88px_88px] items-end gap-3 px-4 text-[11px] text-muted-foreground">
                 <span>{shownKind === "projects" ? "Proje" : "Kategori"}</span>
                 <span className="flex justify-between tabular">
-                  <span>{data.periods.length > 0 ? formatDate(new Date(data.periods[0])) : ""}</span>
+                  <span>
+                    {data.periods.length > 0
+                      ? formatDate(
+                          data.periods[0].includes("T") ? new Date(data.periods[0]) : parseIsoDate(data.periods[0]),
+                        )
+                      : ""}
+                  </span>
                   <span>bu hafta</span>
                 </span>
                 <span className="text-right">Bu hafta</span>
@@ -502,7 +508,7 @@ function Row({
   const done = firstActive < 0 ? [] : seconds.slice(firstActive, last);
   const avg = done.length ? done.reduce((a, b) => a + b, 0) / done.length : 0;
   const weekLabel = (i: number) => {
-    const start = new Date(periods[i]);
+    const start = periods[i].includes("T") ? new Date(periods[i]) : parseIsoDate(periods[i]);
     return `${formatDate(start)} – ${formatDate(addDays(start, 6))}`;
   };
 

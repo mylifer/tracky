@@ -245,8 +245,8 @@ export default function ReportView(p: Props) {
   const entries = entriesOf && (entriesOf.start === p.start && entriesOf.days === days ? entriesOf.list : []);
   const sheet = useMemo(() => sheetSpans(entries ?? []), [entries]);
 
-  const from = parseIsoDate(p.start);
-  const end = addDays(from, days);
+  const from = useMemo(() => parseIsoDate(p.start), [p.start]);
+  const end = useMemo(() => addDays(from, days), [from, days]);
   const isLive = new Date() < end && new Date() >= from;
   // Süren dönemde takip durumu her pencere geçişinde gelir; raporu her seferinde
   // yeniden hesaplamak yerine en çok 15 sn'de bir yenile. Pencere kapalıyken (uygulama

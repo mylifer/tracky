@@ -114,13 +114,17 @@ mod backend {
                 log_error!("{FILE} okunamadı: {e}");
                 BTreeMap::new()
             }),
-            Err(_) => {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let items = legacy_items();
                 match write(&path, &items) {
                     Ok(()) => log_info!("{} gizli değer Anahtar Zinciri'nden taşındı", items.len()),
                     Err(e) => log_error!("{FILE} yazılamadı: {e}"),
                 }
                 items
+            }
+            Err(e) => {
+                log_error!("{FILE} okunamadı (üzerine yazılmadı): {e}");
+                BTreeMap::new()
             }
         };
         *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Secrets { path, items });
