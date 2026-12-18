@@ -681,6 +681,21 @@ impl Store {
                 None => {}
             }
         }
+        // Plan günlerinde onaylı her plan bloğu tek bir çizelge satırıdır (docs/gun-plani.md, kural 6):
+        // bloğun bir kısmı daha önce kaydedilmiş bir satırca kapsanıyorsa, aynı bloğu genişletmek
+        // (veya başını geri çekmek) artan kısım için ikinci bir canlı satır üretmez.
+        // Ayrı, bitişik (örtüşmeyen) plan blokları kendi satırını üretmeye devam eder.
+        if pieces.is_plan_day {
+            for p in &pieces.pieces {
+                let Some(rows) = covered.get_mut(&p.project) else {
+                    continue;
+                };
+                let span = [(p.start, p.end)];
+                if rows.iter().any(|r| overlaps(&span, r)) {
+                    rows.push(vec![(p.start, p.end)]);
+                }
+            }
+        }
         let live = timesheet::without_legacy(
             &timesheet::propose(pieces, &ctx.names, sheet, &covered),
             &legacy,
