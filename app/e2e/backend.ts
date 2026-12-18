@@ -358,7 +358,10 @@ type Handler = (args: Args) => unknown;
 const handlers: Record<string, Handler> = {
   get_status: () => status,
   log_client: () => null,
-  get_report: (a) => report(a.start as string, a.days as number),
+  get_report: (a) => {
+    const r = report(a.start as string, a.days as number);
+    return a.timeline === false ? { ...r, timeline: [], windows: [], idle: [], work: { ...r.work, blocks: [] } } : r;
+  },
   get_taxonomy: () => taxonomy,
   get_budgets: () => budgets,
   get_suggestions: () => ({ projects: [], categories: [] }),
