@@ -1,6 +1,6 @@
 [package]
 name = "kum"
-version = "0.9.212"
+version = "0.9.213"
 edition = "2024"
 description = "Pencerelerde geçen süreyi takip eden masaüstü uygulaması"
 
