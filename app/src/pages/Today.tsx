@@ -107,6 +107,7 @@ export default function Today({ tracking, onTogglePause, onOpenDay, onReview, on
   }, [load]);
   useChanged(load);
   useTauriEvent(api.onSync, load);
+  useTauriEvent(api.onCalendar, load);
 
   return (
     <>

@@ -255,8 +255,11 @@ pub fn finish_restore(data_dir: &Path, store: &Store) -> Result<(), Box<dyn std:
     Ok(())
 }
 
+static BACKUP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Yedeği alır, eskileri temizler ve zamanı kaydeder.
 pub(crate) fn backup_now_inner(app: &AppHandle) -> CmdResult<BackupFile> {
+    let _guard = BACKUP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let data = data_dir(app)?;
     let dir = backup_dir(&data);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -270,6 +273,13 @@ pub(crate) fn backup_now_inner(app: &AppHandle) -> CmdResult<BackupFile> {
         path = dir.join(format!(
             "{PREFIX}{}.db",
             now.with_timezone(&Local).format("%Y-%m-%d-%H%M%S")
+        ));
+    }
+    if path.exists() {
+        path = dir.join(format!(
+            "{PREFIX}{}-{}.db",
+            now.with_timezone(&Local).format("%Y-%m-%d-%H%M%S"),
+            now.timestamp_subsec_millis()
         ));
     }
     // Ayrı bir salt okunur bağlantıyla: büyük veritabanında kopya sürerken ortak bağlantı

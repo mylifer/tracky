@@ -22,7 +22,7 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { isoDate, parseIsoDate, today } from "../../lib/dates";
 import { cn } from "../../lib/utils";
-import { type CloseReport, type Reconcile } from "../../lib/timesheet";
+import { blocked, type CloseReport, type Reconcile } from "../../lib/timesheet";
 import { dayFmt, num, WARN_BADGE, FIX_LINK, signedHours, type Run, useBusy } from "./shared";
 import { copyPreviousDetails, aiWriteDays, refreshRows } from "./actions";
 import { MeetingRows } from "./DayCard";
@@ -85,7 +85,7 @@ export function ClosePanel({
     </button>
   );
   const sendLabel = sheet.sheetUrl ? "Sheets'e gönder" : "Excel'e aktar";
-  const isBlocked = report.blocking > 0;
+  const isBlocked = pending.some(blocked);
   const [copying, guardCopy] = useBusy();
   // Yapay zekâyla yazılacak günler: bugüne kadar, aktarılmamış satırı olanlar. Yazarken ilerleme.
   const todayIso = isoDate(today());

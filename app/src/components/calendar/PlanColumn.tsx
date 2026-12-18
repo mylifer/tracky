@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Combine, Scissors, Trash2 } from "lucide-react";
 import type { CalendarMeeting, Tag, WindowSpan } from "../../api";
 import { api, formatDuration, NO_PROJECT } from "../../api";
-import { addDays, formatTime, fromWallMs, isoDate } from "../../lib/dates";
+import { addDays, formatTime, fromWallMs, isoDate, wallMs } from "../../lib/dates";
 import { CHANGED, friendlyError, toast, undoable, UNDONE, useChanged } from "../../lib/feedback";
 import { useLatest } from "../../lib/latest";
 import { buildModel, relabel } from "../../lib/learn";
@@ -719,7 +719,10 @@ function PlanBlockView({
         if (!drag || drag.kind !== "resize") return;
         const base = drag.edge === "start" ? b.start : b.end;
         const dy = e.clientY - drag.y0;
-        const at = Math.abs(dy) < DRAG_MIN_PX ? base : snap(base + (dy / hourPx) * HOUR_MS);
+        const at =
+          Math.abs(dy) < DRAG_MIN_PX
+            ? base
+            : snap(fromWallMs(wallMs(base, dayStart) + (dy / hourPx) * HOUR_MS, dayStart));
         const clamped =
           drag.edge === "start"
             ? Math.max(dayStart, Math.min(at, b.end - 5 * 60_000))
@@ -773,12 +776,14 @@ function PlanBlockView({
                   movePending.current = null;
                   setOpen(false);
                   e.currentTarget.setPointerCapture(p.pointerId);
-                  const at = clampStart(snap(b.start + (dy / hourPx) * HOUR_MS));
+                  const at = clampStart(
+                    snap(fromWallMs(wallMs(b.start, dayStart) + (dy / hourPx) * HOUR_MS, dayStart)),
+                  );
                   setDrag({ kind: "move", y0: p.y0, at });
                 }
               } else if (drag?.kind === "move") {
                 const dy = e.clientY - drag.y0;
-                const at = clampStart(snap(b.start + (dy / hourPx) * HOUR_MS));
+                const at = clampStart(snap(fromWallMs(wallMs(b.start, dayStart) + (dy / hourPx) * HOUR_MS, dayStart)));
                 if (at !== drag.at) setDrag({ ...drag, at });
               }
             }}
@@ -963,10 +968,13 @@ function PlanDetails({
           onChange={(e) => setNote(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter") e.currentTarget.blur();
+            else if (e.key === "Escape") setNote(b.note);
           }}
           onBlur={(e) => {
             if (e.relatedTarget && containerRef.current?.contains(e.relatedTarget as Node)) return;
-            if (note.trim() !== b.note) actions.setNote(b, note.trim());
+            if (e.currentTarget.value.trim() !== b.note && note === e.currentTarget.value) {
+              actions.setNote(b, note.trim());
+            }
           }}
         />
         {suggestions.length > 0 && (

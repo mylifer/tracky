@@ -689,6 +689,7 @@ impl Store {
         let mut hidden = 0;
         let mut hidden_hours = 0.0;
         let all = saved.clone();
+        let mut used_keys: HashSet<String> = HashSet::new();
         for s in saved {
             let routed = match (&s.exported_at, &s.timesheet_id) {
                 (Some(_), Some(t)) => *t == sheet.id,
@@ -699,13 +700,22 @@ impl Store {
             }
             if s.dismissed {
                 hidden += 1;
-                hidden_hours += s.entry.worked();
+                if !pieces.skipped.contains(&s.id) {
+                    hidden_hours += s.entry.worked();
+                }
                 continue;
             }
             // Aktarılmış satır da takipte değişebilir: güncellenince dosyadaki satırı da değişir.
             let stale = timesheet::stale_hours_with(pieces, &s.entry, &taken(&all, &s));
+            let base_key = row_key(Some(&s.id), &s.entry);
+            let key = if used_keys.insert(base_key.clone()) {
+                base_key
+            } else {
+                used_keys.insert(s.id.clone());
+                s.id.clone()
+            };
             rows.push(DayRow {
-                key: row_key(Some(&s.id), &s.entry),
+                key,
                 id: Some(s.id),
                 exported: s.exported_at.is_some(),
                 stale,

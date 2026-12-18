@@ -51,6 +51,9 @@ fn cutoff(months: u32, now: DateTime<Utc>) -> DateTime<Utc> {
         .unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
 }
 
+static RETENTION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static RETENTION_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Sadeleştirir ve sonucu kaydeder; değişen oturum sayısını döndürür.
 fn run(app: &AppHandle, mut r: Retention) -> CmdResult<Retention> {
     let Some(months) = r.months else {
@@ -74,6 +77,8 @@ fn run(app: &AppHandle, mut r: Retention) -> CmdResult<Retention> {
         log_info!("{count} eski oturum sadeleştirildi ({months} aydan eski)");
         crate::sync::soon(app);
     }
+    let latest = load(app);
+    r.months = latest.months;
     r.last_run = Some(now);
     r.last_count = count;
     save(app, &r)?;
@@ -82,6 +87,9 @@ fn run(app: &AppHandle, mut r: Retention) -> CmdResult<Retention> {
 
 /// Yedek döngüsünden (saatte bir) çağrılır: açıksa ve son çalışma bir günden eskiyse çalışır.
 pub fn run_due(app: &AppHandle) {
+    let Ok(_guard) = RETENTION_LOCK.try_lock() else {
+        return;
+    };
     let r = load(app);
     let due = r.months.is_some() && r.last_run.is_none_or(|at| Utc::now() - at >= EVERY);
     if due && let Err(e) = run(app, r) {
@@ -101,6 +109,7 @@ pub async fn set_retention(app: AppHandle, months: Option<u32>) -> CmdResult<Ret
     if months.is_some_and(|m| !CHOICES.contains(&m)) {
         return Err("Geçersiz süre.".into());
     }
+    let seq = RETENTION_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     let prev = load(&app);
     let next = Retention {
         months,
@@ -112,12 +121,17 @@ pub async fn set_retention(app: AppHandle, months: Option<u32>) -> CmdResult<Ret
         (Some(a), Some(b)) => b < a,
     };
     if !tighter {
+        let _guard = RETENTION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         save(&app, &next)?;
         return Ok(next);
     }
     tauri::async_runtime::spawn_blocking(move || {
-        // Geri alınamaz: önce yedek, sonra ayarı kaydet ve sadeleştir.
+        // Geri alınamaz: önce yedek, sonra (kullanıcı bu arada vazgeçmediyse) ayarı kaydet ve sadeleştir.
         crate::backup::backup_now_inner(&app)?;
+        let _guard = RETENTION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if RETENTION_GEN.load(std::sync::atomic::Ordering::SeqCst) != seq {
+            return Ok(load(&app));
+        }
         save(&app, &next)?;
         run(&app, next)
     })

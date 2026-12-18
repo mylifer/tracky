@@ -222,45 +222,39 @@ impl Store {
             let before = old.start < from;
             let after = old.end > to;
             if !kept {
-                // Gece yarısını aşan (ör. başka saat diliminden eşitlenmiş) bloğun komşu gündeki
-                // kuyruklarını silmek yerine koru.
-                if before || after {
-                    if before && after {
-                        self.conn.execute(
-                            "UPDATE plan_blocks SET ended_at = ?2, updated_at = MAX(?3, updated_at + 1)
-                             WHERE id = ?1",
-                            params![old.id, ms(from), now],
-                        )?;
-                        self.conn.execute(
-                            "INSERT INTO plan_blocks (id, started_at, ended_at, project_id, note, updated_at)
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                            params![
-                                Uuid::new_v4().to_string(),
-                                ms(to),
-                                ms(old.end),
-                                old.project_id,
-                                old.note,
-                                now
-                            ],
-                        )?;
-                    } else if before {
-                        self.conn.execute(
-                            "UPDATE plan_blocks SET ended_at = ?2, updated_at = MAX(?3, updated_at + 1)
-                             WHERE id = ?1",
-                            params![old.id, ms(from), now],
-                        )?;
-                    } else {
-                        self.conn.execute(
-                            "UPDATE plan_blocks SET started_at = ?2, updated_at = MAX(?3, updated_at + 1)
-                             WHERE id = ?1",
-                            params![old.id, ms(to), now],
-                        )?;
-                    }
-                } else {
+                // Eski kimliği yumuşak sil; gece yarısını aşan kuyrukları yeni kimlikle koru ki
+                // geri alma (`Undo`) komşu gündeki kuyruğun üzerine yazmasın.
+                self.conn.execute(
+                    "UPDATE plan_blocks SET deleted_at = ?2, updated_at = MAX(?2, updated_at + 1)
+                     WHERE id = ?1",
+                    params![old.id, now],
+                )?;
+                if before {
                     self.conn.execute(
-                        "UPDATE plan_blocks SET deleted_at = ?2, updated_at = MAX(?2, updated_at + 1)
-                         WHERE id = ?1",
-                        params![old.id, now],
+                        "INSERT INTO plan_blocks (id, started_at, ended_at, project_id, note, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![
+                            Uuid::new_v4().to_string(),
+                            ms(old.start),
+                            ms(from),
+                            old.project_id,
+                            old.note,
+                            now
+                        ],
+                    )?;
+                }
+                if after {
+                    self.conn.execute(
+                        "INSERT INTO plan_blocks (id, started_at, ended_at, project_id, note, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![
+                            Uuid::new_v4().to_string(),
+                            ms(to),
+                            ms(old.end),
+                            old.project_id,
+                            old.note,
+                            now
+                        ],
                     )?;
                 }
             } else if before || after {

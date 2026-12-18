@@ -899,8 +899,12 @@ fn listen(app: AppHandle) {
         let own = lock(&app.state::<Shared>().store).instance_id().to_string();
         let user = auth.user_id.clone();
         let client = Client::new(config.clone());
-        // Jeton dinlerken de tazelenir; oturum kapanır ya da başka hesaba geçilirse dinleme biter.
+        // Jeton dinlerken de tazelenir; oturum kapanır, başka hesaba geçilir ya da şema/adres değişirse dinleme biter.
         let mut token = || {
+            let cfg_now = self::config(&app)?;
+            if cfg_now.url != config.url || cfg_now.schema != config.schema {
+                return None;
+            }
             let current = load_auth(&app).filter(|a| a.user_id == user)?;
             if !current.expires_within(LISTEN_REFRESH_SECS) {
                 return Some(current.access_token);

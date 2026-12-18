@@ -454,15 +454,18 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
   onKeyRef.current = (e: KeyboardEvent) => {
     if (e.defaultPrevented) return;
     const mod = e.metaKey || e.ctrlKey;
+    const modalOpen =
+      palette || history || assignRecent !== null || Boolean(document.querySelector("[role=dialog][aria-modal=true]"));
     // ⌥⌘Z / Ctrl+Alt+Z: değişiklik geçmişi (Mac'te Düzen menüsü de aynı isteği gönderir).
     if (mod && e.altKey && e.code === "KeyZ") {
+      if (modalOpen && !history) return;
       e.preventDefault();
       setHistory(true);
       return;
     }
-    // ⌘Z / Ctrl+Z: en son değişikliği geri al (metin alanındayken metin geri almasına dokunulmaz).
+    // ⌘Z / Ctrl+Z: en son değişikliği geri al (metin alanında veya modal açıkken tetiklenmez).
     if (mod && !e.altKey && !e.shiftKey && e.code === "KeyZ") {
-      if (isTextEditing()) return;
+      if (modalOpen || isTextEditing()) return;
       e.preventDefault();
       void undoLatest();
       return;
@@ -483,6 +486,13 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
         } as Record<string, string>
       )[e.key.toLowerCase()];
       if (!target || e.shiftKey) return;
+      if (target === "palette") {
+        if (modalOpen && !palette) return;
+        e.preventDefault();
+        setPalette((v) => !v);
+        return;
+      }
+      if (modalOpen) return;
       // Ayarlar sayfasında ⌘F / Ctrl+F sayfa içi ayar aramasına gider.
       if (target === "search" && view === "settings") return;
       e.preventDefault();

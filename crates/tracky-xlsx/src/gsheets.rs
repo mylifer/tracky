@@ -711,6 +711,8 @@ impl Sheet {
         }
         let mut sorted: Vec<&(String, Row)> = rows.iter().collect();
         sorted.sort_by_key(|(_, r)| (r.date, r.start));
+        // Yalnızca döngü öncesi mevcut satırlarla 1-1 eşleştir; aynı partideki özdeş satırlar düşmesin.
+        let mut existing: Vec<SheetRow> = self.rows().collect();
         let (mut filled, mut inserted, mut skipped) = (0, 0, 0);
         for (id, row) in sorted {
             let want = SheetRow {
@@ -727,7 +729,8 @@ impl Sheet {
                 // Başka danışmanın aynı içerikli satırı bizimkinin yerine geçmesin.
                 consultant: consultant.trim().to_string(),
             };
-            if self.rows().any(|s| s.same(&want)) {
+            if let Some(pos) = existing.iter().position(|s| s.same(&want)) {
+                existing.swap_remove(pos);
                 skipped += 1;
                 continue;
             }

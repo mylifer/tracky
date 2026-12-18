@@ -26,11 +26,11 @@ test("Gözden geçir: seçili boşluk önerilen projeye tek tuşla boyanır", as
   await app.open("Gözden geçir");
   // Müfettiş listesinde boşluktaki uygulama görünür (11:00–11:30 Safari · Hacker News).
   await expect(page.getByRole("listitem").filter({ hasText: "Hacker News" })).toBeVisible();
-  // 1: ilk seçenek, öncesinde çalışılan proje (Portal).
+  // 1: ilk seçenek, öncesinde çalışılan proje (Portal); plan gününde hem PlanBlock hem assign kaydedilir.
   await page.keyboard.press("1");
-  await expect.poll(async () => (await app.calls("set_range_project")).length).toBe(1);
-  const [call] = await app.calls("set_range_project");
-  expect(call.args).toMatchObject({ projectId: PORTAL });
+  await expect.poll(async () => (await app.calls("save_plan")).length).toBe(1);
+  const [call] = await app.calls("save_plan");
+  expect(call.args.assign).toEqual([expect.objectContaining({ projectId: PORTAL })]);
 });
 
 test("Ayarlar: eski sürümde kalan bilgisayar uyarılır", async ({ app, page }) => {

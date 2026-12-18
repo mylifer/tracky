@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AppWindow, Ban, CheckCircle2, ChevronLeft, ChevronRight, Globe, Zap } from "lucide-react";
 import { formatDuration, NO_PROJECT, type RuleField, type Tag } from "../../api";
 import { ProjectSelect } from "../../components/ProjectSelect";
@@ -47,6 +47,7 @@ export function GapInspector({
 }) {
   const [auto, setAuto] = useState(false);
   const [busy, setBusy] = useState(false);
+  useEffect(() => setAuto(false), [gap?.id]);
 
   const choices = useMemo(
     () => (gap ? pickGapChoices(projects, gap.likely, projectSeconds) : []),

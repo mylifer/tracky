@@ -281,7 +281,12 @@ impl crate::store::Store {
             ReportSource::Timesheet => Ok(from_timesheet(&entries, &projects, days)),
             ReportSource::Tracked => {
                 let (from, to) = (day_starts[0], day_starts[days.len()]);
-                let sessions = self.merged_sessions_between(from, to)?;
+                let sessions = self.overlay_plan_blocks(
+                    self.merged_sessions_between(from, to)?,
+                    from,
+                    to,
+                    true,
+                )?;
                 let classifier = Classifier::new(&tags, &self.rules()?);
                 Ok(from_sessions(
                     &sessions,
