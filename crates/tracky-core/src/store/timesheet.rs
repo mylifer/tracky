@@ -665,9 +665,18 @@ impl Store {
     fn timesheet_day_with_saved(
         ctx: &TimesheetContext,
         sheet: &Timesheet,
-        saved: Vec<SavedEntry>,
+        mut saved: Vec<SavedEntry>,
         pieces: &TimesheetPieces,
     ) -> DayRows {
+        // İki cihazda eşitleme sırası farklı olsa bile aynı `base_key` çakışmasında hangi
+        // satırın kimliğini alacağı deterministik olsun (`taken` sıralamasıyla aynı).
+        saved.sort_by(|a, b| {
+            a.exported_at
+                .is_none()
+                .cmp(&b.exported_at.is_none())
+                .then(a.exported_at.cmp(&b.exported_at))
+                .then(a.id.cmp(&b.id))
+        });
         let mut covered: HashMap<String, Vec<Vec<Interval>>> = HashMap::new();
         let mut legacy = Vec::new();
         // Yapılmamış sayılan toplantının silinmiş satırı başka işi kapsamaz.
