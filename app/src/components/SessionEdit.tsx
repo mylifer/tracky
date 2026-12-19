@@ -21,6 +21,7 @@ import { removeBlock, sendBlock } from "../lib/blockSheet";
 import { announceAssigned, announceMeetingAttended } from "../lib/plan";
 import { attendanceLine, isSkipped } from "../lib/attendance";
 import { cn } from "../lib/utils";
+import { useFocusTrap } from "../lib/useFocusTrap";
 import { quickProjects, rememberRecent } from "../lib/projectOptions";
 import { tagColor } from "../lib/tags";
 
@@ -134,10 +135,19 @@ function FloatingMenu({
   onClose: () => void;
   children: React.ReactNode;
 }) {
+  const menuRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(menuRef, true, { initialFocus: "first-button" });
+
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [onClose]);
 
   const width = 264;
@@ -147,9 +157,12 @@ function FloatingMenu({
     <>
       <div className="fixed inset-0 z-[55]" onPointerDown={onClose} />
       <div
+        ref={menuRef}
+        tabIndex={-1}
         role="dialog"
+        aria-modal="true"
         aria-label={label}
-        className="fixed z-[60] space-y-3 rounded-lg border bg-popover p-3 text-popover-foreground shadow-lg"
+        className="fixed z-[60] space-y-3 rounded-lg border bg-popover p-3 text-popover-foreground shadow-lg outline-none"
         style={{ left, top, width }}
       >
         {children}

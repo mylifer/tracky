@@ -161,10 +161,18 @@ fn set_poll(socket: &mut WebSocket<MaybeTlsStream<TcpStream>>) {
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
 }
 
+/// Süreç düzeyinde `rustls` kripto sağlayıcısını kurar.
+/// Tam uygulama ikilisinde Cargo özellik birleşimiyle hem `aws-lc-rs` (`ureq`) hem `ring`
+/// (`tauri-plugin-updater`) etkinleştiğinden, açıkça seçilmezse `tungstenite` WSS bağlantısında panikler.
+pub fn ensure_tls_provider() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 /// Bağlanır ve durdurulana, oturum kapanana ya da bilgisayar uykudan uyanana kadar dinler
 /// (`Ok`). Bağlantı koparsa ya da kanal reddedilirse hatayla döner; yeniden bağlanmak
 /// çağıranın işidir.
 pub fn listen(l: Listen) -> Result<Ended, String> {
+    ensure_tls_provider();
     let Some(mut token) = (l.token)() else {
         return Ok(Ended::Stopped);
     };

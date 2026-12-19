@@ -35,6 +35,7 @@ import {
 import { quickProjects, rememberRecent } from "../../lib/projectOptions";
 import { UNASSIGNED, tagColor } from "../../lib/tags";
 import { cn } from "../../lib/utils";
+import { useFocusTrap } from "../../lib/useFocusTrap";
 import { blockWindows } from "../../lib/blockWindows";
 import { AppIcon } from "../AppIcon";
 import { ProjectSelect } from "../ProjectSelect";
@@ -1119,6 +1120,8 @@ function PaintMenu({
 }) {
   const [quick] = useState(() => quickProjects(projects));
   const [note, setNote] = useState("");
+  const menuRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(menuRef, true, { initialFocus: "first-button" });
   const past = usePastNames();
   const rangeEnd = Math.min(sel.b, Date.now());
   const apps = useMemo(
@@ -1139,7 +1142,11 @@ function PaintMenu({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === "Escape") return onClose();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        return onClose();
+      }
       if ((e.target as HTMLElement | null)?.closest("input, textarea, select")) return;
       const n = Number(e.key);
       if (!(n >= 1 && n <= quick.length)) return;
@@ -1155,9 +1162,12 @@ function PaintMenu({
     <>
       <div className="fixed inset-0 z-40" onPointerDown={onClose} />
       <div
+        ref={menuRef}
+        tabIndex={-1}
         role="dialog"
+        aria-modal="true"
         aria-label="Aralığı ata"
-        className="fixed z-50 space-y-2 rounded-lg border bg-popover p-2.5 text-popover-foreground shadow-lg"
+        className="fixed z-50 space-y-2 rounded-lg border bg-popover p-2.5 text-popover-foreground shadow-lg outline-none"
         style={{
           left: Math.min(sel.x + 12, window.innerWidth - width - 12),
           top: Math.max(12, Math.min(sel.y, window.innerHeight - 440)),

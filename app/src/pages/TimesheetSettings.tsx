@@ -417,6 +417,8 @@ const COLUMN_FIELDS: { key: string; label: string; placeholder: string }[] = [
   { key: "details", label: "Açıklama", placeholder: "Details / Açıklama" },
   { key: "party", label: "Taraf", placeholder: "Parties / Taraf" },
   { key: "division", label: "Birim", placeholder: "Division / Proje" },
+  { key: "consultant", label: "Danışman (isteğe bağlı)", placeholder: "Consultant / Danışman" },
+  { key: "day", label: "Gün (isteğe bağlı)", placeholder: "Day / Gün" },
 ];
 
 /** Özel şablon sütun eşleme: farklı sütun adları kullanan Excel/Sheets dosyaları için. */

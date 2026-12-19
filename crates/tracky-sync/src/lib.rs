@@ -237,6 +237,7 @@ impl Remote for SupabaseRemote<'_> {
         &mut self,
         table: &str,
         since: Option<&str>,
+        after_id: Option<&str>,
         skip_writer: Option<&str>,
         limit: usize,
     ) -> std::result::Result<Vec<Value>, String> {
@@ -245,7 +246,7 @@ impl Remote for SupabaseRemote<'_> {
             .agent
             .get(self.rest(table))
             .query("select", "*")
-            .query("order", "server_updated_at.asc")
+            .query("order", "server_updated_at.asc,id.asc")
             .query("limit", limit.to_string())
             .header("apikey", &self.client.config.anon_key)
             .header(
@@ -255,12 +256,50 @@ impl Remote for SupabaseRemote<'_> {
         if let Some(schema) = self.client.config.profile() {
             req = req.header("Accept-Profile", schema);
         }
-        if let Some(since) = since {
-            req = req.query("server_updated_at", format!("gt.{}", utc_z(since)));
-        }
-        if let Some(writer) = skip_writer {
-            // `neq` NULL'ları da dışlar; 0003 öncesi yazılan satırlar da gelmeli.
-            req = req.query("or", format!("(writer.is.null,writer.neq.{writer})"));
+        match (since, after_id, skip_writer) {
+            (Some(since), Some(aid), Some(writer)) => {
+                let ts = utc_z(since);
+                let qid = pg_quote(aid);
+                let qw = pg_quote(writer);
+                // `gte` indeks taramasını başlatır; `and(...)` ise hem `writer` filtresini hem
+                // bileşik `(server_updated_at, id)` imlecini çakışmasız birleştirir.
+                req = req.query("server_updated_at", format!("gte.{ts}")).query(
+                    "and",
+                    format!(
+                        "(or(writer.is.null,writer.neq.{qw}),or(server_updated_at.gt.{ts},and(server_updated_at.eq.{ts},id.gt.{qid})))"
+                    ),
+                );
+            }
+            (Some(since), Some(aid), None) => {
+                let ts = utc_z(since);
+                let qid = pg_quote(aid);
+                req = req.query("server_updated_at", format!("gte.{ts}")).query(
+                    "or",
+                    format!(
+                        "(server_updated_at.gt.{ts},and(server_updated_at.eq.{ts},id.gt.{qid}))"
+                    ),
+                );
+            }
+            (since, None, skip_writer) => {
+                if let Some(since) = since {
+                    req = req.query("server_updated_at", format!("gt.{}", utc_z(since)));
+                }
+                if let Some(writer) = skip_writer {
+                    // `neq` NULL'ları da dışlar; 0003 öncesi yazılan satırlar da gelmeli.
+                    req = req.query(
+                        "or",
+                        format!("(writer.is.null,writer.neq.{})", pg_quote(writer)),
+                    );
+                }
+            }
+            (None, Some(_), skip_writer) => {
+                if let Some(writer) = skip_writer {
+                    req = req.query(
+                        "or",
+                        format!("(writer.is.null,writer.neq.{})", pg_quote(writer)),
+                    );
+                }
+            }
         }
         let mut resp = req.call().map_err(|e| e.to_string())?;
         self.check(&mut resp)?;
@@ -343,6 +382,17 @@ fn api_message(body: &Value, status: u16) -> String {
         _ => "",
     };
     format!("{text}{hint} [{status}]")
+}
+
+/// PostgREST mantık ağacı (`or(...)` / `and(...)`) içinde özel karakterli kimlikler için güvenli değer.
+fn pg_quote(s: &str) -> String {
+    if !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return s.to_string();
+    }
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 /// "+00:00" yerine "Z": adreste "+" boşluk olarak okunabilir.
@@ -466,6 +516,7 @@ mod tests {
             .pull(
                 "sessions",
                 Some("2026-10-02T12:00:00.123+00:00"),
+                None,
                 Some("d1"),
                 1000,
             )
@@ -473,7 +524,11 @@ mod tests {
         assert_eq!(rows.len(), 1);
         let (path, headers, _) = rx.recv().unwrap();
         assert!(path.starts_with("/rest/v1/sessions?"), "{path}");
-        assert!(path.contains("order=server_updated_at.asc"));
+        assert!(
+            path.contains("order=server_updated_at.asc%2Cid.asc")
+                || path.contains("order=server_updated_at.asc,id.asc"),
+            "{path}"
+        );
         assert!(
             path.contains("server_updated_at=gt.2026-10-02T12%3A00%3A00.123Z")
                 || path.contains("server_updated_at=gt.2026-10-02T12:00:00.123Z"),
@@ -484,6 +539,22 @@ mod tests {
             "{path}"
         );
         assert!(headers.contains("authorization: bearer tok"));
+
+        // Bileşik `(server_updated_at, id)` sayfalama sorgusu:
+        let (url2, rx2) = serve_once(200, r#"[]"#);
+        client(url2)
+            .remote(&session)
+            .pull(
+                "settings",
+                Some("2026-10-02T12:00:00.123Z"),
+                Some("device:abc"),
+                Some("d1"),
+                500,
+            )
+            .unwrap();
+        let (path2, _, _) = rx2.recv().unwrap();
+        assert!(path2.contains("server_updated_at=gte."), "{path2}");
+        assert!(path2.contains("id.gt."), "{path2}");
     }
 
     #[test]
@@ -567,7 +638,7 @@ mod tests {
         let (url, rx) = serve_once(200, "[]");
         with_schema(url)
             .remote(&session)
-            .pull("tags", None, None, 10)
+            .pull("tags", None, None, None, 10)
             .unwrap();
         assert!(rx.recv().unwrap().1.contains("accept-profile: kum"));
         // Eski ayar dosyası (şemasız) okunabilir.

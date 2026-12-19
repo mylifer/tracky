@@ -11,7 +11,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::{Error, Result, Row, SheetRow, Template};
+use crate::{ColumnMap, Error, Result, Row, SheetRow, Template};
 
 /// Tabloya eklenecek betik; `{{TOKEN}}` yerine [`script`] anahtarı koyar.
 pub const APPS_SCRIPT: &str = include_str!("apps_script.gs");
@@ -127,9 +127,27 @@ fn string(v: &Value, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+fn with_column_map(mut body: Value, map: Option<&ColumnMap>) -> Value {
+    if let Some(m) = map
+        && !m.is_empty()
+        && let Some(obj) = body.as_object_mut()
+    {
+        obj.insert("columnMap".into(), json!(m));
+    }
+    body
+}
+
 /// Tablonun düzenini doğrular ve geçmiş kayıtlardan şablon bilgilerini çıkarır.
 pub fn inspect(url: &str, token: &str) -> Result<Template> {
-    let v = call(url, json!({ "token": token, "action": "inspect" }))?;
+    inspect_with_map(url, token, None)
+}
+
+/// [`inspect`]; özel sütun eşlemesiyle.
+pub fn inspect_with_map(url: &str, token: &str, map: Option<&ColumnMap>) -> Result<Template> {
+    let v = call(
+        url,
+        with_column_map(json!({ "token": token, "action": "inspect" }), map),
+    )?;
     Ok(Template {
         company: string(&v, "company"),
         consultant: string(&v, "consultant"),
@@ -146,10 +164,24 @@ pub fn append(
     consultant: &str,
     rows: &[(String, Row)],
 ) -> Result<SheetAppended> {
+    append_with_map(url, token, consultant, rows, None)
+}
+
+/// [`append`]; özel sütun eşlemesiyle.
+pub fn append_with_map(
+    url: &str,
+    token: &str,
+    consultant: &str,
+    rows: &[(String, Row)],
+    map: Option<&ColumnMap>,
+) -> Result<SheetAppended> {
     let wire: Vec<Value> = rows.iter().map(|(id, r)| wire(id, r)).collect();
     let v = call(
         url,
-        json!({ "token": token, "action": "append", "consultant": consultant, "rows": wire }),
+        with_column_map(
+            json!({ "token": token, "action": "append", "consultant": consultant, "rows": wire }),
+            map,
+        ),
     )?;
     let count = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0) as usize;
     Ok(SheetAppended {
@@ -183,9 +215,23 @@ pub fn list(
     from: chrono::NaiveDate,
     to: chrono::NaiveDate,
 ) -> Result<Vec<SheetRow>> {
+    list_with_map(url, token, from, to, None)
+}
+
+/// [`list`]; özel sütun eşlemesiyle.
+pub fn list_with_map(
+    url: &str,
+    token: &str,
+    from: chrono::NaiveDate,
+    to: chrono::NaiveDate,
+    map: Option<&ColumnMap>,
+) -> Result<Vec<SheetRow>> {
     let v = call(
         url,
-        json!({ "token": token, "action": "list", "from": from.to_string(), "to": to.to_string() }),
+        with_column_map(
+            json!({ "token": token, "action": "list", "from": from.to_string(), "to": to.to_string() }),
+            map,
+        ),
     )
     .map_err(outdated)?;
     serde_json::from_value(v.get("rows").cloned().unwrap_or_default())
@@ -214,15 +260,30 @@ pub fn update(
     expect: &SheetRow,
     row: &Row,
 ) -> Result<u32> {
+    update_with_map(url, token, consultant, expect, row, None)
+}
+
+/// [`update`]; özel sütun eşlemesiyle.
+pub fn update_with_map(
+    url: &str,
+    token: &str,
+    consultant: &str,
+    expect: &SheetRow,
+    row: &Row,
+    map: Option<&ColumnMap>,
+) -> Result<u32> {
     let v = call(
         url,
-        json!({
-            "token": token,
-            "action": "update",
-            "consultant": consultant,
-            "expect": expect,
-            "row": wire("", row),
-        }),
+        with_column_map(
+            json!({
+                "token": token,
+                "action": "update",
+                "consultant": consultant,
+                "expect": expect,
+                "row": wire("", row),
+            }),
+            map,
+        ),
     )
     .map_err(outdated)?;
     Ok(v.get("row").and_then(Value::as_u64).unwrap_or(0) as u32)
@@ -231,9 +292,23 @@ pub fn update(
 /// Tek kaydı gününe ekler (silmenin geri alınması); son aktarımın geri alma işaretlerine
 /// dokunmaz. Yazılan satırın numarası.
 pub fn insert(url: &str, token: &str, consultant: &str, row: &Row) -> Result<u32> {
+    insert_with_map(url, token, consultant, row, None)
+}
+
+/// [`insert`]; özel sütun eşlemesiyle.
+pub fn insert_with_map(
+    url: &str,
+    token: &str,
+    consultant: &str,
+    row: &Row,
+    map: Option<&ColumnMap>,
+) -> Result<u32> {
     let v = call(
         url,
-        json!({ "token": token, "action": "insert", "consultant": consultant, "row": wire("", row) }),
+        with_column_map(
+            json!({ "token": token, "action": "insert", "consultant": consultant, "row": wire("", row) }),
+            map,
+        ),
     )
     .map_err(outdated)?;
     Ok(v.get("row").and_then(Value::as_u64).unwrap_or(0) as u32)
@@ -242,9 +317,23 @@ pub fn insert(url: &str, token: &str, consultant: &str, row: &Row) -> Result<u32
 /// `expect` satırını kaldırır (günün tek satırıysa boşaltır). `id`: satırı Kum yazdıysa kaydın
 /// kimliği; betik onu unutur, kayıt yeniden gönderilebilir.
 pub fn remove(url: &str, token: &str, expect: &SheetRow, id: Option<&str>) -> Result<()> {
+    remove_with_map(url, token, expect, id, None)
+}
+
+/// [`remove`]; özel sütun eşlemesiyle.
+pub fn remove_with_map(
+    url: &str,
+    token: &str,
+    expect: &SheetRow,
+    id: Option<&str>,
+    map: Option<&ColumnMap>,
+) -> Result<()> {
     call(
         url,
-        json!({ "token": token, "action": "remove", "expect": expect, "id": id }),
+        with_column_map(
+            json!({ "token": token, "action": "remove", "expect": expect, "id": id }),
+            map,
+        ),
     )
     .map_err(outdated)?;
     Ok(())
@@ -266,7 +355,21 @@ pub struct SheetUndone {
 
 /// Son aktarımda yazılan `ids` kayıtlarının satırlarını tablodan geri alır.
 pub fn undo(url: &str, token: &str, ids: &[String]) -> Result<SheetUndone> {
-    let v = call(url, json!({ "token": token, "action": "undo", "ids": ids })).map_err(outdated)?;
+    undo_with_map(url, token, ids, None)
+}
+
+/// [`undo`]; özel sütun eşlemesiyle.
+pub fn undo_with_map(
+    url: &str,
+    token: &str,
+    ids: &[String],
+    map: Option<&ColumnMap>,
+) -> Result<SheetUndone> {
+    let v = call(
+        url,
+        with_column_map(json!({ "token": token, "action": "undo", "ids": ids }), map),
+    )
+    .map_err(outdated)?;
     let count = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0) as usize;
     Ok(SheetUndone {
         removed: count("removed"),

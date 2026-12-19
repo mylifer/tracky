@@ -1973,6 +1973,7 @@ impl tracky_core::sync::Remote for FakeRemote {
         &mut self,
         table: &str,
         since: Option<&str>,
+        after_id: Option<&str>,
         skip_writer: Option<&str>,
         limit: usize,
     ) -> Result<Vec<serde_json::Value>, String> {
@@ -1983,10 +1984,20 @@ impl tracky_core::sync::Remote for FakeRemote {
             .map(|t| t.values().cloned().collect())
             .unwrap_or_default();
         rows.retain(|r| {
-            skip_writer.is_none_or(|w| r.get("writer").and_then(|x| x.as_str()) != Some(w))
-                && since.is_none_or(|s| remote_time(&r["server_updated_at"]) > s)
+            let ts = remote_time(&r["server_updated_at"]);
+            let id = r["id"].as_str().unwrap_or_default();
+            let after = match (since, after_id) {
+                (Some(s), Some(aid)) => ts > s || (ts == s && id > aid),
+                (Some(s), None) => ts > s,
+                (None, _) => true,
+            };
+            skip_writer.is_none_or(|w| r.get("writer").and_then(|x| x.as_str()) != Some(w)) && after
         });
-        rows.sort_by_key(|r| r["server_updated_at"].as_str().unwrap().to_string());
+        rows.sort_by(|a, b| {
+            remote_time(&a["server_updated_at"])
+                .cmp(&remote_time(&b["server_updated_at"]))
+                .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
+        });
         rows.truncate(limit);
         Ok(rows)
     }

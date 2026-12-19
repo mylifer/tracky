@@ -371,3 +371,30 @@ test("Zaman çizelgesi: ayı kapatırken takip edilen süreden dosyaya döküm g
   await expect(panel.getByRole("button", { name: "gözden geçir" })).toBeVisible();
   if (process.env.SHOT) await panel.screenshot({ path: process.env.SHOT });
 });
+
+test("Komut paleti ve aralık menüsü: Tab odağı diyalog içinde kalır ve Escape ile kapanır", async ({ app, page }) => {
+  await page.keyboard.press("Meta+k");
+  const palette = page.getByRole("dialog", { name: "Komut paleti" });
+  await expect(palette).toBeVisible();
+  const searchInput = palette.getByRole("textbox", { name: "Komut ara" });
+  await expect(searchInput).toBeFocused();
+  // İlk öğedeyken Shift+Tab odağı diyalog dışına kaçırmaz, son komuta sarar; Tab tekrar arama kutusuna döndürür.
+  await page.keyboard.press("Shift+Tab");
+  expect(await palette.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+  await page.keyboard.press("Tab");
+  await expect(searchInput).toBeFocused();
+  // Odak listedeki bir düğmedeyken bile Escape paleti kapatır.
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Escape");
+  await expect(palette).toHaveCount(0);
+
+  // Yüzen aralık menüsü de Tab odağını kendi içinde tutar ve Escape ile kapanır.
+  await app.open("Gün");
+  await page.getByRole("button", { name: /^portal — api\.ts\s*2sa\s*09:00–11:00$/ }).click();
+  const menu = page.getByRole("dialog", { name: "Seçilen aralık" });
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("Shift+Tab");
+  expect(await menu.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+});

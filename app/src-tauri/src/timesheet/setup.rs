@@ -64,12 +64,20 @@ pub async fn import_timesheet_template(
     timesheet_id: Option<String>,
     path: String,
 ) -> CmdResult<Imported> {
+    let existing_map = timesheet_id.as_deref().and_then(|id| {
+        lock(&app.state::<Shared>().store)
+            .timesheet_config()
+            .ok()
+            .and_then(|cfg| cfg.timesheet(id).and_then(|t| t.column_map.clone()))
+    });
     let template = {
         let path = std::path::PathBuf::from(&path);
-        tauri::async_runtime::spawn_blocking(move || tracky_xlsx::inspect(&path))
-            .await
-            .map_err(err)?
-            .map_err(err)?
+        tauri::async_runtime::spawn_blocking(move || {
+            tracky_xlsx::inspect_with_map(&path, existing_map.as_ref())
+        })
+        .await
+        .map_err(err)?
+        .map_err(err)?
     };
     let shared = app.state::<Shared>();
     let store = lock(&shared.store);
@@ -229,13 +237,26 @@ pub async fn connect_sheet(
     link: Option<String>,
 ) -> CmdResult<Imported> {
     let url = tracky_xlsx::sheets::check_url(&url).map_err(err)?;
-    let token = sheet_token(&lock(&app.state::<Shared>().store))?;
+    let (token, existing_map) = {
+        let shared = app.state::<Shared>();
+        let store = lock(&shared.store);
+        let token = sheet_token(&store)?;
+        let map = timesheet_id.as_deref().and_then(|id| {
+            store
+                .timesheet_config()
+                .ok()
+                .and_then(|cfg| cfg.timesheet(id).and_then(|t| t.column_map.clone()))
+        });
+        (token, map)
+    };
     let template = {
         let url = url.clone();
-        tauri::async_runtime::spawn_blocking(move || tracky_xlsx::sheets::inspect(&url, &token))
-            .await
-            .map_err(err)?
-            .map_err(err)?
+        tauri::async_runtime::spawn_blocking(move || {
+            tracky_xlsx::sheets::inspect_with_map(&url, &token, existing_map.as_ref())
+        })
+        .await
+        .map_err(err)?
+        .map_err(err)?
     };
     let shared = app.state::<Shared>();
     let store = lock(&shared.store);
