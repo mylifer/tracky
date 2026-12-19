@@ -43,13 +43,16 @@ pub(super) enum FileTarget {
         id: String,
         auth: GoogleAuth,
         script: (String, String),
+        column_map: Option<tracky_xlsx::ColumnMap>,
     },
     Sheets {
         url: String,
         token: String,
+        column_map: Option<tracky_xlsx::ColumnMap>,
     },
     Excel {
         path: std::path::PathBuf,
+        column_map: Option<tracky_xlsx::ColumnMap>,
     },
 }
 
@@ -98,17 +101,23 @@ impl FileTarget {
             .flatten();
         // Hesabın yetkisi olmadığı anlaşılan tablo bu oturumda doğrudan betikle yazılır.
         let api = api.filter(|id| !crate::lock(&DENIED).contains(id));
+        let column_map = sheet.column_map.clone();
         match (api, &sheet.sheet_url, &sheet.file_path) {
             (Some(id), Some(url), _) => Ok(Self::Api {
                 id,
                 auth: google.clone(),
                 script: (url.clone(), token.to_string()),
+                column_map,
             }),
             (_, Some(url), _) => Ok(Self::Sheets {
                 url: url.clone(),
                 token: token.to_string(),
+                column_map,
             }),
-            (_, None, Some(path)) => Ok(Self::Excel { path: path.into() }),
+            (_, None, Some(path)) => Ok(Self::Excel {
+                path: path.into(),
+                column_map,
+            }),
             (_, None, None) => Err(NO_TARGET.into()),
         }
     }
@@ -130,11 +139,23 @@ impl FileTarget {
     ) -> CmdResult<(T, Self)> {
         let target = self.clone();
         tauri::async_runtime::spawn_blocking(move || match (f(&target), &target) {
-            (Err(e), Self::Api { id, script, .. }) if denied(&e) => {
+            (
+                Err(e),
+                Self::Api {
+                    id,
+                    script,
+                    column_map,
+                    ..
+                },
+            ) if denied(&e) => {
                 log_info!("Google hesabının tabloya yetkisi yok, Apps Script ile yazılıyor");
                 crate::lock(&DENIED).push(id.clone());
                 let (url, token) = script.clone();
-                let by_script = Self::Sheets { url, token };
+                let by_script = Self::Sheets {
+                    url,
+                    token,
+                    column_map: column_map.clone(),
+                };
                 f(&by_script).map(|r| (r, by_script))
             }
             (r, _) => r.map(|r| (r, target)),
@@ -152,11 +173,22 @@ impl FileTarget {
     async fn rows(&self, from: NaiveDate, to: NaiveDate) -> CmdResult<(Vec<FileRow>, Self)> {
         let (rows, used) = self
             .run(move |target| match target {
-                Self::Api { id, auth, .. } => {
-                    with_google(auth, |t| tracky_xlsx::gsheets::list(t, id, from, to))
+                Self::Api {
+                    id,
+                    auth,
+                    column_map,
+                    ..
+                } => with_google(auth, |t| {
+                    tracky_xlsx::gsheets::list_with_map(t, id, from, to, column_map.as_ref())
+                }),
+                Self::Sheets {
+                    url,
+                    token,
+                    column_map,
+                } => tracky_xlsx::sheets::list_with_map(url, token, from, to, column_map.as_ref()),
+                Self::Excel { path, column_map } => {
+                    tracky_xlsx::list_with_map(path, from, to, column_map.as_ref())
                 }
-                Self::Sheets { url, token } => tracky_xlsx::sheets::list(url, token, from, to),
-                Self::Excel { path } => tracky_xlsx::list(path, from, to),
             })
             .await?;
         Ok((rows.into_iter().map(file_row).collect(), used))
@@ -171,13 +203,36 @@ impl FileTarget {
         let consultant = consultant.to_string();
         let (expect, row) = (sheet_row(expect), xlsx_row(row));
         self.run(move |target| match target {
-            Self::Api { id, auth, .. } => with_google(auth, |t| {
-                tracky_xlsx::gsheets::update(t, id, &consultant, &expect, &row)
+            Self::Api {
+                id,
+                auth,
+                column_map,
+                ..
+            } => with_google(auth, |t| {
+                tracky_xlsx::gsheets::update_with_map(
+                    t,
+                    id,
+                    &consultant,
+                    &expect,
+                    &row,
+                    column_map.as_ref(),
+                )
             }),
-            Self::Sheets { url, token } => {
-                tracky_xlsx::sheets::update(url, token, &consultant, &expect, &row)
+            Self::Sheets {
+                url,
+                token,
+                column_map,
+            } => tracky_xlsx::sheets::update_with_map(
+                url,
+                token,
+                &consultant,
+                &expect,
+                &row,
+                column_map.as_ref(),
+            ),
+            Self::Excel { path, column_map } => {
+                tracky_xlsx::update_with_map(path, &consultant, &expect, &row, column_map.as_ref())
             }
-            Self::Excel { path } => tracky_xlsx::update(path, &consultant, &expect, &row),
         })
         .await
         .map(|(r, _)| r)
@@ -186,13 +241,28 @@ impl FileTarget {
     pub(super) async fn insert(&self, consultant: &str, row: &TimesheetEntry) -> CmdResult<u32> {
         let (consultant, row) = (consultant.to_string(), xlsx_row(row));
         self.run(move |target| match target {
-            Self::Api { id, auth, .. } => with_google(auth, |t| {
-                tracky_xlsx::gsheets::insert(t, id, &consultant, &row)
+            Self::Api {
+                id,
+                auth,
+                column_map,
+                ..
+            } => with_google(auth, |t| {
+                tracky_xlsx::gsheets::insert_with_map(t, id, &consultant, &row, column_map.as_ref())
             }),
-            Self::Sheets { url, token } => {
-                tracky_xlsx::sheets::insert(url, token, &consultant, &row)
+            Self::Sheets {
+                url,
+                token,
+                column_map,
+            } => tracky_xlsx::sheets::insert_with_map(
+                url,
+                token,
+                &consultant,
+                &row,
+                column_map.as_ref(),
+            ),
+            Self::Excel { path, column_map } => {
+                tracky_xlsx::insert_with_map(path, &consultant, &row, column_map.as_ref())
             }
-            Self::Excel { path } => tracky_xlsx::insert(path, &consultant, &row),
         })
         .await
         .map(|(r, _)| r)
@@ -222,13 +292,28 @@ impl FileTarget {
     pub(super) async fn remove(&self, expect: &FileRow, id: Option<&str>) -> CmdResult<()> {
         let (expect, id) = (sheet_row(expect), id.map(str::to_string));
         self.run(move |target| match target {
-            Self::Api { id: sid, auth, .. } => {
-                with_google(auth, |t| tracky_xlsx::gsheets::remove(t, sid, &expect))
+            Self::Api {
+                id: sid,
+                auth,
+                column_map,
+                ..
+            } => with_google(auth, |t| {
+                tracky_xlsx::gsheets::remove_with_map(t, sid, &expect, column_map.as_ref())
+            }),
+            Self::Sheets {
+                url,
+                token,
+                column_map,
+            } => tracky_xlsx::sheets::remove_with_map(
+                url,
+                token,
+                &expect,
+                id.as_deref(),
+                column_map.as_ref(),
+            ),
+            Self::Excel { path, column_map } => {
+                tracky_xlsx::remove_with_map(path, &expect, column_map.as_ref())
             }
-            Self::Sheets { url, token } => {
-                tracky_xlsx::sheets::remove(url, token, &expect, id.as_deref())
-            }
-            Self::Excel { path } => tracky_xlsx::remove(path, &expect),
         })
         .await
         .map(|(r, _)| r)
@@ -240,13 +325,20 @@ impl FileTarget {
         fixes: Vec<(u32, NaiveDate, f64)>,
     ) -> CmdResult<usize> {
         self.run(move |target| match target {
-            Self::Api { id, auth, .. } => with_google(auth, |t| {
-                tracky_xlsx::gsheets::set_hours_cells(t, id, &fixes)
+            Self::Api {
+                id,
+                auth,
+                column_map,
+                ..
+            } => with_google(auth, |t| {
+                tracky_xlsx::gsheets::set_hours_cells_with_map(t, id, &fixes, column_map.as_ref())
             }),
             Self::Sheets { .. } => Err(tracky_xlsx::Error::Sheets(
                 "Tek tıkla düzeltmek için Ayarlar'dan Google hesabını bağla.".into(),
             )),
-            Self::Excel { path } => tracky_xlsx::set_hours_cells(path, &fixes),
+            Self::Excel { path, column_map } => {
+                tracky_xlsx::set_hours_cells_with_map(path, &fixes, column_map.as_ref())
+            }
         })
         .await
         .map(|(n, _)| n)
@@ -270,13 +362,25 @@ impl FileTarget {
         targets: Vec<(u32, NaiveDate, String)>,
     ) -> CmdResult<usize> {
         self.run(move |target| match target {
-            Self::Api { id, auth, .. } => with_google(auth, |t| {
-                tracky_xlsx::gsheets::delete_rows_by_numbers(t, id, &targets)
+            Self::Api {
+                id,
+                auth,
+                column_map,
+                ..
+            } => with_google(auth, |t| {
+                tracky_xlsx::gsheets::delete_rows_by_numbers_with_map(
+                    t,
+                    id,
+                    &targets,
+                    column_map.as_ref(),
+                )
             }),
             Self::Sheets { .. } => Err(tracky_xlsx::Error::Sheets(
                 "Tek tıkla silmek için Ayarlar'dan Google hesabını bağla.".into(),
             )),
-            Self::Excel { path } => tracky_xlsx::delete_rows_by_numbers(path, &targets),
+            Self::Excel { path, column_map } => {
+                tracky_xlsx::delete_rows_by_numbers_with_map(path, &targets, column_map.as_ref())
+            }
         })
         .await
         .map(|(n, _)| n)

@@ -16,6 +16,7 @@ import { announceAssigned, announcePlanChanged, draw, fromApi, toApi } from "../
 import { fold } from "../lib/search";
 import { formatDurationLabel, formatMinutes, parseSmartAction, type SmartAction } from "../lib/smartActions";
 import { answerSmartQuery, looksLikeSmartQuery, type SmartAnswer } from "../lib/smartQuery";
+import { useFocusTrap } from "../lib/useFocusTrap";
 import { cn } from "../lib/utils";
 
 export type Command = {
@@ -75,8 +76,10 @@ export function CommandPalette({
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const [answer, setAnswer] = useState<SmartAnswer | null>(null);
+  const dialog = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialog, open, { initialFocus: input });
 
   const smartAction = useMemo(
     () => (open ? parseSmartAction(query, projects, new Date(), defaultDay) : null),
@@ -153,7 +156,21 @@ export function CommandPalette({
   let lastGroup = "";
 
   return (
-    <div className="fixed inset-0 z-[90]" role="dialog" aria-label="Komut paleti" aria-modal>
+    <div
+      ref={dialog}
+      tabIndex={-1}
+      className="fixed inset-0 z-[90] outline-none"
+      role="dialog"
+      aria-label="Komut paleti"
+      aria-modal
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          onClose();
+        }
+      }}
+    >
       <div
         className="absolute inset-0 animate-in bg-black/25 backdrop-blur-[2px] duration-150 fade-in-0 dark:bg-black/45"
         onPointerDown={onClose}
@@ -212,6 +229,7 @@ export function CommandPalette({
                   </div>
                 )}
                 <button
+                  type="button"
                   data-index={i}
                   role="option"
                   aria-selected={i === active}

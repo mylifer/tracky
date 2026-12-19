@@ -18,11 +18,13 @@ pub(super) enum ExportTarget {
     Sheets {
         url: String,
         token: String,
+        column_map: Option<tracky_xlsx::ColumnMap>,
     },
     /// Sheets API ile doğrudan.
     Api {
         id: String,
         auth: GoogleAuth,
+        column_map: Option<tracky_xlsx::ColumnMap>,
     },
     /// Dosya aktarımdan sonra değiştiyse yedek geri yüklenmez (sonraki emek kaybolmasın).
     Excel {
@@ -43,6 +45,8 @@ struct Interrupted {
     consultant: String,
     /// Excel dosyası; Sheets'te `None` (orada satırlar kimlikle işaretli, ikinci kez yazılmaz).
     excel: Option<std::path::PathBuf>,
+    #[serde(default)]
+    column_map: Option<tracky_xlsx::ColumnMap>,
     ids: Vec<String>,
     at: chrono::DateTime<Utc>,
 }
@@ -71,8 +75,9 @@ async fn recover_interrupted(app: &AppHandle) -> CmdResult<()> {
         if !pending.is_empty() {
             let rows: Vec<tracky_xlsx::Row> = pending.iter().map(|(_, e)| xlsx_row(e)).collect();
             let consultant = journal.consultant.clone();
+            let column_map = journal.column_map.clone();
             let found = tauri::async_runtime::spawn_blocking(move || {
-                tracky_xlsx::contains(&path, &consultant, &rows)
+                tracky_xlsx::contains_with_map(&path, &consultant, &rows, column_map.as_ref())
             })
             .await
             .map_err(err)?
@@ -332,9 +337,10 @@ pub async fn export_timesheet(
             sheet_id: sheet.id.clone(),
             consultant: sheet.consultant.clone(),
             excel: match &file_target {
-                FileTarget::Excel { path } => Some(path.clone()),
+                FileTarget::Excel { path, .. } => Some(path.clone()),
                 _ => None,
             },
+            column_map: sheet.column_map.clone(),
             ids: ids.clone(),
             at: Utc::now(),
         }),
@@ -345,18 +351,54 @@ pub async fn export_timesheet(
                 let keyed: Vec<_> = ids.iter().cloned().zip(rows).collect();
                 let (done, used) = file_target
                     .run(move |target| match target {
-                        FileTarget::Api { id, auth, .. } => with_google(auth, |t| {
-                            tracky_xlsx::gsheets::append(t, id, &consultant, &keyed)
+                        FileTarget::Api {
+                            id,
+                            auth,
+                            column_map,
+                            ..
+                        } => with_google(auth, |t| {
+                            tracky_xlsx::gsheets::append_with_map(
+                                t,
+                                id,
+                                &consultant,
+                                &keyed,
+                                column_map.as_ref(),
+                            )
                         }),
-                        FileTarget::Sheets { url, token } => {
-                            tracky_xlsx::sheets::append(url, token, &consultant, &keyed)
-                        }
+                        FileTarget::Sheets {
+                            url,
+                            token,
+                            column_map,
+                        } => tracky_xlsx::sheets::append_with_map(
+                            url,
+                            token,
+                            &consultant,
+                            &keyed,
+                            column_map.as_ref(),
+                        ),
                         FileTarget::Excel { .. } => unreachable!("aşağıda ayrıldı"),
                     })
                     .await?;
                 let target = match used {
-                    FileTarget::Api { id, auth, .. } => ExportTarget::Api { id, auth },
-                    FileTarget::Sheets { url, token } => ExportTarget::Sheets { url, token },
+                    FileTarget::Api {
+                        id,
+                        auth,
+                        column_map,
+                        ..
+                    } => ExportTarget::Api {
+                        id,
+                        auth,
+                        column_map,
+                    },
+                    FileTarget::Sheets {
+                        url,
+                        token,
+                        column_map,
+                    } => ExportTarget::Sheets {
+                        url,
+                        token,
+                        column_map,
+                    },
                     FileTarget::Excel { .. } => unreachable!("aşağıda ayrıldı"),
                 };
                 let exported = Exported {
@@ -370,10 +412,13 @@ pub async fn export_timesheet(
                 };
                 (exported, target)
             }
-            FileTarget::Excel { path: file } => {
+            FileTarget::Excel {
+                path: file,
+                column_map,
+            } => {
                 let written = file.clone();
                 let done = tauri::async_runtime::spawn_blocking(move || {
-                    tracky_xlsx::append(&written, &consultant, &rows)
+                    tracky_xlsx::append_with_map(&written, &consultant, &rows, column_map.as_ref())
                 })
                 .await
                 .map_err(err)?
@@ -441,17 +486,27 @@ pub async fn undo_last_export(app: AppHandle) -> CmdResult<String> {
         ExportTarget::Sheets { .. } | ExportTarget::Api { .. } => {
             let ids = last.ids.clone();
             let done = match &last.target {
-                ExportTarget::Api { id, auth } => {
-                    let (id, auth) = (id.clone(), auth.clone());
+                ExportTarget::Api {
+                    id,
+                    auth,
+                    column_map,
+                } => {
+                    let (id, auth, column_map) = (id.clone(), auth.clone(), column_map.clone());
                     tauri::async_runtime::spawn_blocking(move || {
-                        with_google(&auth, |t| tracky_xlsx::gsheets::undo(t, &id, &ids))
+                        with_google(&auth, |t| {
+                            tracky_xlsx::gsheets::undo_with_map(t, &id, &ids, column_map.as_ref())
+                        })
                     })
                     .await
                 }
-                ExportTarget::Sheets { url, token } => {
-                    let (url, token) = (url.clone(), token.clone());
+                ExportTarget::Sheets {
+                    url,
+                    token,
+                    column_map,
+                } => {
+                    let (url, token, column_map) = (url.clone(), token.clone(), column_map.clone());
                     tauri::async_runtime::spawn_blocking(move || {
-                        tracky_xlsx::sheets::undo(&url, &token, &ids)
+                        tracky_xlsx::sheets::undo_with_map(&url, &token, &ids, column_map.as_ref())
                     })
                     .await
                 }
@@ -553,6 +608,7 @@ mod interrupted_tests {
             sheet_id: "togg".into(),
             consultant: "Kaan".into(),
             excel: Some("/tmp/togg.xlsx".into()),
+            column_map: None,
             ids: vec![a.clone(), b.clone(), "silinmis".into()],
             at: Utc::now(),
         };

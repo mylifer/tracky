@@ -17,10 +17,14 @@ pub mod gsheets;
 pub mod report;
 pub mod sheets;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use chrono::{Datelike, Local, NaiveDate, NaiveTime, Timelike};
 use umya_spreadsheet::{Spreadsheet, Worksheet};
+
+/// Özel şablon sütun eşlemesi (`"date" | "start" | "hours" | "kind" | "details" | "party" | "division" | "day" | "consultant"` → dosyadaki başlık).
+pub type ColumnMap = HashMap<String, String>;
 
 /// Excel'e yazılacak bir satır.
 #[derive(Debug, Clone, PartialEq)]
@@ -45,7 +49,7 @@ pub enum Error {
     #[error("dosyada sayfa yok")]
     NoSheet,
     #[error("başlık satırında \"{0}\" sütunu bulunamadı")]
-    MissingColumn(&'static str),
+    MissingColumn(String),
     #[error("Google Sheets: {0}")]
     Sheets(String),
     #[error("satır tabloda değişmiş ya da silinmiş; sayfa yenilendi, tekrar dene")]
@@ -156,55 +160,82 @@ pub(crate) struct Columns {
 pub(crate) const HEADER_ROW: u32 = 1;
 pub(crate) const DAY_FORMULA: &str = r#"SWITCH(WEEKDAY(B{r}),1,"Sunday",2,"Monday",3,"Tuesday",4,"Wednesday",5,"Thursday",6,"Friday",7,"Saturday")"#;
 
-fn columns(ws: &Worksheet) -> Result<Columns> {
+fn columns_mapped(ws: &Worksheet, map: Option<&ColumnMap>) -> Result<Columns> {
     let last = ws.get_highest_column().max(1);
     let headers: Vec<String> = (1..=last).map(|c| ws.get_value((c, HEADER_ROW))).collect();
-    columns_of(&headers)
+    columns_of_mapped(&headers, map)
 }
 
 /// Başlık satırının hücrelerinden (soldan sağa) sütun konumları.
+#[cfg(test)]
 pub(crate) fn columns_of(headers: &[String]) -> Result<Columns> {
+    columns_of_mapped(headers, None)
+}
+
+/// Başlık satırının hücrelerinden (soldan sağa) özel sütun eşlemesiyle sütun konumları.
+pub(crate) fn columns_of_mapped(headers: &[String], map: Option<&ColumnMap>) -> Result<Columns> {
+    let norm = |s: &str| fold_tr(&s.split_whitespace().collect::<Vec<_>>().join(" "));
     let headers: Vec<(u32, String)> = headers
         .iter()
         .enumerate()
-        .map(|(i, h)| {
-            (
-                i as u32 + 1,
-                fold_tr(&h.split_whitespace().collect::<Vec<_>>().join(" ")),
-            )
-        })
+        .map(|(i, h)| (i as u32 + 1, norm(h)))
         .collect();
-    let find = |name: &'static str, pred: &dyn Fn(&str) -> bool| {
+    let custom = |key: &str| {
+        map.and_then(|m| m.get(key))
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let find_req = |key: &str, name: &'static str, pred: &dyn Fn(&str) -> bool| {
+        if let Some(c) = custom(key) {
+            let want = norm(c);
+            return headers
+                .iter()
+                .find(|(_, h)| *h == want)
+                .map(|(col, _)| *col)
+                .ok_or_else(|| Error::MissingColumn(c.to_string()));
+        }
         headers
             .iter()
             .find(|(_, h)| pred(h))
             .map(|(c, _)| *c)
-            .ok_or(Error::MissingColumn(name))
+            .ok_or_else(|| Error::MissingColumn(name.to_string()))
+    };
+    let find_opt = |key: &str, pred: &dyn Fn(&str) -> bool| -> Result<Option<u32>> {
+        if let Some(c) = custom(key) {
+            let want = norm(c);
+            return headers
+                .iter()
+                .find(|(_, h)| *h == want)
+                .map(|(col, _)| Some(*col))
+                .ok_or_else(|| Error::MissingColumn(c.to_string()));
+        }
+        Ok(headers.iter().find(|(_, h)| pred(h)).map(|(c, _)| *c))
     };
     Ok(Columns {
-        date: find("Date", &|h| {
+        date: find_req("date", "Date", &|h| {
             h == "date" || h == "tarih" || h.starts_with("tarih")
         })?,
-        day: find("Day", &|h| h == "day" || h == "gun").ok(),
-        consultant: find("Consultant", &|h| h == "consultant" || h == "danisman").ok(),
-        start: find("Started at", &|h| {
+        day: find_opt("day", &|h| h == "day" || h == "gun")?,
+        consultant: find_opt("consultant", &|h| h == "consultant" || h == "danisman")?,
+        start: find_req("start", "Started at", &|h| {
             h.starts_with("started") || h == "start" || h.starts_with("baslangic")
         })?,
-        hours: find("Amount of Hours", &|h| {
+        hours: find_req("hours", "Amount of Hours", &|h| {
             h.contains("hours")
                 || h == "hour"
                 || h.contains("saat")
                 || h.contains("sure")
                 || h.contains("efor")
         })?,
-        kind: find("Type", &|h| h == "type" || h == "tur")?,
-        details: find("Details", &|h| {
+        kind: find_req("kind", "Type", &|h| h == "type" || h == "tur")?,
+        details: find_req("details", "Details", &|h| {
             h == "details" || h == "description" || h == "aciklama" || h == "konu"
         })?,
-        party: find("Parties", &|h| {
+        party: find_req("party", "Parties", &|h| {
             h.starts_with("part") || h == "taraf" || h == "musteri" || h == "client"
         })?,
-        division: find("Division", &|h| {
+        division: find_req("division", "Division", &|h| {
             h.contains("division") || h == "project" || h == "proje" || h.contains("birim")
         })?,
     })
@@ -268,10 +299,15 @@ pub struct Template {
 
 /// Dosyanın düzenini doğrular ve geçmiş kayıtlardan şablon bilgilerini çıkarır.
 pub fn inspect(path: &Path) -> Result<Template> {
+    inspect_with_map(path, None)
+}
+
+/// [`inspect`]; özel sütun eşlemesiyle.
+pub fn inspect_with_map(path: &Path, map: Option<&ColumnMap>) -> Result<Template> {
     let book =
         umya_spreadsheet::reader::xlsx::read(path).map_err(|e| Error::Read(e.to_string()))?;
     let ws = book.get_sheet(&0).ok_or(Error::NoSheet)?;
-    let cols = columns(ws)?;
+    let cols = columns_mapped(ws, map)?;
     let ranked = |col: u32| {
         ranked(((HEADER_ROW + 1)..=ws.get_highest_row()).map(|r| ws.get_value((col, r))))
     };
@@ -286,10 +322,20 @@ pub fn inspect(path: &Path) -> Result<Template> {
 
 /// `rows` kayıtlarını `path` dosyasının ilk sayfasına ekler.
 pub fn append(path: &Path, consultant: &str, rows: &[Row]) -> Result<Appended> {
+    append_with_map(path, consultant, rows, None)
+}
+
+/// [`append`]; özel sütun eşlemesiyle.
+pub fn append_with_map(
+    path: &Path,
+    consultant: &str,
+    rows: &[Row],
+    map: Option<&ColumnMap>,
+) -> Result<Appended> {
     let mut book =
         umya_spreadsheet::reader::xlsx::read(path).map_err(|e| Error::Read(e.to_string()))?;
     // Önce bellekte uygula (sütun eksikse dosyaya hiç dokunulmaz), sonra yedekle ve yaz.
-    let (filled, inserted) = write_rows(&mut book, consultant, rows)?;
+    let (filled, inserted) = write_rows(&mut book, consultant, rows, map)?;
     let backup = backup_path(path);
     std::fs::copy(path, &backup).map_err(Error::Backup)?;
     umya_spreadsheet::writer::xlsx::write(&book, path).map_err(|e| Error::Write(e.to_string()))?;
@@ -464,10 +510,20 @@ pub(crate) fn in_order(lines: &[Line], i: usize, date: NaiveDate, start: NaiveTi
 
 /// `from`–`to` (dahil) tarihli kayıt satırları, dosyadaki sırayla.
 pub fn list(path: &Path, from: NaiveDate, to: NaiveDate) -> Result<Vec<SheetRow>> {
+    list_with_map(path, from, to, None)
+}
+
+/// [`list`]; özel sütun eşlemesiyle.
+pub fn list_with_map(
+    path: &Path,
+    from: NaiveDate,
+    to: NaiveDate,
+    map: Option<&ColumnMap>,
+) -> Result<Vec<SheetRow>> {
     let book =
         umya_spreadsheet::reader::xlsx::read(path).map_err(|e| Error::Read(e.to_string()))?;
     let ws = book.get_sheet(&0).ok_or(Error::NoSheet)?;
-    let cols = columns(ws)?;
+    let cols = columns_mapped(ws, map)?;
     Ok(((HEADER_ROW + 1)..=ws.get_highest_row())
         .filter_map(|r| read_row(ws, cols, r))
         .filter(|s| (from..=to).contains(&s.date))
@@ -478,13 +534,23 @@ pub fn list(path: &Path, from: NaiveDate, to: NaiveDate) -> Result<Vec<SheetRow>
 /// saat, süre, tür, açıklama, taraf, birim, danışman) var mı. Dosyaya yazılıp Kum'da
 /// "gönderildi" işaretlenemeyen kayıtlar ikinci kez yazılmasın diye.
 pub fn contains(path: &Path, consultant: &str, rows: &[Row]) -> Result<Vec<bool>> {
+    contains_with_map(path, consultant, rows, None)
+}
+
+/// [`contains`]; özel sütun eşlemesiyle.
+pub fn contains_with_map(
+    path: &Path,
+    consultant: &str,
+    rows: &[Row],
+    map: Option<&ColumnMap>,
+) -> Result<Vec<bool>> {
     let (Some(from), Some(to)) = (
         rows.iter().map(|r| r.date).min(),
         rows.iter().map(|r| r.date).max(),
     ) else {
         return Ok(Vec::new());
     };
-    let found = list(path, from, to)?;
+    let found = list_with_map(path, from, to, map)?;
     Ok(rows
         .iter()
         .map(|r| {
@@ -526,10 +592,21 @@ fn locate(ws: &Worksheet, cols: Columns, expect: &SheetRow) -> Result<u32> {
 /// ya da yeni saatiyle yerinde sıra bozulacaksa satır eski yerinden kaldırılır ([`vacate`]) ve
 /// Kum'un aktarımıyla aynı kurallarla yerleşir ([`place`]): gün ve saat sırası bozulmaz.
 pub fn update(path: &Path, consultant: &str, expect: &SheetRow, row: &Row) -> Result<u32> {
+    update_with_map(path, consultant, expect, row, None)
+}
+
+/// [`update`]; özel sütun eşlemesiyle.
+pub fn update_with_map(
+    path: &Path,
+    consultant: &str,
+    expect: &SheetRow,
+    row: &Row,
+    map: Option<&ColumnMap>,
+) -> Result<u32> {
     let mut book =
         umya_spreadsheet::reader::xlsx::read(path).map_err(|e| Error::Read(e.to_string()))?;
     let ws = book.get_sheet_mut(&0).ok_or(Error::NoSheet)?;
-    let cols = columns(ws)?;
+    let cols = columns_mapped(ws, map)?;
     let mut r = locate(ws, cols, expect)?;
     let moved = row.date != expect.date
         || !in_order(
@@ -551,10 +628,15 @@ pub fn update(path: &Path, consultant: &str, expect: &SheetRow, row: &Row) -> Re
 /// `expect` satırını kaldırır: günün başka satırı varsa satır silinir, yoksa günün satırı
 /// (tarih, gün, danışman) kalır ve kayıt hücreleri boşaltılır.
 pub fn remove(path: &Path, expect: &SheetRow) -> Result<()> {
+    remove_with_map(path, expect, None)
+}
+
+/// [`remove`]; özel sütun eşlemesiyle.
+pub fn remove_with_map(path: &Path, expect: &SheetRow, map: Option<&ColumnMap>) -> Result<()> {
     let mut book =
         umya_spreadsheet::reader::xlsx::read(path).map_err(|e| Error::Read(e.to_string()))?;
     let ws = book.get_sheet_mut(&0).ok_or(Error::NoSheet)?;
-    let cols = columns(ws)?;
+    let cols = columns_mapped(ws, map)?;
     let r = locate(ws, cols, expect)?;
     vacate(ws, cols, r, expect.date);
     edit_backup(path)?;
@@ -565,6 +647,15 @@ pub fn remove(path: &Path, expect: &SheetRow) -> Result<()> {
 /// Birden fazla satırın saat hücresini tek okumada/yazmada sayı olarak düzeltir ve biçimini
 /// `General` yapar. Tarihi uyuşmayan satırlar atlanır; hiçbiri uyuşmazsa [`Error::Changed`].
 pub fn set_hours_cells(path: &Path, fixes: &[(u32, NaiveDate, f64)]) -> Result<usize> {
+    set_hours_cells_with_map(path, fixes, None)
+}
+
+/// [`set_hours_cells`]; özel sütun eşlemesiyle.
+pub fn set_hours_cells_with_map(
+    path: &Path,
+    fixes: &[(u32, NaiveDate, f64)],
+    map: Option<&ColumnMap>,
+) -> Result<usize> {
     if fixes.is_empty() {
         return Ok(0);
     }
@@ -576,7 +667,7 @@ pub fn set_hours_cells(path: &Path, fixes: &[(u32, NaiveDate, f64)]) -> Result<u
     let mut book =
         umya_spreadsheet::reader::xlsx::read(path).map_err(|e| Error::Read(e.to_string()))?;
     let ws = book.get_sheet_mut(&0).ok_or(Error::NoSheet)?;
-    let cols = columns(ws)?;
+    let cols = columns_mapped(ws, map)?;
     let mut fixed = 0usize;
     for &(row, expected_date, hours) in fixes {
         if row <= HEADER_ROW
@@ -607,13 +698,22 @@ pub fn set_hours_cell(path: &Path, row: u32, expected_date: NaiveDate, hours: f6
 /// Çift girilmiş satırları satır numarasına göre topluca kaldırır (yüksek satır numarasından
 /// düşüğe doğru; tarih ve açıklama doğrulanır).
 pub fn delete_rows_by_numbers(path: &Path, targets: &[(u32, NaiveDate, String)]) -> Result<usize> {
+    delete_rows_by_numbers_with_map(path, targets, None)
+}
+
+/// [`delete_rows_by_numbers`]; özel sütun eşlemesiyle.
+pub fn delete_rows_by_numbers_with_map(
+    path: &Path,
+    targets: &[(u32, NaiveDate, String)],
+    map: Option<&ColumnMap>,
+) -> Result<usize> {
     if targets.is_empty() {
         return Ok(0);
     }
     let mut book =
         umya_spreadsheet::reader::xlsx::read(path).map_err(|e| Error::Read(e.to_string()))?;
     let ws = book.get_sheet_mut(&0).ok_or(Error::NoSheet)?;
-    let cols = columns(ws)?;
+    let cols = columns_mapped(ws, map)?;
     let mut valid: Vec<(u32, NaiveDate)> = Vec::new();
     for (row, expected_date, expected_details) in targets {
         if *row <= HEADER_ROW || valid.iter().any(|(r, _)| r == row) {
@@ -641,10 +741,20 @@ pub fn delete_rows_by_numbers(path: &Path, targets: &[(u32, NaiveDate, String)])
 
 /// Tek satırı gününe ekler (silmenin geri alınması); yazılan satırın numarası.
 pub fn insert(path: &Path, consultant: &str, row: &Row) -> Result<u32> {
+    insert_with_map(path, consultant, row, None)
+}
+
+/// [`insert`]; özel sütun eşlemesiyle.
+pub fn insert_with_map(
+    path: &Path,
+    consultant: &str,
+    row: &Row,
+    map: Option<&ColumnMap>,
+) -> Result<u32> {
     let mut book =
         umya_spreadsheet::reader::xlsx::read(path).map_err(|e| Error::Read(e.to_string()))?;
     let ws = book.get_sheet_mut(&0).ok_or(Error::NoSheet)?;
-    let cols = columns(ws)?;
+    let cols = columns_mapped(ws, map)?;
     let r = place(ws, cols, row.date, row.start).0;
     put_row(ws, r, cols, consultant, row);
     edit_backup(path)?;
@@ -696,9 +806,14 @@ fn place(ws: &mut Worksheet, cols: Columns, date: NaiveDate, start: NaiveTime) -
     (r, fresh)
 }
 
-fn write_rows(book: &mut Spreadsheet, consultant: &str, rows: &[Row]) -> Result<(usize, usize)> {
+fn write_rows(
+    book: &mut Spreadsheet,
+    consultant: &str,
+    rows: &[Row],
+    map: Option<&ColumnMap>,
+) -> Result<(usize, usize)> {
     let ws = book.get_sheet_mut(&0).ok_or(Error::NoSheet)?;
-    let cols = columns(ws)?;
+    let cols = columns_mapped(ws, map)?;
     let mut sorted: Vec<&Row> = rows.iter().collect();
     sorted.sort_by_key(|r| (r.date, r.start));
     let (mut filled, mut inserted) = (0, 0);
@@ -1245,7 +1360,10 @@ mod tests {
         let path = dir.join("bos.xlsx");
         umya_spreadsheet::writer::xlsx::write(&umya_spreadsheet::new_file(), &path).unwrap();
         let err = append(&path, "", &[row(1, 9, 1.0, "x")]).unwrap_err();
-        assert!(matches!(err, Error::MissingColumn("Date")), "{err}");
+        assert!(
+            matches!(&err, Error::MissingColumn(s) if s == "Date"),
+            "{err}"
+        );
         // Hata olunca yedek de alınmaz.
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::remove_dir_all(dir).ok();
@@ -1279,5 +1397,70 @@ mod tests {
         assert_eq!(cols.division, 9);
         assert!(same_consultant("İBRAHİM IŞIK", "ibrahim ışık"));
         assert!(same_consultant("İbrahim", "IBRAHIM"));
+    }
+
+    #[test]
+    fn custom_column_map_reads_and_writes_non_standard_excel_headers() {
+        let dir = std::env::temp_dir().join(format!("kum-xlsx-map-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ozel.xlsx");
+        let mut book = umya_spreadsheet::new_file();
+        let ws = book.get_sheet_mut(&0).unwrap();
+        let headers = [
+            "Kayıt Günü",
+            "Kişi",
+            "Giriş Saati",
+            "Çalışma Süresi",
+            "Kategori",
+            "Yapılan İş",
+            "Firma",
+            "Departman",
+        ];
+        for (i, h) in headers.iter().enumerate() {
+            ws.get_cell_mut((i as u32 + 1, 1)).set_value(*h);
+        }
+        umya_spreadsheet::writer::xlsx::write(&book, &path).unwrap();
+
+        let map: ColumnMap = [
+            ("date", "Kayıt Günü"),
+            ("consultant", "Kişi"),
+            ("start", "Giriş Saati"),
+            ("hours", "Çalışma Süresi"),
+            ("kind", "Kategori"),
+            ("details", "Yapılan İş"),
+            ("party", "Firma"),
+            ("division", "Departman"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+
+        // Eşleme olmadan standart dışı başlıklar reddedilir.
+        assert!(inspect(&path).is_err());
+
+        // Özel eşlemeyle şablon okunur, kayıt yazılır, güncellenir ve listelenir.
+        let r = Row {
+            date: d(5),
+            start: NaiveTime::from_hms_opt(9, 30, 0).unwrap(),
+            hours: 2.25,
+            kind: "Working".into(),
+            details: "Özel şablon testi".into(),
+            party: "ADBA".into(),
+            division: "Mobil".into(),
+        };
+        let app = append_with_map(&path, "Kaan", std::slice::from_ref(&r), Some(&map)).unwrap();
+        assert_eq!(app.inserted, 1);
+
+        let rows = list_with_map(&path, d(1), d(10), Some(&map)).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].details, "Özel şablon testi");
+        assert_eq!(rows[0].division, "Mobil");
+        assert_eq!(rows[0].consultant, "Kaan");
+
+        let tpl = inspect_with_map(&path, Some(&map)).unwrap();
+        assert_eq!(tpl.consultant.as_deref(), Some("Kaan"));
+        assert_eq!(tpl.divisions, vec!["Mobil".to_string()]);
+
+        std::fs::remove_dir_all(dir).ok();
     }
 }

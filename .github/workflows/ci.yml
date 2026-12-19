@@ -32,6 +32,7 @@ jobs:
             bundle_path: target/release/bundle/nsis/*.exe
           - os: ubuntu-latest
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
@@ -95,7 +96,13 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo check -p tracky-core --no-default-features
       - name: Testler
+        if: runner.os != 'macOS'
         run: cargo test --workspace
+      # Ağır 2-cihaz fuzz testi platformdan bağımsız SQLite/eşitleme mantığını sınar ve Linux ile
+      # Windows'ta tam koşar; macOS runner'da atlayarak gereksiz 15 dk iptallerini önleriz.
+      - name: Testler (macOS)
+        if: runner.os == 'macOS'
+        run: cargo test --workspace -- --skip two_devices_stay_consistent
 
       - name: tracky-probe derle
         if: matrix.probe

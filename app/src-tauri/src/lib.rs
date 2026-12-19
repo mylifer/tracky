@@ -576,6 +576,7 @@ fn with_sync_soon(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    tracky_sync::realtime::ensure_tls_provider();
     let builder = tauri::Builder::default();
     #[cfg(any(target_os = "macos", windows))]
     let builder = builder.plugin(shortcut::plugin());
@@ -825,4 +826,48 @@ pub fn run() {
             shutdown_workers(app);
         }
     });
+}
+
+#[cfg(test)]
+mod tls_tests {
+    /// Tam uygulama ikilisinde (`kum`) Cargo özellik birleşimi hem `aws-lc-rs` hem `ring`
+    /// sağlayıcısını etkinleştirir. `wss://` üzerinden Realtime dinleyicisi bağlanırken
+    /// `rustls` paniklememeli, normal ağ/TLS hatası döndürmelidir.
+    #[test]
+    fn realtime_wss_handshake_does_not_panic_under_unified_rustls_features() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let accept_thread = std::thread::spawn(move || {
+            if let Ok((stream, _)) = server.accept() {
+                drop(stream);
+            }
+        });
+
+        let cfg = tracky_sync::Config {
+            url: format!("https://localhost:{port}"),
+            anon_key: "anon".into(),
+            schema: None,
+        };
+        let mut token = || Some("jwt".to_string());
+        let stop = || false;
+        let mut on_nudge = |_: &str| {};
+        let mut on_joined = || {};
+
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            tracky_sync::realtime::listen(tracky_sync::realtime::Listen {
+                config: &cfg,
+                user_id: "u1",
+                token: &mut token,
+                stop: &stop,
+                on_nudge: &mut on_nudge,
+                on_joined: &mut on_joined,
+            })
+        }));
+        let _ = accept_thread.join();
+        assert!(
+            res.is_ok(),
+            "kum-realtime WSS bağlantısı rustls CryptoProvider paniği fırlattı"
+        );
+        assert!(res.unwrap().is_err());
+    }
 }

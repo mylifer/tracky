@@ -223,8 +223,11 @@ impl Store {
     /// Bir tablonun eşitleme imlecini siler: sonraki eşitleme o tabloyu baştan çeker.
     pub fn forget_sync_cursor(&self, table: &str) -> Result<()> {
         self.conn.execute(
-            "DELETE FROM settings WHERE key = ?1",
-            [format!("sync_cursor:{table}")],
+            "DELETE FROM settings WHERE key = ?1 OR key = ?2",
+            [
+                format!("sync_cursor:{table}"),
+                format!("sync_cursor:{table}:id"),
+            ],
         )?;
         Ok(())
     }

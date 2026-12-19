@@ -20,9 +20,9 @@ use serde_json::{Value, json};
 
 use crate::sheets::{SheetAppended, SheetUndone};
 use crate::{
-    Columns, DAY_FORMULA, Error, HEADER_ROW, Line, Result, Row, SheetRow, Template, cell_hours,
-    cell_time, columns_of, company_of, date_to_serial, in_order, ranked, serial_to_date, slot,
-    suggest_hours_from_raw, time_to_fraction,
+    ColumnMap, Columns, DAY_FORMULA, Error, HEADER_ROW, Line, Result, Row, SheetRow, Template,
+    cell_hours, cell_time, columns_of_mapped, company_of, date_to_serial, in_order, ranked,
+    serial_to_date, slot, suggest_hours_from_raw, time_to_fraction,
 };
 
 const API: &str = "https://sheets.googleapis.com/v4/spreadsheets";
@@ -262,13 +262,23 @@ pub(crate) struct Sheet {
 }
 
 impl Sheet {
+    #[cfg(test)]
     pub(crate) fn new(sheet_id: i64, title: String, grid: Vec<Vec<Value>>) -> Result<Self> {
+        Self::new_with_map(sheet_id, title, grid, None)
+    }
+
+    pub(crate) fn new_with_map(
+        sheet_id: i64,
+        title: String,
+        grid: Vec<Vec<Value>>,
+        map: Option<&ColumnMap>,
+    ) -> Result<Self> {
         let headers: Vec<String> = grid
             .first()
             .map(|r| r.iter().map(text).collect())
             .unwrap_or_default();
         Ok(Self {
-            cols: columns_of(&headers)?,
+            cols: columns_of_mapped(&headers, map)?,
             semicolons: false,
             sheet_id,
             title,
@@ -278,7 +288,7 @@ impl Sheet {
         })
     }
 
-    fn open(token: &str, id: &str) -> Result<Self> {
+    fn open(token: &str, id: &str, map: Option<&ColumnMap>) -> Result<Self> {
         let FirstSheet {
             sheet_id: sid,
             title,
@@ -301,7 +311,7 @@ impl Sheet {
                     .collect()
             })
             .unwrap_or_default();
-        let mut sheet = Self::new(sid, title, grid)?;
+        let mut sheet = Self::new_with_map(sid, title, grid, map)?;
         sheet.semicolons = semicolons;
         Ok(sheet)
     }
@@ -821,7 +831,18 @@ fn markers(token: &str, id: &str, sheet_id: i64) -> Result<Vec<Marker>> {
 
 /// `from`–`to` (dahil) tarihli kayıt satırları, tablodaki sırayla.
 pub fn list(token: &str, id: &str, from: NaiveDate, to: NaiveDate) -> Result<Vec<SheetRow>> {
-    let sheet = Sheet::open(token, id)?;
+    list_with_map(token, id, from, to, None)
+}
+
+/// [`list`]; özel sütun eşlemesiyle.
+pub fn list_with_map(
+    token: &str,
+    id: &str,
+    from: NaiveDate,
+    to: NaiveDate,
+    map: Option<&ColumnMap>,
+) -> Result<Vec<SheetRow>> {
+    let sheet = Sheet::open(token, id, map)?;
     Ok(sheet
         .rows()
         .filter(|s| (from..=to).contains(&s.date))
@@ -894,6 +915,16 @@ fn row_matches_live(
 /// Birden fazla satırın saat hücresini tek `batchUpdate` isteğiyle sayı olarak yazar ve biçimini
 /// otomatik (tarih değil) yapar. Tarihi uyuşmayan satırlar atlanır; hiçbiri uyuşmazsa [`Error::Changed`].
 pub fn set_hours_cells(token: &str, id: &str, fixes: &[(u32, NaiveDate, f64)]) -> Result<usize> {
+    set_hours_cells_with_map(token, id, fixes, None)
+}
+
+/// [`set_hours_cells`]; özel sütun eşlemesiyle.
+pub fn set_hours_cells_with_map(
+    token: &str,
+    id: &str,
+    fixes: &[(u32, NaiveDate, f64)],
+    map: Option<&ColumnMap>,
+) -> Result<usize> {
     if fixes.is_empty() {
         return Ok(0);
     }
@@ -904,7 +935,7 @@ pub fn set_hours_cells(token: &str, id: &str, fixes: &[(u32, NaiveDate, f64)]) -
     }
     let lock_arc = sheet_lock(id);
     let _guard = lock_arc.lock().unwrap_or_else(|e| e.into_inner());
-    let mut sheet = Sheet::open(token, id)?;
+    let mut sheet = Sheet::open(token, id, map)?;
     let col = sheet.cols.hours;
     let mut fixed = 0usize;
     for &(row, expected_date, hours) in fixes {
@@ -946,12 +977,22 @@ pub fn delete_rows_by_numbers(
     id: &str,
     targets: &[(u32, NaiveDate, String)],
 ) -> Result<usize> {
+    delete_rows_by_numbers_with_map(token, id, targets, None)
+}
+
+/// [`delete_rows_by_numbers`]; özel sütun eşlemesiyle.
+pub fn delete_rows_by_numbers_with_map(
+    token: &str,
+    id: &str,
+    targets: &[(u32, NaiveDate, String)],
+    map: Option<&ColumnMap>,
+) -> Result<usize> {
     if targets.is_empty() {
         return Ok(0);
     }
     let lock_arc = sheet_lock(id);
     let _guard = lock_arc.lock().unwrap_or_else(|e| e.into_inner());
-    let mut sheet = Sheet::open(token, id)?;
+    let mut sheet = Sheet::open(token, id, map)?;
     let mut valid: Vec<(u32, NaiveDate)> = Vec::new();
     for (row, expected_date, expected_details) in targets {
         if *row <= HEADER_ROW || valid.iter().any(|(r, _)| r == row) {
@@ -984,10 +1025,22 @@ pub fn update(
     expect: &SheetRow,
     row: &Row,
 ) -> Result<u32> {
+    update_with_map(token, id, consultant, expect, row, None)
+}
+
+/// [`update`]; özel sütun eşlemesiyle.
+pub fn update_with_map(
+    token: &str,
+    id: &str,
+    consultant: &str,
+    expect: &SheetRow,
+    row: &Row,
+    map: Option<&ColumnMap>,
+) -> Result<u32> {
     let lock_arc = sheet_lock(id);
     let _guard = lock_arc.lock().unwrap_or_else(|e| e.into_inner());
     for attempt in 0..2 {
-        let mut sheet = Sheet::open(token, id)?;
+        let mut sheet = Sheet::open(token, id, map)?;
         let target_row = sheet.locate(expect)?;
         // `plan_update`, mevcut komşu satırlar sırasızsa aynı tarih/saat düzenlemesinde bile
         // satırı taşıyabilir (`vacate` + `place`). Formülleri `sheet.grid` kaymadan önce yükle.
@@ -1012,9 +1065,20 @@ pub fn update(
 
 /// Tek kaydı gününe ekler (silmenin geri alınması); son aktarımın işaretlerine dokunmaz.
 pub fn insert(token: &str, id: &str, consultant: &str, row: &Row) -> Result<u32> {
+    insert_with_map(token, id, consultant, row, None)
+}
+
+/// [`insert`]; özel sütun eşlemesiyle.
+pub fn insert_with_map(
+    token: &str,
+    id: &str,
+    consultant: &str,
+    row: &Row,
+    map: Option<&ColumnMap>,
+) -> Result<u32> {
     let lock_arc = sheet_lock(id);
     let _guard = lock_arc.lock().unwrap_or_else(|e| e.into_inner());
-    let mut sheet = Sheet::open(token, id)?;
+    let mut sheet = Sheet::open(token, id, map)?;
     sheet.load_formulas(token, id)?;
     let r = sheet.plan_insert(consultant, row);
     sheet.commit(token, id)?;
@@ -1023,10 +1087,20 @@ pub fn insert(token: &str, id: &str, consultant: &str, row: &Row) -> Result<u32>
 
 /// `expect` satırını kaldırır (günün tek satırıysa boşaltır). Satır kaydıysa bir kez yeniden dener.
 pub fn remove(token: &str, id: &str, expect: &SheetRow) -> Result<()> {
+    remove_with_map(token, id, expect, None)
+}
+
+/// [`remove`]; özel sütun eşlemesiyle.
+pub fn remove_with_map(
+    token: &str,
+    id: &str,
+    expect: &SheetRow,
+    map: Option<&ColumnMap>,
+) -> Result<()> {
     let lock_arc = sheet_lock(id);
     let _guard = lock_arc.lock().unwrap_or_else(|e| e.into_inner());
     for attempt in 0..2 {
-        let mut sheet = Sheet::open(token, id)?;
+        let mut sheet = Sheet::open(token, id, map)?;
         let target_row = sheet.locate(expect)?;
         let found = markers(token, id, sheet.sheet_id)?;
         sheet.plan_remove(expect, &found)?;
@@ -1049,9 +1123,20 @@ pub fn append(
     consultant: &str,
     rows: &[(String, Row)],
 ) -> Result<SheetAppended> {
+    append_with_map(token, id, consultant, rows, None)
+}
+
+/// [`append`]; özel sütun eşlemesiyle.
+pub fn append_with_map(
+    token: &str,
+    id: &str,
+    consultant: &str,
+    rows: &[(String, Row)],
+    map: Option<&ColumnMap>,
+) -> Result<SheetAppended> {
     let lock_arc = sheet_lock(id);
     let _guard = lock_arc.lock().unwrap_or_else(|e| e.into_inner());
-    let mut sheet = Sheet::open(token, id)?;
+    let mut sheet = Sheet::open(token, id, map)?;
     sheet.load_formulas(token, id)?;
     let found = markers(token, id, sheet.sheet_id)?;
     let done = sheet.plan_append(consultant, rows, &found);
@@ -1061,9 +1146,19 @@ pub fn append(
 
 /// Son aktarımda yazılan `ids` kayıtlarının satırlarını geri alır.
 pub fn undo(token: &str, id: &str, ids: &[String]) -> Result<SheetUndone> {
+    undo_with_map(token, id, ids, None)
+}
+
+/// [`undo`]; özel sütun eşlemesiyle.
+pub fn undo_with_map(
+    token: &str,
+    id: &str,
+    ids: &[String],
+    map: Option<&ColumnMap>,
+) -> Result<SheetUndone> {
     let lock_arc = sheet_lock(id);
     let _guard = lock_arc.lock().unwrap_or_else(|e| e.into_inner());
-    let mut sheet = Sheet::open(token, id)?;
+    let mut sheet = Sheet::open(token, id, map)?;
     let found = markers(token, id, sheet.sheet_id)?;
     let done = sheet.plan_undo(ids, &found);
     sheet.commit(token, id)?;
@@ -1072,7 +1167,12 @@ pub fn undo(token: &str, id: &str, ids: &[String]) -> Result<SheetUndone> {
 
 /// Tablonun düzenini doğrular ve geçmiş kayıtlardan şablon bilgilerini çıkarır.
 pub fn inspect(token: &str, id: &str) -> Result<Template> {
-    let sheet = Sheet::open(token, id)?;
+    inspect_with_map(token, id, None)
+}
+
+/// [`inspect`]; özel sütun eşlemesiyle.
+pub fn inspect_with_map(token: &str, id: &str, map: Option<&ColumnMap>) -> Result<Template> {
+    let sheet = Sheet::open(token, id, map)?;
     let cols = sheet.cols;
     let column =
         |c: u32| ranked(((HEADER_ROW + 1)..=sheet.last_row()).map(|r| text(sheet.cell(c, r))));

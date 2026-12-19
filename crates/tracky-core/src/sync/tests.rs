@@ -112,6 +112,7 @@ impl Remote for FakeRemote {
         &mut self,
         table: &str,
         since: Option<&str>,
+        after_id: Option<&str>,
         skip_writer: Option<&str>,
         limit: usize,
     ) -> Result<Vec<Value>, String> {
@@ -129,9 +130,20 @@ impl Remote for FakeRemote {
             skip_writer.is_none_or(|w| r.get(WRITER).and_then(Value::as_str) != Some(w))
         });
         rows.retain(|r| {
-            since.is_none_or(|s| parse_time(r["server_updated_at"].as_str().unwrap()).unwrap() > s)
+            let ts = parse_time(r["server_updated_at"].as_str().unwrap()).unwrap();
+            let id = r["id"].as_str().unwrap_or_default();
+            match (since, after_id) {
+                (Some(s), Some(aid)) => ts > s || (ts == s && id > aid),
+                (Some(s), None) => ts > s,
+                (None, _) => true,
+            }
         });
-        rows.sort_by_key(|r| r["server_updated_at"].as_str().unwrap().to_string());
+        rows.sort_by(|a, b| {
+            let ta = parse_time(a["server_updated_at"].as_str().unwrap()).unwrap();
+            let tb = parse_time(b["server_updated_at"].as_str().unwrap()).unwrap();
+            ta.cmp(&tb)
+                .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
+        });
         rows.truncate(limit);
         for (table, row) in std::mem::take(&mut self.write_after_pull) {
             self.push(&table, &[row])?;
@@ -1576,4 +1588,41 @@ fn auto_learned_rule_ids_merges_set_union_across_devices() {
     ids_b.sort();
     assert_eq!(ids_a, vec!["r-a".to_string(), "r-b".to_string()]);
     assert_eq!(ids_b, vec!["r-a".to_string(), "r-b".to_string()]);
+}
+
+#[test]
+fn pull_pages_through_over_500_identical_timestamp_rows() {
+    let a = Mutex::new(Store::open_in_memory().unwrap());
+    let b = Mutex::new(Store::open_in_memory().unwrap());
+    let mut remote = FakeRemote::default();
+    let count = PULL_BATCH * 2 + 125; // 1125 satır
+    for _ in 0..count {
+        lock(&a).upsert_session(&session("Code", 1)).unwrap();
+    }
+    run(&a, &mut remote, "u1").unwrap();
+    // Sunucudaki tüm satırlara tek bir toplu işlem gibi birebir aynı `server_updated_at` damgası ver.
+    let same_ts = "2026-12-19T06:00:00.000Z";
+    for row in remote.rows.get_mut("sessions").unwrap().values_mut() {
+        row["server_updated_at"] = Value::String(same_ts.into());
+    }
+
+    // `max_batches = 1` ile bile kısmi çekmeler bileşik `(server_updated_at, id)` imleciyle
+    // takılmadan ilerlemeli ve 3 adımda tamamını çekmeli.
+    let sessions = TABLES.iter().find(|t| t.name == "sessions").unwrap();
+    let device = lock(&b).instance_id().to_string();
+    let mut writer = Some(device.as_str());
+    let (p1, _) = pull_pages(&b, &mut remote, sessions, &mut writer, 1).unwrap();
+    assert_eq!(p1, PULL_BATCH);
+    let (p2, _) = pull_pages(&b, &mut remote, sessions, &mut writer, 1).unwrap();
+    assert_eq!(p2, PULL_BATCH);
+    let (p3, _) = pull_pages(&b, &mut remote, sessions, &mut writer, 1).unwrap();
+    assert_eq!(p3, 125);
+    // Tümü çekildikten sonra `:id` yardımcı imleci temizlenmiş olmalı.
+    assert!(
+        lock(&b)
+            .setting::<String>("sync_cursor:sessions:id")
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(totals(&b), vec![("Code".to_string(), count as i64)]);
 }

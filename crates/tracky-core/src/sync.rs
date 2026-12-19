@@ -30,12 +30,15 @@ pub mod schema;
 pub trait Remote {
     /// Satırları upsert eder (uzak taraf eski sürümleri reddeder).
     fn push(&mut self, table: &str, rows: &[Value]) -> Result<(), String>;
-    /// `since`'den (hariç) sonra değişen satırlar, `server_updated_at`'e göre artan.
+    /// `since`'den sonra değişen satırlar, `(server_updated_at, id)` artan sırayla.
+    /// `after_id` verilirse `(server_updated_at > since) OR (server_updated_at = since AND id > after_id)`
+    /// bileşik imleci uygulanır (aynı sunucu zaman damgalı 500+ satır sonsuz döngüye girmeden sayfalanır).
     /// `skip_writer` verilirse son sürümünü o cihazın yazdığı satırlar gelmez.
     fn pull(
         &mut self,
         table: &str,
         since: Option<&str>,
+        after_id: Option<&str>,
         skip_writer: Option<&str>,
         limit: usize,
     ) -> Result<Vec<Value>, String>;
@@ -751,7 +754,13 @@ fn pull_pages(
     max_batches: usize,
 ) -> Result<(usize, usize), SyncError> {
     let key = format!("sync_cursor:{}", table.name);
+    let id_key = format!("sync_cursor:{}:id", table.name);
     let mut cursor: Option<String> = lock(store).setting(&key)?;
+    let saved_after_id: Option<String> = if cursor.is_some() {
+        lock(store).setting(&id_key)?
+    } else {
+        None
+    };
     // Kendi satırları filtrelenirse imleç onların gerisinde kalır; her şey çekilince en yeni
     // sunucu zamanına taşınır. Bu zaman çekmeden *önce* alınır: çekme sürerken yazılan bir
     // satır, imleç onun ötesine atlayıp kaçırılmasın.
@@ -761,7 +770,12 @@ fn pull_pages(
             .map_err(SyncError::Remote)?,
         None => None,
     };
-    let mut since = cursor.as_deref().map(overlap);
+    // Önceki çalıştırma `max_batches` sınırına takılıp yarım kaldıysa tam kaldığı `(cursor, id)`
+    // bileşik imlecinden devam eder; aksi halde eşzamanlı işlemleri kaçırmamak için 60 sn geriden başlar.
+    let (mut since, mut after_id) = match &saved_after_id {
+        Some(id) => (cursor.clone(), Some(id.clone())),
+        None => (cursor.as_deref().map(overlap), None),
+    };
     // İmleç yok: tablo baştan çekiliyor (ilk eşitleme ya da şekli değişti). Yereldekiyle aynı
     // `updated_at`'li satır sunucudaki haliyle alınır: bu cihazın eski sürümü onu çekerken
     // tanımadığı sütunları düşürmüştü, sunucudaki tam haldir.
@@ -769,13 +783,28 @@ fn pull_pages(
     let (mut total, mut skipped) = (0, 0);
     let mut drained = false;
     for _ in 0..max_batches {
-        let mut result = remote.pull(table.name, since.as_deref(), *writer, PULL_BATCH);
+        let mut result = remote.pull(
+            table.name,
+            since.as_deref(),
+            after_id.as_deref(),
+            *writer,
+            PULL_BATCH,
+        );
         if writer.is_some() && result.as_ref().is_err_and(|e| missing_writer(e)) {
             *writer = None;
-            result = remote.pull(table.name, since.as_deref(), None, PULL_BATCH);
+            result = remote.pull(
+                table.name,
+                since.as_deref(),
+                after_id.as_deref(),
+                None,
+                PULL_BATCH,
+            );
         }
         let rows = result.map_err(SyncError::Remote)?;
         if rows.is_empty() {
+            lock(store)
+                .conn()
+                .execute("DELETE FROM settings WHERE key = ?1", [&id_key])?;
             drained = true;
             break;
         }
@@ -784,6 +813,13 @@ fn pull_pages(
             .filter_map(|r| r.get("server_updated_at")?.as_str())
             .max_by_key(|s| parse_time(s).ok())
             .map(str::to_string);
+        let last_pair = rows.last().and_then(|r| {
+            Some((
+                r.get("server_updated_at")?.as_str()?.to_string(),
+                r.get("id")?.as_str()?.to_string(),
+            ))
+        });
+        let full_page = rows.len() >= PULL_BATCH;
         {
             let store = lock(store);
             // Tek işlem: bin satır için bin ayrı diske yazma yerine bir tane.
@@ -796,24 +832,38 @@ fn pull_pages(
                 }
             }
             if let Some(newest) = &newest
-                && cursor.as_deref().is_none_or(|c| later(newest, c))
+                && cursor.as_deref().is_none_or(|c| !later(c, newest))
             {
-                store.save_setting(&key, newest)?;
-                cursor = Some(newest.clone());
+                if cursor.as_deref().is_none_or(|c| later(newest, c)) {
+                    store.save_setting(&key, newest)?;
+                    cursor = Some(newest.clone());
+                }
+                if full_page && let Some((_, ref last_id)) = last_pair {
+                    store.save_setting(&id_key, last_id)?;
+                } else {
+                    store
+                        .conn()
+                        .execute("DELETE FROM settings WHERE key = ?1", [&id_key])?;
+                }
+            } else if !full_page {
+                store
+                    .conn()
+                    .execute("DELETE FROM settings WHERE key = ?1", [&id_key])?;
             }
             // Hata olursa geri alınır; imleç de ilerlemez, satırlar tekrar çekilir.
             tx.commit()?;
         }
-        if rows.len() < PULL_BATCH {
+        if !full_page {
             drained = true;
             break;
         }
-        let Some(newest) = newest else {
+        // Sayfa tam dolduysa bileşik `(server_updated_at, id)` imleciyle kaldığı satırdan devam eder:
+        // aynı `server_updated_at` zaman damgalı 500+ satır ne tekrar indirilir ne de sonsuz döngüye girer.
+        let Some((last_ts, last_id)) = last_pair else {
             break;
         };
-        // Sayfa sınırında aynı sunucu zamanlı satırlar bölünebilir: sonraki sayfa sınırın
-        // kendisini de kapsar (zaten uygulanan satırlar yeniden uygulanınca değişmez).
-        since = Some(just_before(&newest));
+        since = Some(last_ts);
+        after_id = Some(last_id);
     }
     if skipped > 0 {
         lock(store).save_setting(&format!("{SKIPPED_PREFIX}{}", table.name), &true)?;
@@ -1371,13 +1421,6 @@ fn later(a: &str, b: &str) -> bool {
         (Ok(a), Ok(b)) => a > b,
         _ => a > b,
     }
-}
-
-/// Sunucu zamanından bir mikrosaniye önce (sunucu zamanları mikrosaniye çözünürlüklü).
-fn just_before(at: &str) -> String {
-    parse_time(at)
-        .map(|t| (t - Duration::microseconds(1)).to_rfc3339_opts(SecondsFormat::Micros, true))
-        .unwrap_or_else(|_| at.to_string())
 }
 
 fn overlap(cursor: &str) -> String {

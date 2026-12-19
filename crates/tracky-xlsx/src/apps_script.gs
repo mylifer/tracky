@@ -29,17 +29,18 @@ function doPost(e) {
     const req = JSON.parse(e.postData.contents);
     if (req.token !== TOKEN) throw new Error("Anahtar uyuşmuyor: betiği Kum'dan yeniden kopyala.");
     const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheets()[0];
+    const map = req.columnMap || null;
     const writes = {
-      append: () => append_(sheet, req.consultant || "", req.rows || []),
-      undo: () => undo_(sheet, req.ids || []),
-      update: () => update_(sheet, req.consultant || "", req.expect, req.row),
-      remove: () => remove_(sheet, req.expect, req.id),
-      insert: () => insert_(sheet, req.consultant || "", req.row),
+      append: () => append_(sheet, req.consultant || "", req.rows || [], map),
+      undo: () => undo_(sheet, req.ids || [], map),
+      update: () => update_(sheet, req.consultant || "", req.expect, req.row, map),
+      remove: () => remove_(sheet, req.expect, req.id, map),
+      insert: () => insert_(sheet, req.consultant || "", req.row, map),
     };
     if (req.action === "inspect") {
-      out = inspect_(sheet);
+      out = inspect_(sheet, map);
     } else if (req.action === "list") {
-      out = list_(sheet, req.from, req.to);
+      out = list_(sheet, req.from, req.to, map);
     } else if (writes[req.action]) {
       const lock = LockService.getDocumentLock();
       lock.waitLock(30000);
@@ -65,41 +66,52 @@ function doGet() {
   );
 }
 
-function norm_(v) {
-  return String(v).split(/\s+/).filter(Boolean).join(" ").toLowerCase();
+function foldTr_(v) {
+  return String(v == null ? "" : v)
+    .replace(/İ|I|ı/g, "i")
+    .replace(/Ş|ş/g, "s")
+    .replace(/Ğ|ğ/g, "g")
+    .replace(/Ü|ü/g, "u")
+    .replace(/Ö|ö/g, "o")
+    .replace(/Ç|ç/g, "c")
+    .toLowerCase()
+    .replace(/\u0307/g, "")
+    .split(/\s+/)
+    .filter(Boolean)
+    .join(" ");
 }
 
-function columns_(sheet) {
+function columns_(sheet, map) {
   const last = Math.max(sheet.getLastColumn(), 1);
-  const headers = sheet.getRange(HEADER_ROW, 1, 1, last).getValues()[0].map(norm_);
-  const find = (name, pred, optional) => {
+  const headers = sheet.getRange(HEADER_ROW, 1, 1, last).getValues()[0].map(foldTr_);
+  const custom = (key) => (map && typeof map[key] === "string" && map[key].trim() ? map[key].trim() : null);
+  const find = (key, name, pred, optional) => {
+    const c = custom(key);
+    if (c) {
+      const want = foldTr_(c);
+      const idx = headers.findIndex((h) => h === want);
+      if (idx < 0) throw new Error('Başlık satırında "' + c + '" sütunu bulunamadı');
+      return idx + 1;
+    }
     const i = headers.findIndex(pred);
     if (i < 0 && !optional) throw new Error('Başlık satırında "' + name + '" sütunu bulunamadı');
     return i < 0 ? null : i + 1;
   };
   return {
     last: last,
-    date: find("Date", (h) => h === "date" || h === "tarih" || h.startsWith("tarih")),
-    day: find("Day", (h) => h === "day" || h === "gün" || h === "gun", true),
-    consultant: find("Consultant", (h) => h === "consultant" || h === "danışman" || h === "danisman", true),
-    start: find(
-      "Started at",
-      (h) => h.startsWith("started") || h === "start" || h.startsWith("başlangıç") || h.startsWith("baslangic"),
-    ),
+    date: find("date", "Date", (h) => h === "date" || h === "tarih" || h.startsWith("tarih")),
+    day: find("day", "Day", (h) => h === "day" || h === "gun", true),
+    consultant: find("consultant", "Consultant", (h) => h === "consultant" || h === "danisman", true),
+    start: find("start", "Started at", (h) => h.startsWith("started") || h === "start" || h.startsWith("baslangic")),
     hours: find(
+      "hours",
       "Amount of Hours",
-      (h) => h.includes("hours") || h === "hour" || h.includes("saat") || h.includes("süre") || h.includes("sure") || h.includes("efor"),
+      (h) => h.includes("hours") || h === "hour" || h.includes("saat") || h.includes("sure") || h.includes("efor"),
     ),
-    kind: find("Type", (h) => h === "type" || h === "tür" || h === "tur"),
-    details: find(
-      "Details",
-      (h) => h === "details" || h === "description" || h === "açıklama" || h === "aciklama" || h === "konu",
-    ),
-    party: find(
-      "Parties",
-      (h) => h.startsWith("part") || h === "taraf" || h === "müşteri" || h === "musteri" || h === "client",
-    ),
-    division: find("Division", (h) => h.includes("division") || h === "project" || h === "proje" || h.includes("birim")),
+    kind: find("kind", "Type", (h) => h === "type" || h === "tur"),
+    details: find("details", "Details", (h) => h === "details" || h === "description" || h === "aciklama" || h === "konu"),
+    party: find("party", "Parties", (h) => h.startsWith("part") || h === "taraf" || h === "musteri" || h === "client"),
+    division: find("division", "Division", (h) => h.includes("division") || h === "project" || h === "proje" || h.includes("birim")),
   };
 }
 
@@ -137,8 +149,8 @@ function blank_(v) {
   return String(v).trim() === "";
 }
 
-function inspect_(sheet) {
-  const cols = columns_(sheet);
+function inspect_(sheet, map) {
+  const cols = columns_(sheet, map);
   const n = Math.max(sheet.getLastRow() - HEADER_ROW, 0);
   const values = n ? sheet.getRange(HEADER_ROW + 1, 1, n, cols.last).getValues() : [];
   const ranked = (col) => {
@@ -206,12 +218,12 @@ function inspect_(sheet) {
   };
 }
 
-function append_(sheet, consultant, rows) {
+function append_(sheet, consultant, rows, map) {
   const props = PropertiesService.getDocumentProperties();
   const done = JSON.parse(props.getProperty(DONE_KEY) || "[]");
   const seen = new Set(done);
   const tz = sheet.getParent().getSpreadsheetTimeZone();
-  const cols = columns_(sheet);
+  const cols = columns_(sheet, map);
   const todo = rows
     .filter((r) => !seen.has(String(r.id).slice(0, 13)))
     .sort((a, b) => (a.date + a.start < b.date + b.start ? -1 : a.date + a.start > b.date + b.start ? 1 : 0));
@@ -240,9 +252,9 @@ function append_(sheet, consultant, rows) {
  * Son aktarımda yazılan `ids` satırlarını geri alır: eklenen satır silinir, önceden var olan
  * boş satırın yazılan hücreleri boşaltılır. Kayıtlar yeniden gönderilebilsin diye unutulur.
  */
-function undo_(sheet, ids) {
+function undo_(sheet, ids, map) {
   const want = new Set(ids.map((id) => String(id).slice(0, 13)));
-  const cols = columns_(sheet);
+  const cols = columns_(sheet, map);
   const hits = [];
   for (const m of sheet.createDeveloperMetadataFinder().withKey(ROW_KEY).find()) {
     const [id, fresh] = m.getValue().split("|");
@@ -306,23 +318,35 @@ function read_(v, d, r, cols, tz) {
     }
   }
   const start = hm ? ("0" + hm[1]).slice(-2) + ":" + hm[2] + ":00" : null;
-  let hours = v[cols.hours - 1];
-  if (typeof hours !== "number") {
-    const h = parseFloat(String(hours).replace(",", "."));
+  const rawHours = v[cols.hours - 1];
+  const rawHoursStr = String(rawHours == null ? "" : rawHours).trim();
+  let hours = null;
+  if (typeof rawHours === "number") {
+    hours = rawHours;
+  } else if (rawHoursStr !== "") {
+    const h = parseFloat(rawHoursStr.replace(",", "."));
     hours = isNaN(h) ? null : h;
+  }
+  let invalidHours = false;
+  if (hours !== null && !(isFinite(hours) && hours > 0 && hours <= 24)) {
+    hours = null;
+    invalidHours = rawHoursStr !== "";
+  } else if (hours === null && rawHoursStr !== "") {
+    invalidHours = true;
   }
   const out = {
     row: r,
     date: date,
     start: start,
     hours: hours,
+    invalidHours: invalidHours,
     kind: text(cols.kind),
     details: text(cols.details),
     party: text(cols.party),
     division: text(cols.division),
     consultant: text(cols.consultant),
   };
-  return out.kind || out.details || out.hours !== null ? out : null;
+  return out.kind || out.details || out.hours !== null || out.invalidHours ? out : null;
 }
 
 /**
@@ -357,8 +381,8 @@ function locate_(rows, expect) {
   return found[0];
 }
 
-function list_(sheet, from, to) {
-  const rows = rows_(sheet, columns_(sheet)).filter((r) => r && r.date >= from && r.date <= to);
+function list_(sheet, from, to, map) {
+  const rows = rows_(sheet, columns_(sheet, map)).filter((r) => r && r.date >= from && r.date <= to);
   return { rows: rows };
 }
 
@@ -463,8 +487,8 @@ function vacate_(sheet, cols, r, date, tz) {
 }
 
 /** Kaydı yeni değerleriyle yazar; tarih değiştiyse ya da yeni saatiyle sıra bozulacaksa eski yerinden kaldırılıp yeniden yerleşir. */
-function update_(sheet, consultant, expect, row) {
-  const cols = columns_(sheet);
+function update_(sheet, consultant, expect, row, map) {
+  const cols = columns_(sheet, map);
   const tz = sheet.getParent().getSpreadsheetTimeZone();
   let r = locate_(rows_(sheet, cols), expect);
   if (row.date !== expect.date || !inOrder_(lines_(sheet, cols, tz), r - HEADER_ROW - 1, row.date, row.start)) {
@@ -477,8 +501,8 @@ function update_(sheet, consultant, expect, row) {
 }
 
 /** Tek kaydı gününe ekler (Kum'dan silmenin geri alınması); son aktarımın işaretlerine dokunmaz. */
-function insert_(sheet, consultant, row) {
-  const cols = columns_(sheet);
+function insert_(sheet, consultant, row, map) {
+  const cols = columns_(sheet, map);
   const r = place_(sheet, cols, row.date, row.start, sheet.getParent().getSpreadsheetTimeZone()).target;
   put_(sheet, r, cols, consultant, row);
   if (cols.day) day_(sheet, r, cols, row.date);
@@ -486,8 +510,8 @@ function insert_(sheet, consultant, row) {
 }
 
 /** Kaydı kaldırır: günün başka satırı varsa satır silinir, yoksa gün satırı kalır, kayıt hücreleri boşaltılır. */
-function remove_(sheet, expect, id) {
-  const cols = columns_(sheet);
+function remove_(sheet, expect, id, map) {
+  const cols = columns_(sheet, map);
   const tz = sheet.getParent().getSpreadsheetTimeZone();
   const r = locate_(rows_(sheet, cols), expect);
   const removed = vacate_(sheet, cols, r, expect.date, tz);
