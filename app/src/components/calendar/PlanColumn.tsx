@@ -1140,13 +1140,14 @@ function PaintMenu({
   }, [past, note]);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+    };
+    const onQuickKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        return onClose();
-      }
       if ((e.target as HTMLElement | null)?.closest("input, textarea, select")) return;
       const n = Number(e.key);
       if (!(n >= 1 && n <= quick.length)) return;
@@ -1154,8 +1155,12 @@ function PaintMenu({
       e.stopPropagation();
       onPick(quick[n - 1].id, note.trim());
     };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    window.addEventListener("keydown", onQuickKey, true);
+    window.addEventListener("keydown", onEscape);
+    return () => {
+      window.removeEventListener("keydown", onQuickKey, true);
+      window.removeEventListener("keydown", onEscape);
+    };
   }, [quick, onPick, onClose, note]);
   const width = 264;
   return (

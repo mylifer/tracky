@@ -502,9 +502,9 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
     const el = e.target as HTMLElement | null;
     if (el?.closest("input, textarea, select, [contenteditable], [role=dialog], [role=listbox], [role=menu]")) return;
     const report = view === "day" || view === "week" || view === "month";
-    if (e.key === "1") selectMode("day");
-    else if (e.key === "2") selectMode("week");
-    else if (e.key === "3") selectMode("month");
+    if (report && e.key === "1") selectMode("day");
+    else if (report && e.key === "2") selectMode("week");
+    else if (report && e.key === "3") selectMode("month");
     else if (report && e.key === "ArrowLeft") step(-1);
     else if (report && e.key === "ArrowRight") step(1);
     else if (report && (e.key === "t" || e.key === "T")) goToday();

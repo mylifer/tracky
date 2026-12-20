@@ -13,7 +13,7 @@ import { tagColor } from "../lib/tags";
 import { cn } from "../lib/utils";
 import { DayTimeline } from "./review/DayTimeline";
 import { GapInspector, pickGapChoices } from "./review/GapInspector";
-import { buildDayReviews, type DayReview, type ReviewGap } from "./review/gaps";
+import { buildDayReviews, fetchPlanForRange, type DayReview, type ReviewGap } from "./review/gaps";
 import { AllDone, IgnoredList, ReviewSkeleton } from "./review/parts";
 
 type Period = "today" | "week" | "lastWeek" | "days30" | "custom";
@@ -187,12 +187,10 @@ export default function Review({
     const key = `${start}/${days}`;
     const switched = shown.current !== key;
     const startDate = parseIsoDate(start);
-    const rangeStartIso = startDate.toISOString();
-    const rangeEndIso = addDays(startDate, days).toISOString();
     // `timeline: true` zorunlu: Rust `windows` ve `work.blocks` alanlarını yalnızca bu açıkken doldurur.
     Promise.all([
       api.report(start, days, true),
-      api.getPlan(rangeStartIso, rangeEndIso).catch(() => [] as PlanBlock[]),
+      fetchPlanForRange(startDate, days),
       api.unassigned(start, days).catch(() => null),
     ]).then(
       ([r, pb, u]) => {
@@ -311,13 +309,19 @@ export default function Review({
         if (planApplies(dayDate)) {
           const dayStart = dayDate.getTime();
           const dayEnd = addDays(dayDate, 1).getTime();
+          const clampedStart = Math.max(dayStart, gap.start);
+          const clampedEnd = Math.min(dayEnd, gap.end);
           const dayStartIso = new Date(dayStart).toISOString();
           const dayEndIso = new Date(dayEnd).toISOString();
           const existing = await api.getPlan(dayStartIso, dayEndIso);
-          const nextSlots = draw(existing.map(fromApi), gap.start, gap.end, projectId);
+          const nextSlots = draw(existing.map(fromApi), clampedStart, clampedEnd, projectId);
           await undoable(
             api.savePlan(dayStartIso, dayEndIso, nextSlots.map(toApi), [
-              { start: gap.startIso, end: gap.endIso, projectId },
+              {
+                start: new Date(clampedStart).toISOString(),
+                end: new Date(clampedEnd).toISOString(),
+                projectId,
+              },
             ]),
             msg,
           );
@@ -349,13 +353,14 @@ export default function Review({
   );
   const keyHandler = useRef<((e: KeyboardEvent) => void) | null>(null);
   keyHandler.current = (e) => {
-    if (!activeGap || e.repeat || e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey) return;
+    if (!activeGap || e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey) return;
     const el = e.target as HTMLElement | null;
     if (el?.closest("input, textarea, select, [contenteditable], [role=dialog], [role=listbox], [role=menu]")) return;
     const n = Number(e.key);
     if (n >= 1 && n <= activeChoices.length) {
       e.preventDefault();
-      void paintGap(activeGap, activeChoices[n - 1].id, null);
+      e.stopPropagation();
+      if (!e.repeat) void paintGap(activeGap, activeChoices[n - 1].id, null);
     }
   };
   useEffect(() => {

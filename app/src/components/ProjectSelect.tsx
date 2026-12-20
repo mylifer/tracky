@@ -86,6 +86,7 @@ export function ProjectSelect({
                 if (first) choose(first.id);
               } else if (e.key === "Escape" && filter) {
                 // Açık bir menüyü kapatmadan önce süzmeyi temizle.
+                e.preventDefault();
                 e.stopPropagation();
                 setFilter("");
               }

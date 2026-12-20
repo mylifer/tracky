@@ -26,7 +26,7 @@ import {
   today,
 } from "../lib/dates";
 import { friendlyError, notifyChanged, toast, useChanged } from "../lib/feedback";
-import { customLabel, periodRanges, periodWord, timesheetRows, type Period } from "../lib/insights";
+import { customLabel, periodRanges, periodWord, startedBefore, timesheetRows, type Period } from "../lib/insights";
 import {
   aggregateMicroProjects,
   analyzeMicroProjects,
@@ -95,11 +95,13 @@ function useMicroProjectData(projectId: string, projectName: string, period: Per
     const now = new Date();
     const { cur, prev, versus } = periodRanges(period, now);
     const curStart = cur.start;
-    const curEnd = addDays(cur.start, cur.days);
+    const rawCurEnd = addDays(cur.start, cur.days);
+    // Canlı dönemde (`useInsights` ile birebir aynı) gelecekteki plan blokları ve çizelge satırları sayılmaz.
+    const curEnd = curStart <= now && now < rawCurEnd ? now : rawCurEnd;
     const prevStart = prev.start;
     const prevEnd = prev.until ?? addDays(prev.start, prev.days);
     return { curStart, curEnd, curDays: cur.days, prevStart, prevEnd, prevDays: prev.days, versus };
-  }, [period]);
+  }, [period, version]);
 
   useEffect(() => {
     let live = true;
@@ -125,8 +127,8 @@ function useMicroProjectData(projectId: string, projectName: string, period: Per
         setItems(all[projectId] ?? []);
         setCurBlocks(cur);
         setPrevBlocks(prev);
-        setCurTs(cTs);
-        setPrevTs(pTs);
+        setCurTs(cTs.filter((e) => startedBefore(e, ranges.curEnd)));
+        setPrevTs(pTs.filter((e) => startedBefore(e, ranges.prevEnd)));
         setRecentBlocks(rec);
         setRecentTs(recTs);
         setLoadedProjectId(projectId);

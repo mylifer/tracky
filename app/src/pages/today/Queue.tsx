@@ -36,19 +36,15 @@ export function Queue({
   const tags = useMemo(() => tagMap(data.week?.tags ?? data.report.tags), [data]);
   const tasks: Task[] = [];
   const u = data.unassigned;
-  // Proje kullanılmıyorsa her süre atanmamıştır; uyarı gürültü olur.
-  const hasProjects = data.report.tags.some((t) => t.kind === "project");
-  if (u && hasProjects && u.totalSeconds + u.idleSeconds >= UNASSIGNED_MIN) {
-    const top = u.groups[0];
+  // Yalnızca Gözden geçir'de gerçekten gösterilecek ilişkili boşluk varsa uyarı çıkar.
+  if (data.reviewSeconds >= UNASSIGNED_MIN) {
+    const top = u?.groups.find((g) => g.likelyProject) ?? u?.groups[0];
     const likely = top?.likelyProject ? tags.get(top.likelyProject)?.name : undefined;
     tasks.push({
       key: "unassigned",
       icon: <Inbox />,
       tone: "brand",
-      title:
-        u.totalSeconds > 0
-          ? `${formatDuration(u.totalSeconds)} projeye atanmamış${u.idleSeconds > 0 ? `, ${formatDuration(u.idleSeconds)} boşta` : ""}`
-          : `${formatDuration(u.idleSeconds)} boşta süre atanmamış`,
+      title: `${formatDuration(data.reviewSeconds)} projeye atanmamış`,
       detail: top ? `En çok: ${top.label}${likely ? ` (önerilen: ${likely})` : ""}` : undefined,
       action: "Gözden geçir",
       run: () => onReview({ start: todayIso, days: 1 }),

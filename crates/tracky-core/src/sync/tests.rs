@@ -1626,3 +1626,65 @@ fn pull_pages_through_over_500_identical_timestamp_rows() {
     );
     assert_eq!(totals(&b), vec![("Code".to_string(), count as i64)]);
 }
+
+#[test]
+fn resumed_multi_batch_pull_does_not_miss_concurrent_out_of_order_row() {
+    let a = Mutex::new(Store::open_in_memory().unwrap());
+    let b = Mutex::new(Store::open_in_memory().unwrap());
+    let mut remote = FakeRemote::default();
+    for _ in 0..(PULL_BATCH + 20) {
+        lock(&a).upsert_session(&session("Code", 1)).unwrap();
+    }
+    run(&a, &mut remote, "u1").unwrap();
+
+    // B 1. partiyi çeker ve `max_batches = 1` ile duraklar (`sync_cursor:sessions:id` kaydedilir).
+    let sessions = TABLES.iter().find(|t| t.name == "sessions").unwrap();
+    let device = lock(&b).instance_id().to_string();
+    let mut writer = Some(device.as_str());
+    let (p1, _) = pull_pages(&b, &mut remote, sessions, &mut writer, 1).unwrap();
+    assert_eq!(p1, PULL_BATCH);
+    let mid_cursor: String = lock(&b).setting("sync_cursor:sessions").unwrap().unwrap();
+
+    // Başka bir cihazın açık işlemi `mid_cursor`'dan 5 saniye önceki sunucu damgasıyla gecikmeli tamamlanır,
+    // ayrıca ileri tarihte (+120 sn) yeni bir satır daha yazılır (böylece sonraki normal örtüşme penceresi
+    // 60 sn'yi aşacağı için bu telafi taraması olmasa gecikmeli satır kalıcı olarak kaçırılırdı).
+    let mut late_row = remote.rows["sessions"].values().next().unwrap().clone();
+    let late_id = uuid::Uuid::new_v4().to_string();
+    late_row["id"] = Value::String(late_id.clone());
+    late_row["app_id"] = Value::String("Safari".into());
+    late_row["app_name"] = Value::String("Safari".into());
+    late_row["writer"] = Value::String("other-device".into());
+    let mid_dt = parse_time(&mid_cursor).unwrap();
+    late_row["server_updated_at"] =
+        Value::String(iso((mid_dt - Duration::seconds(5)).timestamp_millis()));
+    remote
+        .rows
+        .get_mut("sessions")
+        .unwrap()
+        .insert(late_id, late_row.clone());
+
+    let mut far_row = late_row;
+    let far_id = uuid::Uuid::new_v4().to_string();
+    far_row["id"] = Value::String(far_id.clone());
+    far_row["app_id"] = Value::String("Mail".into());
+    far_row["app_name"] = Value::String("Mail".into());
+    far_row["server_updated_at"] =
+        Value::String(iso((mid_dt + Duration::seconds(180)).timestamp_millis()));
+    remote
+        .rows
+        .get_mut("sessions")
+        .unwrap()
+        .insert(far_id, far_row);
+
+    // Kaldığı bileşik imleçten devam eden çekme kuyruğu bitirince `mid_cursor - 60s` örtüşme
+    // taramasını da yapıp gecikmeli `Safari` satırını eksiksiz yakalamalı.
+    run(&b, &mut remote, "u1").unwrap();
+    assert_eq!(
+        totals(&b),
+        vec![
+            ("Code".to_string(), (PULL_BATCH + 20) as i64),
+            ("Mail".to_string(), 1),
+            ("Safari".to_string(), 1),
+        ]
+    );
+}

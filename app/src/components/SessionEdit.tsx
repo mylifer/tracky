@@ -140,14 +140,15 @@ function FloatingMenu({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
-      }
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      // Portallanmış bir Radix Select/Popover açıksa önce onun kendi Escape'i çalışsın.
+      if (document.querySelector('[data-slot="select-content"][data-state="open"]')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
     };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
   const width = 264;
@@ -817,11 +818,12 @@ export function ManualEntry({
           {projects.length > 0 && (
             <div className="space-y-1.5">
               <Label>Proje</Label>
-              <CategorySelect
-                value={project}
-                onChange={setProject}
-                categories={projects}
-                noneLabel="Atanmamış"
+              <ProjectSelect
+                value={project ?? ""}
+                onChange={(v) => setProject(v || null)}
+                projects={projects}
+                placeholder="Atanmamış"
+                extra={[{ value: "", label: "Atanmamış" }]}
                 className="w-full"
                 aria-label="Proje"
               />

@@ -749,13 +749,28 @@ impl Store {
         }
         // Plan günlerindeki onaylı bloklar kendiliğinden uzamaz: bitişi geçmiş blok hemen aktarılabilir.
         let is_plan_day = pieces.is_plan_day;
-        rows.extend(live.into_iter().map(|entry| DayRow {
-            key: row_key(None, &entry),
-            id: None,
-            exported: false,
-            stale: None,
-            open_until: entry.open_until(!is_plan_day).timestamp_millis(),
-            entry,
+        rows.extend(live.into_iter().map(|entry| {
+            let base_key = row_key(None, &entry);
+            let key = if used_keys.insert(base_key.clone()) {
+                base_key
+            } else {
+                let mut n = 2usize;
+                loop {
+                    let candidate = format!("{base_key}#{n}");
+                    if used_keys.insert(candidate.clone()) {
+                        break candidate;
+                    }
+                    n += 1;
+                }
+            };
+            DayRow {
+                key,
+                id: None,
+                exported: false,
+                stale: None,
+                open_until: entry.open_until(!is_plan_day).timestamp_millis(),
+                entry,
+            }
         }));
         rows.sort_by(|a, b| {
             a.entry

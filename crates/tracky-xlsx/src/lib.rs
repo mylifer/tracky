@@ -50,6 +50,8 @@ pub enum Error {
     NoSheet,
     #[error("başlık satırında \"{0}\" sütunu bulunamadı")]
     MissingColumn(String),
+    #[error("iki farklı alan aynı sütuna (\"{0}\") eşlenemez")]
+    DuplicateColumn(String),
     #[error("Google Sheets: {0}")]
     Sheets(String),
     #[error("satır tabloda değişmiş ya da silinmiş; sayfa yenilendi, tekrar dene")]
@@ -157,6 +159,25 @@ pub(crate) struct Columns {
     pub(crate) division: u32,
 }
 
+impl Columns {
+    pub(crate) fn max_col(self) -> u32 {
+        [
+            self.date,
+            self.start,
+            self.hours,
+            self.kind,
+            self.details,
+            self.party,
+            self.division,
+        ]
+        .into_iter()
+        .chain(self.day)
+        .chain(self.consultant)
+        .max()
+        .unwrap_or(1)
+    }
+}
+
 pub(crate) const HEADER_ROW: u32 = 1;
 pub(crate) const DAY_FORMULA: &str = r#"SWITCH(WEEKDAY(B{r}),1,"Sunday",2,"Monday",3,"Tuesday",4,"Wednesday",5,"Thursday",6,"Friday",7,"Saturday")"#;
 
@@ -173,9 +194,12 @@ pub(crate) fn columns_of(headers: &[String]) -> Result<Columns> {
 }
 
 /// Başlık satırının hücrelerinden (soldan sağa) özel sütun eşlemesiyle sütun konumları.
-pub(crate) fn columns_of_mapped(headers: &[String], map: Option<&ColumnMap>) -> Result<Columns> {
+pub(crate) fn columns_of_mapped(
+    raw_headers: &[String],
+    map: Option<&ColumnMap>,
+) -> Result<Columns> {
     let norm = |s: &str| fold_tr(&s.split_whitespace().collect::<Vec<_>>().join(" "));
-    let headers: Vec<(u32, String)> = headers
+    let headers: Vec<(u32, String)> = raw_headers
         .iter()
         .enumerate()
         .map(|(i, h)| (i as u32 + 1, norm(h)))
@@ -212,7 +236,7 @@ pub(crate) fn columns_of_mapped(headers: &[String], map: Option<&ColumnMap>) -> 
         }
         Ok(headers.iter().find(|(_, h)| pred(h)).map(|(c, _)| *c))
     };
-    Ok(Columns {
+    let cols = Columns {
         date: find_req("date", "Date", &|h| {
             h == "date" || h == "tarih" || h.starts_with("tarih")
         })?,
@@ -238,7 +262,31 @@ pub(crate) fn columns_of_mapped(headers: &[String], map: Option<&ColumnMap>) -> 
         division: find_req("division", "Division", &|h| {
             h.contains("division") || h == "project" || h == "proje" || h.contains("birim")
         })?,
-    })
+    };
+    let mut seen = std::collections::HashSet::new();
+    for col in [
+        Some(cols.date),
+        cols.day,
+        cols.consultant,
+        Some(cols.start),
+        Some(cols.hours),
+        Some(cols.kind),
+        Some(cols.details),
+        Some(cols.party),
+        Some(cols.division),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !seen.insert(col) {
+            let label = raw_headers
+                .get(col.saturating_sub(1) as usize)
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|| col.to_string());
+            return Err(Error::DuplicateColumn(label));
+        }
+    }
+    Ok(cols)
 }
 
 /// Değerler en sıktan seyreğe (boşlar atlanır).
@@ -833,7 +881,7 @@ fn copy_row_style(ws: &mut Worksheet, from: u32, to: u32, cols: Columns) {
     if from == HEADER_ROW || from == to {
         return;
     }
-    let last = ws.get_highest_column().max(cols.division);
+    let last = ws.get_highest_column().max(cols.max_col());
     for c in 1..=last {
         let style = ws.get_style((c, from)).clone();
         ws.set_style((c, to), style);
@@ -1460,6 +1508,15 @@ mod tests {
         let tpl = inspect_with_map(&path, Some(&map)).unwrap();
         assert_eq!(tpl.consultant.as_deref(), Some("Kaan"));
         assert_eq!(tpl.divisions, vec!["Mobil".to_string()]);
+
+        // İki farklı alanı aynı başlığa eşlemek hücre ezilmesini önlemek için reddedilir.
+        let mut dup = map.clone();
+        dup.insert("party".into(), "Departman".into());
+        let err = inspect_with_map(&path, Some(&dup)).unwrap_err();
+        assert!(
+            matches!(&err, Error::DuplicateColumn(s) if s == "Departman"),
+            "{err}"
+        );
 
         std::fs::remove_dir_all(dir).ok();
     }
