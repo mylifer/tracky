@@ -80,13 +80,17 @@ export function useFocusTrap(containerRef: RefObject<HTMLElement | null>, active
       if (e.key !== "Tab") return;
       const root = containerRef.current;
       if (!root) return;
+      const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      // Diyalog içinden açılan portallanmış Radix açılır liste/popover odaktaysa odağı oradan koparma.
+      if (activeEl && !root.contains(activeEl) && activeEl.closest("[data-radix-popper-content-wrapper]")) {
+        return;
+      }
       const items = getTabbable(root);
       if (items.length === 0) {
         e.preventDefault();
         root.focus();
         return;
       }
-      const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       const idx = activeEl ? items.indexOf(activeEl) : -1;
       // Yalnızca sınır geçişlerinde (ilk öğede Shift+Tab, son öğede Tab) ya da odak dışarıdaysa müdahale et.
       const wraps = idx < 0 || (!e.shiftKey && idx === items.length - 1) || (e.shiftKey && idx === 0);

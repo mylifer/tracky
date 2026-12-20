@@ -761,12 +761,20 @@ fn pull_pages(
     } else {
         None
     };
+    let resumed_from = saved_after_id.as_ref().and_then(|_| cursor.clone());
     // Kendi satırları filtrelenirse imleç onların gerisinde kalır; her şey çekilince en yeni
     // sunucu zamanına taşınır. Bu zaman çekmeden *önce* alınır: çekme sürerken yazılan bir
     // satır, imleç onun ötesine atlayıp kaçırılmasın.
     let latest = match writer {
         Some(_) => remote
-            .latest(table.name, cursor.as_deref())
+            .latest(
+                table.name,
+                resumed_from
+                    .as_deref()
+                    .map(overlap)
+                    .as_deref()
+                    .or(cursor.as_deref()),
+            )
             .map_err(SyncError::Remote)?,
         None => None,
     };
@@ -864,6 +872,67 @@ fn pull_pages(
         };
         since = Some(last_ts);
         after_id = Some(last_id);
+    }
+    // Önceki çalıştırma `max_batches` sınırına takılıp bileşik imleçten devam ettiyse, kuyruk
+    // tamamen boşaldığında duraklama anının (`resumed_from`) 60 sn örtüşme penceresini de bir kez
+    // tarar: ilk çalıştırma sırasında sırasız tamamlanan eşzamanlı sunucu işlemi kaçırılmasın.
+    if drained && let Some(ref pt) = resumed_from {
+        let mut catch_since = Some(overlap(pt));
+        let mut catch_after: Option<String> = None;
+        for _ in 0..max_batches {
+            let mut res = remote.pull(
+                table.name,
+                catch_since.as_deref(),
+                catch_after.as_deref(),
+                *writer,
+                PULL_BATCH,
+            );
+            if writer.is_some() && res.as_ref().is_err_and(|e| missing_writer(e)) {
+                *writer = None;
+                res = remote.pull(
+                    table.name,
+                    catch_since.as_deref(),
+                    catch_after.as_deref(),
+                    None,
+                    PULL_BATCH,
+                );
+            }
+            let rows = res.map_err(SyncError::Remote)?;
+            let within: Vec<&Value> = rows
+                .iter()
+                .filter(|r| {
+                    r.get("server_updated_at")
+                        .and_then(Value::as_str)
+                        .is_some_and(|ts| !later(ts, pt))
+                })
+                .collect();
+            if !within.is_empty() {
+                let store = lock(store);
+                let tx = store.conn().unchecked_transaction()?;
+                for row in &within {
+                    match apply_remote(&store, table, row, refetch) {
+                        Ok(n) => total += n,
+                        Err(e) if is_unappliable(&e) => skipped += 1,
+                        Err(e) => return Err(e),
+                    }
+                }
+                tx.commit()?;
+            }
+            if rows.len() < PULL_BATCH || within.len() < rows.len() {
+                break;
+            }
+            let Some(last) = rows.last() else {
+                break;
+            };
+            let (Some(ts), Some(id)) = (
+                last.get("server_updated_at").and_then(Value::as_str),
+                last.get("id").and_then(Value::as_str),
+            ) else {
+                break;
+            };
+            catch_since = Some(ts.to_string());
+            catch_after = Some(id.to_string());
+        }
     }
     if skipped > 0 {
         lock(store).save_setting(&format!("{SKIPPED_PREFIX}{}", table.name), &true)?;

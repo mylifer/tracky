@@ -21,6 +21,8 @@ export type TodayData = {
   meetings: CalendarMeeting[];
   week: Report | null;
   unassigned: Unassigned | null;
+  /** Gözden geçir sayfasında gösterilen gerçek ilişkili boşluk süresi (saniye). */
+  reviewSeconds: number;
   pending: string[];
   suggestions: Suggestions | null;
   budgets: Budgets | null;

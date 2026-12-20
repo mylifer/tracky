@@ -83,7 +83,8 @@ function foldTr_(v) {
 
 function columns_(sheet, map) {
   const last = Math.max(sheet.getLastColumn(), 1);
-  const headers = sheet.getRange(HEADER_ROW, 1, 1, last).getValues()[0].map(foldTr_);
+  const rawHeaders = sheet.getRange(HEADER_ROW, 1, 1, last).getValues()[0];
+  const headers = rawHeaders.map(foldTr_);
   const custom = (key) => (map && typeof map[key] === "string" && map[key].trim() ? map[key].trim() : null);
   const find = (key, name, pred, optional) => {
     const c = custom(key);
@@ -97,7 +98,7 @@ function columns_(sheet, map) {
     if (i < 0 && !optional) throw new Error('Başlık satırında "' + name + '" sütunu bulunamadı');
     return i < 0 ? null : i + 1;
   };
-  return {
+  const cols = {
     last: last,
     date: find("date", "Date", (h) => h === "date" || h === "tarih" || h.startsWith("tarih")),
     day: find("day", "Day", (h) => h === "day" || h === "gun", true),
@@ -113,6 +114,15 @@ function columns_(sheet, map) {
     party: find("party", "Parties", (h) => h.startsWith("part") || h === "taraf" || h === "musteri" || h === "client"),
     division: find("division", "Division", (h) => h.includes("division") || h === "project" || h === "proje" || h.includes("birim")),
   };
+  const seen = new Set();
+  for (const col of [cols.date, cols.day, cols.consultant, cols.start, cols.hours, cols.kind, cols.details, cols.party, cols.division]) {
+    if (col == null) continue;
+    if (seen.has(col)) {
+      throw new Error('İki farklı alan aynı sütuna ("' + String(rawHeaders[col - 1]).trim() + '") eşlenemez');
+    }
+    seen.add(col);
+  }
+  return cols;
 }
 
 /** Hücre değeri → "yyyy-MM-dd" (tarih değilse null). */
@@ -355,7 +365,7 @@ function read_(v, d, r, cols, tz) {
  */
 function same_(a, b) {
   const t = (s) => String(s == null ? "" : s).trim();
-  const who = (s) => t(s).toLowerCase();
+  const who = (s) => foldTr_(t(s));
   const minute = (s) => (s ? String(s).slice(0, 5) : null);
   const hours = a.hours == null || b.hours == null ? a.hours == b.hours : Math.abs(a.hours - b.hours) < 1e-6;
   return (
@@ -365,7 +375,7 @@ function same_(a, b) {
     t(a.kind) === t(b.kind) &&
     t(a.details) === t(b.details) &&
     t(a.party) === t(b.party) &&
-    t(a.division).toLowerCase() === t(b.division).toLowerCase() &&
+    foldTr_(t(a.division)) === foldTr_(t(b.division)) &&
     (!who(a.consultant) || !who(b.consultant) || who(a.consultant) === who(b.consultant))
   );
 }

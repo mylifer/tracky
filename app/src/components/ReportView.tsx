@@ -38,6 +38,7 @@ import { Button } from "./ui/button";
 const AppTimeline = lazy(() => import("./AppTimeline"));
 import MiniCalendar from "./MiniCalendar";
 import { startedBefore } from "../lib/insights";
+import { fetchReviewGapSeconds } from "../pages/review/gaps";
 const MonthCalendar = lazy(() => import("./MonthCalendar"));
 const DaySheet = lazy(() => import("./DaySheet"));
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
@@ -195,8 +196,8 @@ export default function ReportView(p: Props) {
         setSheetOf(null);
       },
     );
-    api.unassigned(p.start, days).then(
-      (u) => current() && setReviewOf({ key, seconds: u.totalSeconds, idle: u.idleSeconds }),
+    fetchReviewGapSeconds(p.start, days).then(
+      (seconds) => current() && setReviewOf({ key, seconds, idle: 0 }),
       () => current() && setReviewOf(null),
     );
   }, [p.start, p.mode, days, timeline, device]);

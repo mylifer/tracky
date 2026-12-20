@@ -1,7 +1,16 @@
-import { formatTime, isoDate, parseIsoDate, today } from "../../lib/dates";
-import { subtract } from "../../lib/plan";
+import { addDays, formatTime, isoDate, parseIsoDate, today } from "../../lib/dates";
+import { planApplies, planSince, subtract } from "../../lib/plan";
 import { UNASSIGNED_MIN } from "../../lib/timesheet";
-import { NO_PROJECT, type PlanBlock, type Tag, type WindowSpan, type WorkBlock } from "../../api";
+import {
+  api,
+  NO_PROJECT,
+  type PlanBlock,
+  type Report,
+  type Tag,
+  type Unassigned,
+  type WindowSpan,
+  type WorkBlock,
+} from "../../api";
 
 /** Bir boşluğun içinde kullanılan uygulama/site özeti. */
 export type GapApp = {
@@ -64,6 +73,21 @@ const NEIGHBOR_MAX_MS = 60 * 60_000;
 /** Anlamlı boşluk alt sınırı (15 dk): kısa geçiş gürültüleri elenir. */
 const MIN_GAP_SECONDS = UNASSIGNED_MIN;
 
+/** Gece yarısını aşan `[start, end)` aralığını yerel gün sınırlarında dilimlere ayırır (DST güvenli). */
+function splitByLocalDay(start: number, end: number): { day: string; start: number; end: number }[] {
+  const out: { day: string; start: number; end: number }[] = [];
+  let cur = start;
+  while (cur < end) {
+    const d = new Date(cur);
+    const nextMidnight = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
+    const sliceEnd = nextMidnight > cur ? Math.min(end, nextMidnight) : end;
+    out.push({ day: isoDate(d), start: cur, end: sliceEnd });
+    if (sliceEnd <= cur) break;
+    cur = sliceEnd;
+  }
+  return out;
+}
+
 /**
  * Rapor pencereleri, çalışma blokları ve onaylı plan bloklarından gün bazlı dikey zaman şeridi
  * ile yalnızca **planla kaplanmamış, anlamlı (≥ 15 dk) ve bir projeyle ilişki kurulabilen**
@@ -84,59 +108,30 @@ export function buildDayReviews(
 
   // 1. Onaylı plan blokları: gün şeridinde birinci kaynak ve boşluklardan düşülecek kaplama.
   for (const pb of planBlocks) {
-    const s = +new Date(pb.start);
-    const e = +new Date(pb.end);
-    if (!(e > s)) continue;
-    const day = isoDate(new Date(s));
-    if (pb.projectId) {
-      const list = plannedIntervalsByDay.get(day);
-      if (list) list.push({ start: s, end: e });
-      else plannedIntervalsByDay.set(day, [{ start: s, end: e }]);
-    }
-    if (!pb.projectId || pb.projectId === NO_PROJECT) continue;
-    const project = tags.get(pb.projectId);
-    if (!project) continue;
-    daySet.add(day);
-    const secs = Math.round((e - s) / 1000);
-    const note = pb.note.trim();
-    const tooltip = `${formatTime(new Date(s))}–${formatTime(new Date(e))} · ${project.name}${note ? ` (${note})` : ""}`;
-    const tb: TimelineBlock = {
-      id: `plan:${pb.id}`,
-      start: s,
-      end: e,
-      seconds: secs,
-      project,
-      apps: note ? [note] : [],
-      tooltip,
-    };
-    const list = assignedByDay.get(day);
-    if (list) list.push(tb);
-    else assignedByDay.set(day, [tb]);
-  }
-
-  // 2. Ham atanmış çalışma blokları (plan bloğuyla çakışmayanlar — eski günler veya plansız günler).
-  for (const b of blocks) {
-    if (!b.projectId || b.projectId === NO_PROJECT) continue;
-    const project = tags.get(b.projectId);
-    if (!project) continue;
-    const s = +new Date(b.start);
-    const e = +new Date(b.end);
-    if (!(e > s)) continue;
-    const day = isoDate(new Date(s));
-    const cut = plannedIntervalsByDay.get(day) ?? [];
-    const pieces = cut.length > 0 ? subtract(s, e, cut) : ([[s, e]] as [number, number][]);
-    for (const [ps, pe] of pieces) {
-      if (pe - ps < 60_000) continue;
+    const rawS = +new Date(pb.start);
+    const rawE = +new Date(pb.end);
+    if (!(rawE > rawS)) continue;
+    for (const { day, start: s, end: e } of splitByLocalDay(rawS, rawE)) {
+      if (!planApplies(parseIsoDate(day))) continue;
+      if (pb.projectId) {
+        const list = plannedIntervalsByDay.get(day);
+        if (list) list.push({ start: s, end: e });
+        else plannedIntervalsByDay.set(day, [{ start: s, end: e }]);
+      }
+      if (!pb.projectId || pb.projectId === NO_PROJECT) continue;
+      const project = tags.get(pb.projectId);
+      if (!project) continue;
       daySet.add(day);
-      const apps = b.topApps.slice(0, 3).map((a) => a.appName);
-      const tooltip = `${formatTime(new Date(ps))}–${formatTime(new Date(pe))} · ${project.name}${apps.length ? ` (${apps.join(", ")})` : ""}`;
+      const secs = Math.round((e - s) / 1000);
+      const note = pb.note.trim();
+      const tooltip = `${formatTime(new Date(s))}–${formatTime(new Date(e))} · ${project.name}${note ? ` (${note})` : ""}`;
       const tb: TimelineBlock = {
-        id: `work:${ps}-${pe}`,
-        start: ps,
-        end: pe,
-        seconds: Math.round((pe - ps) / 1000),
+        id: `plan:${pb.id}:${day}`,
+        start: s,
+        end: e,
+        seconds: secs,
         project,
-        apps,
+        apps: note ? [note] : [],
         tooltip,
       };
       const list = assignedByDay.get(day);
@@ -145,23 +140,56 @@ export function buildDayReviews(
     }
   }
 
+  // 2. Ham atanmış çalışma blokları (plan bloğuyla çakışmayanlar — eski günler veya plansız günler).
+  for (const b of blocks) {
+    if (!b.projectId || b.projectId === NO_PROJECT) continue;
+    const project = tags.get(b.projectId);
+    if (!project) continue;
+    const rawS = +new Date(b.start);
+    const rawE = +new Date(b.end);
+    if (!(rawE > rawS)) continue;
+    for (const { day, start: s, end: e } of splitByLocalDay(rawS, rawE)) {
+      const cut = plannedIntervalsByDay.get(day) ?? [];
+      const pieces = cut.length > 0 ? subtract(s, e, cut) : ([[s, e]] as [number, number][]);
+      for (const [ps, pe] of pieces) {
+        if (pe - ps < 60_000) continue;
+        daySet.add(day);
+        const apps = b.topApps.slice(0, 3).map((a) => a.appName);
+        const tooltip = `${formatTime(new Date(ps))}–${formatTime(new Date(pe))} · ${project.name}${apps.length ? ` (${apps.join(", ")})` : ""}`;
+        const tb: TimelineBlock = {
+          id: `work:${ps}-${pe}`,
+          start: ps,
+          end: pe,
+          seconds: Math.round((pe - ps) / 1000),
+          project,
+          apps,
+          tooltip,
+        };
+        const list = assignedByDay.get(day);
+        if (list) list.push(tb);
+        else assignedByDay.set(day, [tb]);
+      }
+    }
+  }
+
   // 3. Atanmamış pencereler — plan bloklarıyla kaplanmış kısımlar çıkarılır!
   for (const w of windows) {
     if (w.projectId) continue;
     const key = w.domain ? `site:${w.domain}` : `app:${w.appId}`;
     if (ignoredKeys.has(key)) continue;
-    const s = +new Date(w.start);
-    const e = +new Date(w.end);
-    if (!(e > s)) continue;
-    const day = isoDate(new Date(s));
-    const cut = plannedIntervalsByDay.get(day) ?? [];
-    const pieces = cut.length > 0 ? subtract(s, e, cut) : ([[s, e]] as [number, number][]);
-    for (const [ps, pe] of pieces) {
-      if (pe <= ps) continue;
-      daySet.add(day);
-      const list = unassignedByDay.get(day);
-      if (list) list.push({ start: ps, end: pe, w });
-      else unassignedByDay.set(day, [{ start: ps, end: pe, w }]);
+    const rawS = +new Date(w.start);
+    const rawE = +new Date(w.end);
+    if (!(rawE > rawS)) continue;
+    for (const { day, start: s, end: e } of splitByLocalDay(rawS, rawE)) {
+      const cut = plannedIntervalsByDay.get(day) ?? [];
+      const pieces = cut.length > 0 ? subtract(s, e, cut) : ([[s, e]] as [number, number][]);
+      for (const [ps, pe] of pieces) {
+        if (pe <= ps) continue;
+        daySet.add(day);
+        const list = unassignedByDay.get(day);
+        if (list) list.push({ start: ps, end: pe, w });
+        else unassignedByDay.set(day, [{ start: ps, end: pe, w }]);
+      }
     }
   }
 
@@ -339,4 +367,49 @@ export function buildDayReviews(
       unassignedSeconds: unassignedSecs,
     };
   });
+}
+
+/**
+ * Gözden geçir sayfasında gerçekten gösterilen (≥ 15 dk, planla kaplanmamış, aktif bir projeyle
+ * ilişkili) toplam boşluk süresi (saniye). Kenar çubuğu rozeti, Bugün → Sırada ve Rapor → Özet
+ * kartı bu hesabı paylaşır; Gözden geçir temizken hiçbir yerde yanıltıcı uyarı çıkmaz.
+ */
+export function reviewGapSeconds(
+  report: Report,
+  planBlocks: PlanBlock[],
+  unassigned: Unassigned | null,
+  ignored: string[],
+  activeTags?: Tag[],
+): number {
+  const sourceTags = activeTags ?? report.tags;
+  if (!sourceTags.some((t) => t.kind === "project" && !t.archived)) return 0;
+  const tagMap = new Map(report.tags.map((t) => [t.id, t]));
+  const likelyByKey = new Map(
+    (unassigned?.groups ?? []).flatMap((g) => (g.likelyProject ? ([[g.key, g.likelyProject]] as const) : [])),
+  );
+  const days = buildDayReviews(report.windows, report.work.blocks, tagMap, new Set(ignored), planBlocks, likelyByKey);
+  const secs = days.reduce((sum, d) => sum + d.unassignedSeconds, 0);
+  return secs >= UNASSIGNED_MIN ? secs : 0;
+}
+
+/** Yalnızca Gün planının geçerli olduğu (`planSince()` ve sonrası) aralık için plan bloklarını getirir. */
+export function fetchPlanForRange(startDate: Date, days: number): Promise<PlanBlock[]> {
+  const endDate = addDays(startDate, days);
+  const since = planSince();
+  if (+endDate <= since) return Promise.resolve([]);
+  const clampedStart = +startDate < since ? new Date(since) : startDate;
+  return api.getPlan(clampedStart.toISOString(), endDate.toISOString()).catch(() => []);
+}
+
+/** Verilen dönem için Gözden geçir'de gösterilecek gerçek boşluk süresini (saniye) getirir. */
+export async function fetchReviewGapSeconds(start: string, days: number): Promise<number> {
+  const startDate = parseIsoDate(start);
+  const [report, planBlocks, unassigned, ignored, tax] = await Promise.all([
+    api.report(start, days, true),
+    fetchPlanForRange(startDate, days),
+    api.unassigned(start, days).catch(() => null),
+    api.ignoredUnassigned().catch(() => [] as string[]),
+    api.taxonomy().catch(() => null),
+  ]);
+  return reviewGapSeconds(report, planBlocks, unassigned, ignored, tax?.tags);
 }

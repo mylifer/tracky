@@ -123,13 +123,9 @@ export default function Summary({
             {(f.switchesPerHourX10 / 10).toLocaleString("tr-TR")} uygulama geçişi/sa
           </div>
           {report.idleSeconds > 0 && (
-            <button
-              className="text-left text-[11px] text-muted-foreground hover:text-foreground"
-              title="Projeye atarsan çalışma süresine eklenir."
-              onClick={onReview}
-            >
-              Bilgisayardan uzakta: {formatDuration(report.idleSeconds)} →
-            </button>
+            <div className="text-[11px] text-muted-foreground">
+              Bilgisayardan uzakta: {formatDuration(report.idleSeconds)}
+            </div>
           )}
         </CardContent>
       </Card>
@@ -179,7 +175,7 @@ export function GoalRing({ ratio, target }: { ratio: number; target: number }) {
 /** Projeye düşmeyen süre varsa: ne kadar olduğu ve gözden geçirme kısayolu. */
 function UnassignedCard({
   seconds,
-  idle,
+  idle: _idle,
   hasProjects,
   onReview,
 }: {
@@ -189,8 +185,8 @@ function UnassignedCard({
   onReview: () => void;
 }) {
   // Proje kullanılmıyorsa her süre atanmamıştır; uyarı gürültü olur. Süre Gözden geçir'in
-  // önerdiğidir: kısa parçalar zaten sayılmaz.
-  if (!hasProjects || seconds + idle <= 0) return null;
+  // önerdiğidir: kısa parçalar ve boşta süre zaten sayılmaz.
+  if (!hasProjects || seconds <= 0) return null;
   return (
     <button
       onClick={onReview}
@@ -200,14 +196,8 @@ function UnassignedCard({
         <Inbox className="size-4" />
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block text-xs font-semibold">
-          {seconds > 0
-            ? `${formatDuration(seconds)} projeye atanmamış`
-            : `${formatDuration(idle)} boşta süre atanmamış`}
-        </span>
-        <span className="block text-[11px] text-muted-foreground">
-          {seconds > 0 && idle > 0 ? `ve ${formatDuration(idle)} boşta · ` : ""}Gözden geçir
-        </span>
+        <span className="block text-xs font-semibold">{formatDuration(seconds)} projeye atanmamış</span>
+        <span className="block text-[11px] text-muted-foreground">Gözden geçir</span>
       </span>
       <ChevronRight className="size-4 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
     </button>

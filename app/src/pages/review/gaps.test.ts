@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { NO_PROJECT, type PlanBlock, type Tag, type WindowSpan, type WorkBlock } from "../../api";
-import { buildDayReviews } from "./gaps";
+import { NO_PROJECT, type PlanBlock, type Report, type Tag, type WindowSpan, type WorkBlock } from "../../api";
+import { buildDayReviews, reviewGapSeconds } from "./gaps";
 
 const tag = (id: string, name: string): Tag => ({ id, kind: "project", name, color: 1 });
 
@@ -96,5 +96,50 @@ describe("buildDayReviews", () => {
     expect(days[0].gaps).toHaveLength(1);
     expect(days[0].gaps[0].seconds).toBe(30 * 60);
     expect(days[0].gaps[0].likely).toBe("p1");
+  });
+
+  it("splits midnight-crossing plan blocks and windows cleanly across local days and aligns reviewGapSeconds", () => {
+    const p1 = tag("p1", "Trumore");
+    const tags = new Map([["p1", p1]]);
+    // Plan bloğu 23:30–00:30 gece yarısını aşıyor; ham pencere ise 23:30–01:00 sürüyor.
+    // Day 2'deki [00:00..00:30] kısmı plan bloğunca düşülmeli, yalnızca [00:30..01:00] (30 dk) boşluk kalmalı!
+    const windows = [win("2026-12-17T23:30:00+01:00", "2026-12-18T01:00:00+01:00", "VSCode", "Kod")];
+    const pbs = [plan("pb-mid", "2026-12-17T23:30:00+01:00", "2026-12-18T00:30:00+01:00", "p1")];
+    const days = buildDayReviews(windows, [], tags, new Set(), pbs);
+    expect(days).toHaveLength(2);
+    expect(days[0].gaps).toHaveLength(0);
+    expect(days[1].gaps).toHaveLength(1);
+    expect(days[1].gaps[0].seconds).toBe(30 * 60);
+
+    // reviewGapSeconds aktif proje varken aynı 30 dk'yı döner, tüm projeler arşivliyken 0 döner.
+    const fakeReport = {
+      from: null,
+      to: null,
+      totalSeconds: 5400,
+      categories: [],
+      projects: [],
+      apps: [],
+      days: [],
+      timeline: [],
+      windows,
+      tags: [p1],
+      work: { blocks: [], breakSeconds: 0, focusSeconds: 0, switchesPerHourX10: 0 },
+      idleSeconds: 3600,
+      idle: [],
+      devices: [],
+    } as unknown as Report;
+    expect(reviewGapSeconds(fakeReport, pbs, null, [], [p1])).toBe(30 * 60);
+    expect(reviewGapSeconds(fakeReport, pbs, null, [], [{ ...p1, archived: true }])).toBe(0);
+
+    // 1 Kasım 2026 öncesi (planSince öncesi) günlerde plan blokları uygulanmaz.
+    const octDays = buildDayReviews(
+      [win("2026-10-15T09:00:00+03:00", "2026-10-15T10:00:00+03:00", "VSCode", "Kod")],
+      [],
+      tags,
+      new Set(),
+      [plan("pb-oct", "2026-10-15T09:00:00+03:00", "2026-10-15T10:00:00+03:00", "p1")],
+    );
+    expect(octDays).toHaveLength(1);
+    expect(octDays[0].assignedBlocks).toHaveLength(0);
   });
 });

@@ -14,6 +14,7 @@ import { useLatest } from "../lib/latest";
 import { useAnimatedNumber } from "../lib/motion";
 import { tagColor, tagMap } from "../lib/tags";
 import { useTauriEvent } from "../lib/useTauriEvent";
+import { reviewGapSeconds } from "./review/gaps";
 import { Queue } from "./today/Queue";
 import { Label, type TodayData as Data, type TodayProps as Props } from "./today/shared";
 import { AppsAndSites, Projects, Ribbon } from "./today/TodayDetails";
@@ -42,6 +43,9 @@ export default function Today({ tracking, onTogglePause, onOpenDay, onReview, on
     yesterdayCut.setHours(now.getHours(), now.getMinutes(), now.getSeconds(), now.getMilliseconds());
     const until = yesterdayCut.toISOString();
     const soft = <T,>(p: Promise<T>) => p.catch(() => null);
+    const dayStartDate = parseIsoDate(day);
+    const dayStartIso = dayStartDate.toISOString();
+    const dayEndIso = addDays(dayStartDate, 1).toISOString();
     try {
       const [
         report,
@@ -50,6 +54,8 @@ export default function Today({ tracking, onTogglePause, onOpenDay, onReview, on
         meetings,
         week,
         unassigned,
+        planBlocks,
+        ignored,
         pending,
         suggestions,
         budgets,
@@ -64,6 +70,8 @@ export default function Today({ tracking, onTogglePause, onOpenDay, onReview, on
         soft(api.meetings(day, 1)),
         soft(api.report(isoDate(startOfWeek(today())), 7, false)),
         soft(api.unassigned(day, 1)),
+        soft(api.getPlan(dayStartIso, dayEndIso)),
+        soft(api.ignoredUnassigned()),
         soft(api.pendingTimesheetDays()),
         soft(api.suggestions()),
         soft(api.budgets()),
@@ -72,6 +80,7 @@ export default function Today({ tracking, onTogglePause, onOpenDay, onReview, on
         soft(api.trends(8)),
       ]);
       if (!current()) return;
+      const reviewSeconds = reviewGapSeconds(report, planBlocks ?? [], unassigned, ignored ?? [], taxonomy?.tags);
       setData({
         report,
         yesterday: prev,
@@ -79,6 +88,7 @@ export default function Today({ tracking, onTogglePause, onOpenDay, onReview, on
         meetings: meetings ?? [],
         week,
         unassigned,
+        reviewSeconds,
         pending: pending ?? [],
         suggestions,
         budgets,

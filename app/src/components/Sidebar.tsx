@@ -21,7 +21,7 @@ import { isoDate, formatTime, parseIsoDate, startOfWeek, today } from "../lib/da
 import { useChanged } from "../lib/feedback";
 import { useLatest } from "../lib/latest";
 import { useTauriEvent } from "../lib/useTauriEvent";
-import { UNASSIGNED_MIN } from "../lib/timesheet";
+import { fetchReviewGapSeconds } from "../pages/review/gaps";
 import { cn } from "../lib/utils";
 import type { Mode, View } from "../lib/views";
 import { Button } from "./ui/button";
@@ -87,13 +87,8 @@ export function useSidebarBadges(_view: View): SidebarBadges {
       (s) => current() && onSuggestions(s),
       () => {},
     );
-    Promise.all([api.unassigned(isoDate(startOfWeek(today())), 7), api.taxonomy()]).then(
-      ([u, tax]) => {
-        if (!current()) return;
-        const hasProjects = tax.tags.some((t) => t.kind === "project" && !t.archived);
-        const secs = u.totalSeconds;
-        setUnassigned(hasProjects && secs >= UNASSIGNED_MIN ? secs : 0);
-      },
+    fetchReviewGapSeconds(isoDate(startOfWeek(today())), 7).then(
+      (secs) => current() && setUnassigned(secs),
       () => {},
     );
     api.pendingTimesheetDays().then(

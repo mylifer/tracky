@@ -207,6 +207,7 @@ function TimesheetEditor({
     <label className="flex min-w-0 flex-1 flex-col gap-1 text-[11px] text-muted-foreground">
       {label}
       <Input
+        key={`${sheet.id}:${label}:${value}`}
         className="h-8 text-sm text-foreground"
         defaultValue={value}
         placeholder={placeholder}
@@ -276,6 +277,7 @@ function TimesheetEditor({
                     <span className="truncate">{p?.name ?? "Silinmiş proje"}</span>
                   </span>
                   <Input
+                    key={`${sheet.id}:${m.projectId}:div:${m.division}`}
                     className="h-7 text-xs"
                     list={`birimler-${sheet.id}`}
                     placeholder={p?.name ?? "Birim"}
@@ -288,6 +290,7 @@ function TimesheetEditor({
                     aria-label={`${p?.name ?? "Proje"} birimi`}
                   />
                   <Input
+                    key={`${sheet.id}:${m.projectId}:party:${m.party ?? ""}`}
                     className="h-7 text-xs"
                     placeholder={sheet.defaultParty || "Taraf"}
                     defaultValue={m.party ?? ""}
@@ -309,6 +312,7 @@ function TimesheetEditor({
                     <X className="size-3.5" />
                   </button>
                   <Input
+                    key={`${sheet.id}:${m.projectId}:details:${m.defaultDetails ?? ""}`}
                     className="col-span-2 col-start-2 h-7 text-xs"
                     placeholder="Hazır açıklama (isteğe bağlı)"
                     defaultValue={m.defaultDetails ?? ""}
@@ -460,6 +464,7 @@ function ColumnMapSetting({
               <label key={f.key} className="space-y-0.5 text-[11px] text-muted-foreground">
                 <span className="block">{f.label}</span>
                 <Input
+                  key={`${sheet.id}:col:${f.key}:${current[f.key] ?? ""}`}
                   className="h-7 text-xs"
                   placeholder={f.placeholder}
                   defaultValue={current[f.key] ?? ""}
