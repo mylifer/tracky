@@ -136,13 +136,14 @@ pub struct TimesheetContext {
     classifier: Classifier,
     names: HashMap<String, String>,
     assigned: HashMap<String, Option<String>>,
+    hints: timesheet::RowHints,
 }
 
 impl TimesheetContext {
     /// Kaydedilmiş satırlar düşülmeden önerilenler (açıklamanın otomatik gelip gelmediğini
     /// anlamak için).
     pub fn proposals(&self, sheet: &Timesheet, pieces: &[Piece]) -> Vec<TimesheetEntry> {
-        timesheet::propose(pieces, &self.names, sheet, &HashMap::new())
+        timesheet::propose_with(pieces, &self.names, sheet, &HashMap::new(), &self.hints)
     }
 
     pub fn classifier(&self) -> &Classifier {
@@ -478,9 +479,24 @@ impl Store {
         }))
     }
 
-    /// Zaman çizelgesi hesabının ortak girdileri (ayarlar, sınıflandırma, toplantı atamaları).
+    /// Zaman çizelgesi hesabının ortak girdileri (ayarlar, sınıflandırma, toplantı atamaları,
+    /// birim/taraf öğrenme geçmişi).
     pub fn timesheet_context(&self) -> Result<TimesheetContext> {
         let tags = self.tags()?;
+        let mut own_domains = HashSet::new();
+        if let Ok(Some(serde_json::Value::Array(sources))) =
+            self.setting::<serde_json::Value>("calendar_sources")
+        {
+            for src in sources {
+                if let Some(email) = src.get("email").and_then(|v| v.as_str())
+                    && let Some(d) = crate::meeting_suggest::domain_of(email)
+                    && !crate::meeting_suggest::is_public_domain(&d)
+                {
+                    own_domains.insert(d);
+                }
+            }
+        }
+        let history = self.historical_timesheet_rows()?;
         Ok(TimesheetContext {
             classifier: Classifier::new(&tags, &self.rules()?),
             names: tags
@@ -490,7 +506,52 @@ impl Store {
                 .collect(),
             config: self.timesheet_config()?,
             assigned: self.meeting_assignments()?,
+            hints: timesheet::RowHints {
+                own_domains,
+                own_teams_tenant: None,
+                history,
+            },
         })
+    }
+
+    fn historical_timesheet_rows(&self) -> Result<Vec<timesheet::HistoricalRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT date, exported_at IS NOT NULL, project_id, kind, details, party, division
+             FROM timesheet_entries
+             WHERE deleted_at IS NULL AND dismissed_at IS NULL AND TRIM(details) != ''
+             ORDER BY date DESC, start DESC
+             LIMIT 2000",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, bool>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (date, exported, project_id, kind, details, party, division) = row?;
+            if let (Ok(date), Some(kind)) = (
+                NaiveDate::parse_from_str(&date, "%Y-%m-%d"),
+                parse_kind(&kind),
+            ) {
+                out.push(timesheet::HistoricalRow {
+                    date,
+                    exported,
+                    project_id,
+                    kind,
+                    details,
+                    party,
+                    division,
+                });
+            }
+        }
+        Ok(out)
     }
 
     /// Toplantıların katılımı ([`crate::attendance`]; aynı sırayla): görüşmeler, o sıradaki iş ve
@@ -706,7 +767,7 @@ impl Store {
             }
         }
         let live = timesheet::without_legacy(
-            &timesheet::propose(pieces, &ctx.names, sheet, &covered),
+            &timesheet::propose_with(pieces, &ctx.names, sheet, &covered, &ctx.hints),
             &legacy,
         );
         let mut rows = Vec::new();

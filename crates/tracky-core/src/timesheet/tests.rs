@@ -1023,3 +1023,212 @@ fn merge_preserves_manual_entry_hours_when_combined_with_tracked() {
     let merged = merge(&[tracked, manual]).unwrap();
     assert!((merged.hours - 3.0).abs() < 1e-6, "hours={}", merged.hours);
 }
+
+#[test]
+fn infers_division_and_party_from_history_sync_cue_attendees_and_tenant() {
+    let sheet = Timesheet {
+        id: "toya".into(),
+        company: "Toya".into(),
+        consultant: "Kaan".into(),
+        default_party: "AKSU".into(),
+        projects: vec![mapping("tru", "")],
+        divisions: vec![
+            "Tulpara".into(),
+            "Int.Work.Sync.".into(),
+            "Tulpara G2DE".into(),
+        ],
+        parties: vec!["AKSU".into(), "Toya".into()],
+        ..Timesheet::default()
+    };
+    let names = HashMap::from([("tru".to_string(), "Tulpara".to_string())]);
+    let base_day = t(0).with_timezone(&Local).date_naive();
+    let hist =
+        |days_ago: i64, kind: EntryKind, details: &str, party: &str, div: &str| HistoricalRow {
+            date: base_day - chrono::Days::new(days_ago as u64),
+            exported: true,
+            project_id: "tru".into(),
+            kind,
+            details: details.into(),
+            party: party.into(),
+            division: div.into(),
+        };
+    let hints = RowHints {
+        own_domains: HashSet::from(["aksu.com.tr".to_string()]),
+        own_teams_tenant: Some("21153b22-45af-4555-86ec-970d90330992".into()),
+        history: vec![
+            // 4 hafta boyunca Int.Work.Sync., geçen hafta yanlışlıkla varsayılan Tulpara kalmış.
+            hist(
+                28,
+                EntryKind::Online,
+                "Fri Plan check & Weekly delivery plan",
+                "AKSU",
+                "Int.Work.Sync.",
+            ),
+            hist(
+                21,
+                EntryKind::F2F,
+                "Fri Plan check & Weekly delivery plan",
+                "AKSU",
+                "Int.Work.Sync.",
+            ),
+            hist(
+                14,
+                EntryKind::Online,
+                "Fri Plan check & Weekly delivery plan",
+                "AKSU",
+                "Int.Work.Sync.",
+            ),
+            hist(
+                7,
+                EntryKind::F2F,
+                "Fri Plan check & Weekly delivery plan",
+                "AKSU",
+                "Tulpara",
+            ),
+            // Daha eski varsayılan AKSU kaydından sonra kullanıcı bir kez Toya olarak düzeltmiş.
+            hist(
+                10,
+                EntryKind::Online,
+                "Recurring Product Sync",
+                "AKSU",
+                "Tulpara",
+            ),
+            hist(
+                3,
+                EntryKind::Online,
+                "Recurring Product Sync",
+                "Toya",
+                "Tulpara",
+            ),
+        ],
+    };
+
+    let m_attendees = Meeting {
+        uid: "dk".into(),
+        start: t(60),
+        end: t(90),
+        subject: "SD App // Dosya Kasa".into(),
+        online: true,
+        attendees: vec!["ksoylu@aksu.com.tr".into(), "urun@toya.com.tr".into()],
+        ..Meeting::default()
+    };
+    let m_tenant = Meeting {
+        uid: "ext".into(),
+        start: t(90),
+        end: t(120),
+        subject: "Yeni Mimari Toplantısı".into(),
+        online: true,
+        teams_tenant_id: Some("1414d006-f666-432a-af47-ee47eca66d66".into()),
+        external_tenant: true,
+        ..Meeting::default()
+    };
+    let m_fri = Meeting {
+        uid: "fri".into(),
+        start: t(120),
+        end: t(180),
+        subject: "Fri Plan check & Weekly delivery plan".into(),
+        online: true,
+        ..Meeting::default()
+    };
+    let m_int = Meeting {
+        uid: "int".into(),
+        start: t(180),
+        end: t(210),
+        subject: "Internal Sync: Onboarding".into(),
+        online: true,
+        ..Meeting::default()
+    };
+    let m_rec = Meeting {
+        uid: "rec".into(),
+        start: t(210),
+        end: t(240),
+        subject: "Recurring Product Sync".into(),
+        online: true,
+        ..Meeting::default()
+    };
+
+    let blocks = [
+        ((t(0), t(60)), "tru".into(), "Recurring Product Sync".into()),
+        ((t(60), t(90)), "tru".into(), "SD App // Dosya Kasa".into()),
+        (
+            (t(90), t(120)),
+            "tru".into(),
+            "Yeni Mimari Toplantısı".into(),
+        ),
+        (
+            (t(120), t(180)),
+            "tru".into(),
+            "Fri Plan check & Weekly delivery plan".into(),
+        ),
+        (
+            (t(180), t(210)),
+            "tru".into(),
+            "Internal Sync: Onboarding".into(),
+        ),
+        (
+            (t(210), t(240)),
+            "tru".into(),
+            "Recurring Product Sync".into(),
+        ),
+    ];
+    let pcs = plan_pieces(&blocks, &[], &[m_attendees, m_tenant, m_fri, m_int, m_rec]);
+    let rows = propose_with(&pcs, &names, &sheet, &HashMap::new(), &hints);
+    let summary: Vec<_> = rows
+        .iter()
+        .map(|r| {
+            (
+                r.kind,
+                r.details.as_str(),
+                r.party.as_str(),
+                r.division.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            // Tek başına Working satırı, aynı adlı Online toplantı geçmişinden Toya almaz.
+            (
+                EntryKind::Working,
+                "Recurring Product Sync",
+                "AKSU",
+                "Tulpara"
+            ),
+            // AKSU dışı @toya.com.tr katılımcısı olan toplantı → Taraf: Toya.
+            (
+                EntryKind::Online,
+                "SD App // Dosya Kasa",
+                "Toya",
+                "Tulpara"
+            ),
+            // Dış Teams tenantId ile açılmış toplantı → Taraf: Toya.
+            (
+                EntryKind::Online,
+                "Yeni Mimari Toplantısı",
+                "Toya",
+                "Tulpara"
+            ),
+            // Geçmişte baskın olarak Int.Work.Sync. girilen seri → Birim: Int.Work.Sync.
+            (
+                EntryKind::Online,
+                "Fri Plan check & Weekly delivery plan",
+                "AKSU",
+                "Int.Work.Sync."
+            ),
+            // Başlığında "Internal Sync" geçen toplantı → Birim: Int.Work.Sync.
+            (
+                EntryKind::Online,
+                "Internal Sync: Onboarding",
+                "AKSU",
+                "Int.Work.Sync."
+            ),
+            // Yakın tarihli Toya düzeltmesi eski varsayılan AKSU kaydını geçer.
+            (
+                EntryKind::Online,
+                "Recurring Product Sync",
+                "Toya",
+                "Tulpara"
+            ),
+        ]
+    );
+}

@@ -96,7 +96,7 @@ const STOPWORDS: &[&str] = &[
     "fwd",
 ];
 
-/// Kişisel e-posta sağlayıcıları: kimin firması olduğunu söylemez.
+/// Kişisel e-posta sağlayıcıları ve takvim sistem adresleri: kimin firması olduğunu söylemez.
 const PUBLIC_DOMAINS: &[&str] = &[
     "gmail.com",
     "googlemail.com",
@@ -117,7 +117,13 @@ const PUBLIC_DOMAINS: &[&str] = &[
     "aol.com",
     "gmx.com",
     "gmx.de",
+    "calendar.google.com",
+    "thread.v2",
 ];
+
+pub(crate) fn is_public_domain(domain: &str) -> bool {
+    PUBLIC_DOMAINS.contains(&domain)
+}
 
 /// Önerilen proje ve kısa gerekçe ("katılımcılar @acme.com").
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -176,7 +182,7 @@ pub struct MeetingSuggester {
 }
 
 /// `firma.com.tr`, `eu.firma.com` → kayıtlı alan adı (`firma.com.tr`, `firma.com`).
-fn domain_of(email: &str) -> Option<String> {
+pub(crate) fn domain_of(email: &str) -> Option<String> {
     let host = email.rsplit_once('@')?.1.trim_end_matches('.');
     let labels: Vec<&str> = host.split('.').filter(|l| !l.is_empty()).collect();
     if labels.len() < 2 {
