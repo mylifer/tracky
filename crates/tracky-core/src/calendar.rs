@@ -46,6 +46,8 @@ const ONLINE_MARKERS: &[&str] = &[
 pub struct Calendar {
     events: Vec<Event>,
     zones: HashMap<String, Zone>,
+    /// Takvimdeki çevrim içi toplantılarda en sık geçen Microsoft Teams kiracı kimliği (küçük harf UUID).
+    own_tenant_id: Option<String>,
 }
 
 /// Saati bilinen bir an: UTC, belirli bir saat dilimi ya da (dilimsiz) yerel.
@@ -91,6 +93,8 @@ struct Event {
     attendees: Vec<String>,
     attendee_status: HashMap<String, String>,
     tentative: bool,
+    /// Davet metninden veya bağlantıdan çıkarılan Microsoft Teams kiracı kimliği (`tenantId` / `Tid`).
+    teams_tenant_id: Option<String>,
     /// Davet metninden gündem ([`agenda::agenda`]); yoksa boş.
     agenda: String,
 }
@@ -416,7 +420,13 @@ impl Calendar {
                 }
             }
         }
+        cal.own_tenant_id = compute_own_tenant(&cal.events);
         cal
+    }
+
+    /// Takvimdeki serilerde baskın olan Microsoft Teams kiracı kimliği (kullanıcının kendi kurumu).
+    pub fn own_tenant_id(&self) -> Option<&str> {
+        self.own_tenant_id.as_deref()
     }
 
     /// Etkinlik sayısı (tekrarlar açılmadan).
@@ -459,6 +469,11 @@ impl Calendar {
                 attendee_status: e.attendee_status.clone(),
                 tentative: e.tentative,
                 calendar_project_id: None,
+                teams_tenant_id: e.teams_tenant_id.clone(),
+                external_tenant: match (&self.own_tenant_id, &e.teams_tenant_id) {
+                    (Some(own), Some(tid)) => own != tid,
+                    _ => false,
+                },
                 agenda: e.agenda.clone(),
             };
             match seen.get(e.uid.as_str()) {
@@ -505,6 +520,11 @@ impl Calendar {
                     attendee_status: e.attendee_status.clone(),
                     tentative: e.tentative,
                     calendar_project_id: None,
+                    teams_tenant_id: e.teams_tenant_id.clone(),
+                    external_tenant: match (&self.own_tenant_id, &e.teams_tenant_id) {
+                        (Some(own), Some(tid)) => own != tid,
+                        _ => false,
+                    },
                     agenda: e.agenda.clone(),
                 });
             }
@@ -760,7 +780,12 @@ impl Event {
             "URL" => self.mark_online(value),
             "X-MICROSOFT-SKYPETEAMSMEETINGURL"
             | "X-MICROSOFT-ONLINEMEETINGCONFLINK"
-            | "X-GOOGLE-CONFERENCE" => self.online |= !value.trim().is_empty(),
+            | "X-GOOGLE-CONFERENCE" => {
+                self.online |= !value.trim().is_empty();
+                if self.teams_tenant_id.is_none() {
+                    self.teams_tenant_id = extract_teams_tenant_id(value);
+                }
+            }
             "DTSTART" => {
                 self.all_day = line.param("VALUE") == Some("DATE") || value.trim().len() == 8;
                 self.start = parse_stamp(value, tzid);
@@ -799,9 +824,9 @@ impl Event {
                             .map(|p| p.trim().to_ascii_uppercase())
                             .unwrap_or_else(|| "NEEDS-ACTION".to_string());
                         self.attendee_status.insert(a.clone(), partstat);
-                    }
-                    if !self.attendees.contains(&a) {
-                        self.attendees.push(a);
+                        if !self.attendees.contains(&a) {
+                            self.attendees.push(a);
+                        }
                     }
                 }
             }
@@ -812,7 +837,72 @@ impl Event {
     fn mark_online(&mut self, text: &str) {
         let lower = text.to_lowercase();
         self.online |= ONLINE_MARKERS.iter().any(|m| lower.contains(m));
+        if self.teams_tenant_id.is_none() {
+            self.teams_tenant_id = extract_teams_tenant_id(text);
+        }
     }
+}
+
+fn is_uuid(s: &str) -> bool {
+    if s.len() != 36 {
+        return false;
+    }
+    s.bytes().enumerate().all(|(i, b)| match i {
+        8 | 13 | 18 | 23 => b == b'-',
+        _ => b.is_ascii_hexdigit(),
+    })
+}
+
+/// Teams davet bağlantılarından kiracı kimliğini (`tenantId` / `Tid` UUID) çıkarır.
+/// Doğrudan, yüzde kodlu (`%3D`, `%22`) ve SafeLinks çift kodlu (`%2522`) adresleri destekler.
+pub(crate) fn extract_teams_tenant_id(text: &str) -> Option<String> {
+    const MARKERS: &[&str] = &[
+        "tenantid=",
+        "tenantid%3d",
+        "tenantid%253d",
+        "\"tid\":\"",
+        "%22tid%22%3a%22",
+        "%22tid%22:%22",
+        "%2522tid%2522%253a%2522",
+    ];
+    let lower = text.to_ascii_lowercase();
+    for marker in MARKERS {
+        let mut rest = lower.as_str();
+        while let Some(pos) = rest.find(marker) {
+            let after = &rest[pos + marker.len()..];
+            if let Some(candidate) = after.get(..36)
+                && is_uuid(candidate)
+            {
+                return Some(candidate.to_string());
+            }
+            rest = &rest[pos + marker.len()..];
+        }
+    }
+    None
+}
+
+/// Takvimdeki benzersiz serilerde (UID) en sık geçen Teams kiracı kimliği (en az 2 seri ve tekil lider).
+fn compute_own_tenant(events: &[Event]) -> Option<String> {
+    let mut uid_tenant: HashMap<&str, &str> = HashMap::new();
+    for e in events {
+        if e.skip || e.all_day || e.uid.is_empty() {
+            continue;
+        }
+        if let Some(tid) = e.teams_tenant_id.as_deref()
+            && (e.recurrence_id.is_none() || !uid_tenant.contains_key(e.uid.as_str()))
+        {
+            uid_tenant.insert(e.uid.as_str(), tid);
+        }
+    }
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for tid in uid_tenant.into_values() {
+        *counts.entry(tid).or_default() += 1;
+    }
+    let mut ranked: Vec<(&str, usize)> = counts.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let &(top, top_n) = ranked.first()?;
+    let second_n = ranked.get(1).map_or(0, |(_, n)| *n);
+    (top_n >= 2 && top_n > second_n).then(|| top.to_string())
 }
 
 fn rule_parts(rule: &str) -> HashMap<String, String> {

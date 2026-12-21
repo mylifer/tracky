@@ -1389,3 +1389,183 @@ fn plan_days_take_rows_only_from_confirmed_blocks() {
     assert!(!report.work.blocks.is_empty());
     assert!(report.work.blocks.iter().all(|b| b.sent.is_none()));
 }
+
+#[test]
+fn reset_day_reproposes_division_and_party_from_history_and_attendees() {
+    let store = Store::open_in_memory().unwrap();
+    project(&store, "tru", "Trumore");
+    store
+        .save_setting(
+            "calendar_sources",
+            &serde_json::json!([{
+                "url": "https://outlook.office365.com/owa/calendar/x/calendar.ics",
+                "email": "kbaytur@adba.com.tr",
+                "onlyAccepted": true
+            }]),
+        )
+        .unwrap();
+    let togg_sheet = Timesheet {
+        id: "togg".into(),
+        company: "Togg".into(),
+        consultant: "Kaan".into(),
+        default_party: "ADBA".into(),
+        projects: vec![ProjectMapping {
+            project_id: "tru".into(),
+            division: String::new(),
+            party: None,
+            default_details: None,
+        }],
+        divisions: vec!["Trumore".into(), "Int.Work.Sync.".into()],
+        parties: vec!["ADBA".into(), "Togg".into()],
+        ..Timesheet::default()
+    };
+    store
+        .save_timesheet_config(&TimesheetConfig {
+            timesheets: vec![togg_sheet.clone()],
+            ..Default::default()
+        })
+        .unwrap();
+
+    // Geçmiş haftalarda Fri Plan check → Int.Work.Sync. olarak aktarılmış.
+    for d in ["2026-11-16", "2026-11-23", "2026-11-30"] {
+        let id = format!("hist-{d}");
+        store
+            .insert_entry(
+                &id,
+                &TimesheetEntry {
+                    date: NaiveDate::parse_from_str(d, "%Y-%m-%d").unwrap(),
+                    start: NaiveTime::from_hms_opt(15, 0, 0).unwrap(),
+                    hours: 1.0,
+                    actual_hours: Some(1.0),
+                    kind: EntryKind::Online,
+                    details: "Fri Plan check & Weekly delivery plan".into(),
+                    party: "ADBA".into(),
+                    project_id: "tru".into(),
+                    division: "Int.Work.Sync.".into(),
+                    coverage: None,
+                },
+            )
+            .unwrap();
+        store
+            .mark_timesheet_exported(&[id], Utc::now(), "togg", "Kaan")
+            .unwrap();
+    }
+
+    // Plan günü: 21 Aralık 2026.
+    let n = |min: i64| {
+        chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 12, 21, 9, 0, 0).unwrap()
+            + Duration::minutes(min)
+    };
+    let date = n(0).with_timezone(&chrono::Local).date_naive();
+    let (from, to) = (n(-540), n(900));
+    store
+        .replace_plan(
+            from,
+            to,
+            &[
+                crate::store::PlanBlock {
+                    id: "b1".into(),
+                    start: n(0),
+                    end: n(120),
+                    project_id: Some("tru".into()),
+                    note: "Trumore Charging UI/UX".into(),
+                },
+                crate::store::PlanBlock {
+                    id: "b2".into(),
+                    start: n(390),
+                    end: n(420),
+                    project_id: Some("tru".into()),
+                    note: "SD App // Digital Key".into(),
+                },
+                crate::store::PlanBlock {
+                    id: "b3".into(),
+                    start: n(420),
+                    end: n(480),
+                    project_id: Some("tru".into()),
+                    note: "Fri Plan check & Weekly delivery plan".into(),
+                },
+            ],
+        )
+        .unwrap();
+
+    // Önceden eski mantıkla ADBA / Trumore olarak kaydedilmiş satırlar var; Sıfırla ile silinir.
+    store
+        .insert_entry(
+            "stale-fri",
+            &TimesheetEntry {
+                date,
+                start: n(420).with_timezone(&chrono::Local).time(),
+                hours: 1.0,
+                actual_hours: Some(1.0),
+                kind: EntryKind::Online,
+                details: "Fri Plan check & Weekly delivery plan".into(),
+                party: "ADBA".into(),
+                project_id: "tru".into(),
+                division: "Trumore".into(),
+                coverage: Some(timesheet::to_coverage(&[(n(420), n(480))])),
+            },
+        )
+        .unwrap();
+    assert_eq!(store.reset_timesheet_day(&togg_sheet, date).unwrap(), 1);
+
+    let meetings = [
+        Meeting {
+            uid: "m-dk".into(),
+            start: n(390),
+            end: n(420),
+            subject: "SD App // Digital Key".into(),
+            online: true,
+            attendees: vec!["kbaytur@adba.com.tr".into(), "katilimci@togg.com.tr".into()],
+            ..Meeting::default()
+        },
+        Meeting {
+            uid: "m-fri".into(),
+            start: n(420),
+            end: n(480),
+            subject: "Fri Plan check & Weekly delivery plan".into(),
+            online: true,
+            ..Meeting::default()
+        },
+    ];
+
+    let ctx = store.timesheet_context().unwrap();
+    let pieces = store.timesheet_pieces(&ctx, from, to, &meetings).unwrap();
+    let rows = store
+        .timesheet_day(&ctx, &togg_sheet, date, &pieces)
+        .unwrap()
+        .rows;
+    let got: Vec<_> = rows
+        .iter()
+        .map(|r| {
+            (
+                r.entry.kind,
+                r.entry.details.as_str(),
+                r.entry.party.as_str(),
+                r.entry.division.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                EntryKind::Working,
+                "Trumore Charging UI/UX",
+                "ADBA",
+                "Trumore"
+            ),
+            (
+                EntryKind::Online,
+                "SD App // Digital Key",
+                "Togg",
+                "Trumore"
+            ),
+            (
+                EntryKind::Online,
+                "Fri Plan check & Weekly delivery plan",
+                "ADBA",
+                "Int.Work.Sync."
+            ),
+        ]
+    );
+}

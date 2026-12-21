@@ -423,12 +423,32 @@ fn status(app: &AppHandle) -> CalendarStatus {
 pub fn meetings(app: &AppHandle, from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<Meeting> {
     let calendars = lock(&app.state::<CalendarState>().calendars).clone();
     let sources = saved_sources(app);
+    // Birden çok takvim bağlıysa (örn. kendi iş takvimin + müşteri takvimi), birincil/genel
+    // takvimin baskın Teams kiracısı kullanıcının kendi kurumu kabul edilir.
+    let primary_own_tenant: Option<String> = calendars
+        .iter()
+        .find(|(url, cal)| {
+            cal.own_tenant_id().is_some()
+                && sources
+                    .iter()
+                    .find(|s| &s.url == url)
+                    .is_none_or(|s| s.project_id.is_none())
+        })
+        .or_else(|| {
+            calendars
+                .iter()
+                .find(|(_, cal)| cal.own_tenant_id().is_some())
+        })
+        .and_then(|(_, cal)| cal.own_tenant_id().map(str::to_string));
     let mut seen: std::collections::HashMap<(String, DateTime<Utc>, DateTime<Utc>), usize> =
         std::collections::HashMap::new();
     let mut out: Vec<Meeting> = Vec::new();
     for (url, cal) in calendars {
         let src = sources.iter().find(|s| s.url == url);
         for mut m in cal.meetings(from, to) {
+            if let (Some(own_tid), Some(tid)) = (&primary_own_tenant, &m.teams_tenant_id) {
+                m.external_tenant = own_tid != tid;
+            }
             if let Some(src) = src {
                 if src.only_accepted && m.is_declined(src.email.as_deref()) {
                     continue;

@@ -436,3 +436,49 @@ END:VCALENDAR\r
         ]
     );
 }
+
+#[test]
+fn extracts_teams_tenant_and_flags_external_meetings() {
+    let text = "\
+BEGIN:VCALENDAR\r
+VERSION:2.0\r
+BEGIN:VEVENT\r
+UID:int-1\r
+SUMMARY:Fri Plan check & Weekly delivery plan\r
+DTSTART:20261221T130000Z\r
+DTEND:20261221T140000Z\r
+ATTENDEE;CUTYPE=ROOM;CN=Oda 1:mailto:oda1@resource.calendar.google.com\r
+DESCRIPTION:Toplantı seçenekleri https://teams.microsoft.com/meetingOptions/?organizerId=765ee5fa-9753-4292-956b-edea3a730b75&tenantId=21153b22-45af-4555-86ec-970d90330992&threadId=x\r
+END:VEVENT\r
+BEGIN:VEVENT\r
+UID:int-2\r
+SUMMARY:Internal Sync\r
+DTSTART:20261221T140000Z\r
+DTEND:20261221T143000Z\r
+DESCRIPTION:https://teams.microsoft.com/meetingOptions/?tenantId%3D21153b22-45af-4555-86ec-970d90330992\r
+END:VEVENT\r
+BEGIN:VEVENT\r
+UID:ext-1\r
+SUMMARY:Togg UX Alignment\r
+DTSTART:20261221T150000Z\r
+DTEND:20261221T160000Z\r
+DESCRIPTION:https://teams.microsoft.com/l/meetup-join/19%3ameeting_x%40thread.v2/0?context=%7b%22Tid%22%3a%221414d006-f666-432a-af47-ee47eca66d66%22%7d\r
+END:VEVENT\r
+END:VCALENDAR\r
+";
+    let cal = Calendar::parse(text);
+    assert_eq!(
+        cal.own_tenant_id(),
+        Some("21153b22-45af-4555-86ec-970d90330992")
+    );
+    let got = cal.meetings(utc("2026-12-21 00:00"), utc("2026-12-22 00:00"));
+    assert_eq!(got.len(), 3);
+    assert!(got[0].attendees.is_empty());
+    assert!(!got[0].external_tenant);
+    assert!(!got[1].external_tenant);
+    assert_eq!(
+        got[2].teams_tenant_id.as_deref(),
+        Some("1414d006-f666-432a-af47-ee47eca66d66")
+    );
+    assert!(got[2].external_tenant);
+}

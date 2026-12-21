@@ -296,8 +296,48 @@ pub struct Meeting {
     /// Takvim varsayılan projesinden otomatik atanan proje (kural yoksa kullanılır).
     #[serde(skip)]
     pub calendar_project_id: Option<String>,
+    /// Davet metninden çıkarılan Microsoft Teams kiracı kimliği (`tenantId` / `Tid`, küçük harf UUID).
+    #[serde(skip)]
+    pub teams_tenant_id: Option<String>,
+    /// Takvimin kendi baskın Teams kiracısından farklı bir kurum tarafından düzenlenmiş toplantı mı?
+    #[serde(skip)]
+    pub external_tenant: bool,
     /// Davet metninden gündem (Teams bloğu, bağlantılar atılmış); yoksa boş.
     pub agenda: String,
+}
+
+/// Takvim toplantısından satır önerisine taşınan katılımcı ve kiracı ipuçları.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MeetingSignal {
+    pub subject: String,
+    pub organizer: Option<String>,
+    pub attendees: Vec<String>,
+    pub teams_tenant_id: Option<String>,
+    pub external_tenant: bool,
+}
+
+/// Geçmişte kaydedilmiş ya da gönderilmiş bir çizelge satırının birim ve taraf özeti.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoricalRow {
+    pub date: NaiveDate,
+    pub exported: bool,
+    pub project_id: String,
+    pub kind: EntryKind,
+    pub details: String,
+    pub party: String,
+    pub division: String,
+}
+
+/// Satır önerilerinde birim (`division`) ve taraf (`party`) çıkarımı için geçmiş kayıtlar ve
+/// kullanıcının kendi kurum ipuçları.
+#[derive(Debug, Clone, Default)]
+pub struct RowHints {
+    /// Kullanıcının kendi e-posta alan adları (küçük harf, örn. `"adba.com.tr"`).
+    pub own_domains: HashSet<String>,
+    /// Kullanıcının kendi kurumunun Microsoft Teams kiracı kimliği (küçük harf UUID).
+    pub own_teams_tenant: Option<String>,
+    /// Geçmişte kaydedilmiş/gönderilmiş (gizlenmemiş) satırlar.
+    pub history: Vec<HistoricalRow>,
 }
 
 impl Meeting {
@@ -340,6 +380,17 @@ impl Meeting {
                 .is_some_and(|s| s == "DECLINED");
         }
         false
+    }
+
+    /// Birim ve taraf çıkarımı için toplantının katılımcı/kiracı özeti.
+    pub fn signal(&self) -> MeetingSignal {
+        MeetingSignal {
+            subject: self.subject.trim().to_string(),
+            organizer: self.organizer.clone(),
+            attendees: self.attendees.clone(),
+            teams_tenant_id: self.teams_tenant_id.clone(),
+            external_tenant: self.external_tenant,
+        }
     }
 }
 
@@ -611,6 +662,8 @@ pub struct Piece {
     /// Oturumun takvim bloğu (başı, sonu); toplantıda `None`. Kaydedilmiş satırın artığı
     /// yalnızca satırla aynı bloktaki iştir ([`propose`]).
     pub block: Option<Interval>,
+    /// Parçanın ilişkili olduğu takvim toplantısının katılımcı/kiracı ipuçları.
+    pub meeting_signal: Option<MeetingSignal>,
 }
 
 /// Zaman çizelgesine gönderilen takvim blokları: yalnızca bunların işi (ve projesi belli
@@ -727,6 +780,7 @@ pub fn pieces_with(
         } else {
             EntryKind::F2F
         };
+        let sig = m.signal();
         out.extend(parts.into_iter().map(|(start, end)| Piece {
             project: project.clone(),
             kind,
@@ -738,15 +792,25 @@ pub fn pieces_with(
             sent: true,
             meeting_name: None,
             block: None,
+            meeting_signal: Some(sig.clone()),
         }));
     }
-    /// Projeli blok: başı, sonu, projesi ve (katılınan toplantının saatindeyse) adı.
-    type ProjectBlock = (DateTime<Utc>, DateTime<Utc>, String, Option<String>);
+    /// Projeli blok: başı, sonu, projesi, (katılınan toplantının saatindeyse) adı ve ipucu.
+    type ProjectBlock = (
+        DateTime<Utc>,
+        DateTime<Utc>,
+        String,
+        Option<String>,
+        Option<MeetingSignal>,
+    );
     let blocks: Vec<ProjectBlock> = all
         .into_iter()
         .filter_map(|b| {
             let name = named_by(held, (b.start, b.end), &covered);
-            Some((b.start, b.end, b.project_id?, name))
+            let sig = name
+                .as_ref()
+                .and_then(|_| dominant_signal(held, (b.start, b.end), &covered));
+            Some((b.start, b.end, b.project_id?, name, sig))
         })
         .collect();
     for (s, class) in sessions.iter().zip(&classes) {
@@ -760,7 +824,7 @@ pub fn pieces_with(
             None if s.project_id.as_deref() == Some(crate::classify::NO_PROJECT) => continue,
             None => blocks
                 .iter()
-                .filter_map(|(c, d, p, _)| {
+                .filter_map(|(c, d, p, _, _)| {
                     let (x, y) = (a.max(*c), b.min(*d));
                     (y > x).then(|| (x, y, p.clone()))
                 })
@@ -771,6 +835,9 @@ pub fn pieces_with(
         for (a, b, project) in owned {
             let parts = covered.iter().fold(vec![(a, b)], |p, &c| subtract(p, c));
             out.extend(parts.into_iter().map(|(start, end)| {
+                let matched_block = blocks
+                    .iter()
+                    .find(|(c, d, p, _, _)| *c < end && start < *d && *p == project);
                 Piece {
                     project: project.clone(),
                     kind,
@@ -782,14 +849,12 @@ pub fn pieces_with(
                     // Oturum tek bir bloğun içindedir: parçası o bloğun durumunu alır.
                     sent: sent_blocks.iter().any(|&(c, d)| c < end && start < d),
                     // Bloğun adı yalnızca o bloğun projesinin satırına gider.
-                    meeting_name: blocks
-                        .iter()
-                        .find(|(c, d, p, _)| *c < end && start < *d && *p == project)
-                        .and_then(|(_, _, _, name)| name.clone()),
+                    meeting_name: matched_block.and_then(|(_, _, _, name, _)| name.clone()),
                     block: block_spans
                         .iter()
                         .copied()
                         .find(|&(c, d)| c < end && start < d),
+                    meeting_signal: matched_block.and_then(|(_, _, _, _, sig)| sig.clone()),
                 }
             }));
         }
@@ -862,6 +927,7 @@ pub fn plan_pieces(
                 sent: true,
                 meeting_name,
                 block: Some((start, end)),
+                meeting_signal: matched_meeting.map(Meeting::signal),
             }
         })
         .collect()
@@ -885,6 +951,29 @@ pub fn named_by(held: &[Meeting], (start, end): Interval, covered: &[Interval]) 
     }
     let name = describe(titles);
     (!name.is_empty()).then_some(name)
+}
+
+/// `block`'a adını veren en baskın toplantının katılımcı/kiracı ipucu.
+fn dominant_signal(
+    held: &[Meeting],
+    (start, end): Interval,
+    covered: &[Interval],
+) -> Option<MeetingSignal> {
+    let mut best: Option<(&Meeting, Duration)> = None;
+    for m in held {
+        let (a, b) = (m.start.max(start), m.end.min(end));
+        if b <= a {
+            continue;
+        }
+        let inside = total(&covered.iter().fold(vec![(a, b)], |p, &c| subtract(p, c)));
+        if inside * 2 <= (m.end - m.start).min(end - start) {
+            continue;
+        }
+        if best.is_none_or(|(_, d)| inside > d) {
+            best = Some((m, inside));
+        }
+    }
+    best.map(|(m, _)| m.signal())
 }
 
 /// Günün takvim blokları (raporla aynı hesap).
@@ -930,6 +1019,18 @@ pub fn propose(
     sheet: &Timesheet,
     saved: &HashMap<String, Vec<Vec<Interval>>>,
 ) -> Vec<TimesheetEntry> {
+    propose_with(pieces, project_names, sheet, saved, &RowHints::default())
+}
+
+/// [`propose`]; ek olarak geçmiş çizelge satırlarından ve toplantı katılımcı/kiracı ipuçlarından
+/// satırın birim (`division`) ve taraf (`party`) alanlarını çıkarır.
+pub fn propose_with(
+    pieces: &[Piece],
+    project_names: &HashMap<String, String>,
+    sheet: &Timesheet,
+    saved: &HashMap<String, Vec<Vec<Interval>>>,
+    hints: &RowHints,
+) -> Vec<TimesheetEntry> {
     struct Run {
         project: String,
         kind: EntryKind,
@@ -948,6 +1049,8 @@ pub fn propose(
         trimmed: bool,
         /// Parçalarının takvim blokları.
         blocks: Vec<Interval>,
+        /// Parçanın ilişkili olduğu takvim toplantısının katılımcı/kiracı ipucu.
+        signal: Option<MeetingSignal>,
     }
     impl Run {
         fn new(p: &Piece, at: DateTime<Utc>) -> Self {
@@ -964,6 +1067,7 @@ pub fn propose(
                 spans: Vec::new(),
                 trimmed: false,
                 blocks: Vec::new(),
+                signal: p.meeting_signal.clone(),
             }
         }
 
@@ -981,6 +1085,9 @@ pub fn propose(
             }
             if let Some(name) = &p.meeting_name {
                 *self.names.entry(name.clone()).or_insert(Duration::zero()) += b - a;
+            }
+            if self.signal.is_none() {
+                self.signal = p.meeting_signal.clone();
             }
             self.spans.push((a, b));
             self.worked = total(&coalesce(self.spans.clone()));
@@ -1107,6 +1214,9 @@ pub fn propose(
                 if let Some(subject) = subject {
                     r.names.insert(subject, r.worked);
                 }
+                if m.signal.is_some() {
+                    r.signal = m.signal;
+                }
                 r.spans.extend(m.spans);
                 r.trimmed |= m.trimmed;
             }
@@ -1179,13 +1289,16 @@ pub fn propose(
         .map(|r| {
             let mapping = sheet.mapping(&r.project);
             let name = project_names.get(&r.project).cloned().unwrap_or_default();
-            let division = mapping
+            let base_division = mapping
                 .map(|m| m.division.trim())
                 .filter(|d| !d.is_empty())
                 .map_or(name, str::to_string);
-            let party = mapping
-                .and_then(|m| m.party.clone())
-                .filter(|p| !p.trim().is_empty())
+            let explicit_project_party = mapping
+                .and_then(|m| m.party.as_deref())
+                .map(str::trim)
+                .filter(|p| !p.is_empty());
+            let base_party = explicit_project_party
+                .map(str::to_string)
                 .unwrap_or_else(|| sheet.default_party.clone());
             // Kullanıcının plan bloğuna/toplantıya yazdığı tekil ad bozulmadan (köşeli parantez
             // kırpılmadan veya "Home" gibi adlar silinmeden) korunur.
@@ -1210,9 +1323,24 @@ pub fn propose(
                 _ => details,
             };
             let local = r.start.with_timezone(&Local);
+            let date = local.date_naive();
+            let (division, party) = infer_division_and_party(
+                &RowInferenceInput {
+                    project_id: &r.project,
+                    date,
+                    kind: r.kind,
+                    details: &details,
+                    signal: r.signal.as_ref(),
+                    base_division: &base_division,
+                    base_party: &base_party,
+                    has_explicit_project_party: explicit_project_party.is_some(),
+                },
+                sheet,
+                hints,
+            );
             let worked = r.worked.num_seconds() as f64 / 3600.0;
             TimesheetEntry {
-                date: local.date_naive(),
+                date,
                 start: local.time().with_nanosecond(0).unwrap_or(local.time()),
                 hours: round_quarter(worked),
                 actual_hours: Some(worked),
@@ -1227,6 +1355,311 @@ pub fn propose(
         .collect();
     out.sort_by(|a, b| a.start.cmp(&b.start).then(a.division.cmp(&b.division)));
     out
+}
+
+struct RowInferenceInput<'a> {
+    project_id: &'a str,
+    date: NaiveDate,
+    kind: EntryKind,
+    details: &'a str,
+    signal: Option<&'a MeetingSignal>,
+    base_division: &'a str,
+    base_party: &'a str,
+    has_explicit_project_party: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MeetingPartySignal {
+    External,
+    InternalOnly,
+    Unknown,
+}
+
+fn norm_row_key(text: &str) -> String {
+    crate::search::fold(text)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Başlıkta ya da birim adında iç koordinasyon toplantısı (`Int Sync`, `Internal Sync`,
+/// `Int.Work.Sync.`, `İç Sync`) geçiyor mu?
+pub(crate) fn has_internal_sync_cue(text: &str) -> bool {
+    let folded = crate::search::fold(text);
+    let words: Vec<&str> = folded
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    words
+        .windows(2)
+        .any(|w| matches!(w, ["int" | "internal" | "ic", "sync"]))
+        || words
+            .windows(3)
+            .any(|w| matches!(w, ["int" | "internal", "work", "sync"]))
+}
+
+fn internal_sync_division(sheet: &Timesheet) -> Option<String> {
+    sheet
+        .divisions
+        .iter()
+        .find(|d| has_internal_sync_cue(d))
+        .cloned()
+        .or_else(|| {
+            sheet
+                .projects
+                .iter()
+                .map(|m| m.division.trim())
+                .find(|d| !d.is_empty() && has_internal_sync_cue(d))
+                .map(str::to_string)
+        })
+}
+
+fn canonical_division(sheet: &Timesheet, base_division: &str, candidate: &str) -> Option<String> {
+    let c = candidate.trim();
+    if c.is_empty() {
+        return None;
+    }
+    if c.eq_ignore_ascii_case(base_division) {
+        return Some(base_division.to_string());
+    }
+    if let Some(d) = sheet.divisions.iter().find(|d| d.eq_ignore_ascii_case(c)) {
+        return Some(d.clone());
+    }
+    if let Some(m) = sheet
+        .projects
+        .iter()
+        .find(|m| !m.division.trim().is_empty() && m.division.trim().eq_ignore_ascii_case(c))
+    {
+        return Some(m.division.trim().to_string());
+    }
+    sheet.divisions.is_empty().then(|| c.to_string())
+}
+
+fn canonical_party(sheet: &Timesheet, base_party: &str, candidate: &str) -> Option<String> {
+    let c = candidate.trim();
+    if c.is_empty() {
+        return None;
+    }
+    if c.eq_ignore_ascii_case(base_party) {
+        return Some(base_party.to_string());
+    }
+    if let Some(p) = sheet.parties.iter().find(|p| p.eq_ignore_ascii_case(c)) {
+        return Some(p.clone());
+    }
+    let company = sheet.company.trim();
+    if !company.is_empty() && c.eq_ignore_ascii_case(company) {
+        return Some(company.to_string());
+    }
+    sheet.parties.is_empty().then(|| c.to_string())
+}
+
+/// Çizelgenin varsayılan (iç) tarafı dışındaki müşteri/karşı taraf değeri (örn. `"Togg"`).
+fn external_party_of(sheet: &Timesheet, base_party: &str) -> Option<String> {
+    let company = sheet.company.trim();
+    if !company.is_empty() && !company.eq_ignore_ascii_case(base_party) {
+        if let Some(p) = sheet
+            .parties
+            .iter()
+            .find(|p| p.eq_ignore_ascii_case(company))
+        {
+            return Some(p.clone());
+        }
+        let folded_company = crate::search::fold(company);
+        if !folded_company.is_empty()
+            && let Some(p) = sheet.parties.iter().find(|p| {
+                !p.eq_ignore_ascii_case(base_party)
+                    && crate::search::fold(p).contains(&folded_company)
+            })
+        {
+            return Some(p.clone());
+        }
+        if sheet.parties.is_empty() {
+            return Some(company.to_string());
+        }
+    }
+    let others: Vec<&String> = sheet
+        .parties
+        .iter()
+        .filter(|p| !p.eq_ignore_ascii_case(base_party))
+        .collect();
+    if others.len() == 1 {
+        return Some(others[0].clone());
+    }
+    (!company.is_empty() && !company.eq_ignore_ascii_case(base_party)).then(|| company.to_string())
+}
+
+fn meeting_party_signal(
+    sig: &MeetingSignal,
+    sheet: &Timesheet,
+    base_party: &str,
+    hints: &RowHints,
+) -> MeetingPartySignal {
+    let mut biz_domains: Vec<String> = Vec::new();
+    for email in sig.attendees.iter().chain(&sig.organizer) {
+        if let Some(d) = crate::meeting_suggest::domain_of(email)
+            && !crate::meeting_suggest::is_public_domain(&d)
+            && !biz_domains.contains(&d)
+        {
+            biz_domains.push(d);
+        }
+    }
+
+    let company = sheet.company.trim();
+    let company_label = (!company.is_empty() && !company.eq_ignore_ascii_case(base_party))
+        .then(|| crate::search::fold(company))
+        .filter(|c| c.chars().count() >= 3);
+    if let Some(ref cl) = company_label
+        && biz_domains.iter().any(|d| {
+            d.split('.')
+                .next()
+                .is_some_and(|first| crate::search::fold(first) == *cl)
+        })
+    {
+        return MeetingPartySignal::External;
+    }
+
+    let mut own_domains = hints.own_domains.clone();
+    let base_label = crate::search::fold(base_party.trim());
+    if base_label.chars().count() >= 3 {
+        for d in &biz_domains {
+            if d.split('.')
+                .next()
+                .is_some_and(|first| crate::search::fold(first) == base_label)
+            {
+                own_domains.insert(d.clone());
+            }
+        }
+    }
+    if let Some(ref cl) = company_label {
+        own_domains.retain(|d| {
+            !d.split('.')
+                .next()
+                .is_some_and(|first| crate::search::fold(first) == *cl)
+        });
+    }
+
+    if !own_domains.is_empty() && !biz_domains.is_empty() {
+        if biz_domains.iter().any(|d| !own_domains.contains(d)) {
+            return MeetingPartySignal::External;
+        }
+        if !sig.attendees.is_empty() && biz_domains.iter().all(|d| own_domains.contains(d)) {
+            return MeetingPartySignal::InternalOnly;
+        }
+    }
+
+    if sig.external_tenant {
+        return MeetingPartySignal::External;
+    }
+    if let (Some(own_tid), Some(tid)) = (&hints.own_teams_tenant, &sig.teams_tenant_id)
+        && !own_tid.eq_ignore_ascii_case(tid)
+    {
+        return MeetingPartySignal::External;
+    }
+    MeetingPartySignal::Unknown
+}
+
+fn best_vote(votes: HashMap<String, (f64, NaiveDate)>) -> Option<String> {
+    votes
+        .into_iter()
+        .max_by(|a, b| {
+            a.1.0
+                .total_cmp(&b.1.0)
+                .then(a.1.1.cmp(&b.1.1))
+                .then_with(|| b.0.cmp(&a.0))
+        })
+        .map(|(k, _)| k)
+}
+
+fn infer_division_and_party(
+    inp: &RowInferenceInput<'_>,
+    sheet: &Timesheet,
+    hints: &RowHints,
+) -> (String, String) {
+    let is_meeting = inp.kind != EntryKind::Working;
+    let details_key = norm_row_key(inp.details);
+    let subject_key = inp
+        .signal
+        .map(|s| norm_row_key(&s.subject))
+        .filter(|k| !k.is_empty() && *k != details_key);
+
+    let mut div_votes: HashMap<String, (f64, NaiveDate)> = HashMap::new();
+    let mut party_votes: HashMap<String, (f64, NaiveDate)> = HashMap::new();
+
+    if !details_key.is_empty() || subject_key.is_some() {
+        for h in &hints.history {
+            if h.project_id != inp.project_id || (h.kind != EntryKind::Working) != is_meeting {
+                continue;
+            }
+            if h.date == inp.date && !h.exported {
+                continue;
+            }
+            let hk = norm_row_key(&h.details);
+            if hk.is_empty() || (hk != details_key && subject_key.as_deref() != Some(hk.as_str())) {
+                continue;
+            }
+            let days_ago = (inp.date - h.date).num_days().abs() as f64;
+            let weight = 1.0 / (1.0 + days_ago / 60.0);
+            if let Some(div) = canonical_division(sheet, inp.base_division, &h.division) {
+                let slot = div_votes.entry(div).or_insert((0.0, h.date));
+                slot.0 += weight;
+                slot.1 = slot.1.max(h.date);
+            }
+            if let Some(pty) = canonical_party(sheet, inp.base_party, &h.party) {
+                let slot = party_votes.entry(pty).or_insert((0.0, h.date));
+                slot.0 += weight;
+                slot.1 = slot.1.max(h.date);
+            }
+        }
+    }
+
+    let hist_division = best_vote(div_votes);
+    let hist_party = best_vote(party_votes);
+    let sync_cue = has_internal_sync_cue(inp.details)
+        || inp
+            .signal
+            .is_some_and(|s| has_internal_sync_cue(&s.subject));
+
+    let division = if sync_cue && let Some(int_div) = internal_sync_division(sheet) {
+        match &hist_division {
+            Some(hd) if !hd.eq_ignore_ascii_case(inp.base_division) => hd.clone(),
+            _ => int_div,
+        }
+    } else {
+        hist_division.unwrap_or_else(|| inp.base_division.to_string())
+    };
+
+    let party = if inp.has_explicit_project_party {
+        inp.base_party.to_string()
+    } else {
+        let sig_state = if is_meeting {
+            inp.signal
+                .map(|s| meeting_party_signal(s, sheet, inp.base_party, hints))
+                .unwrap_or(MeetingPartySignal::Unknown)
+        } else {
+            MeetingPartySignal::Unknown
+        };
+        match sig_state {
+            MeetingPartySignal::External => match &hist_party {
+                Some(hp) if !hp.eq_ignore_ascii_case(inp.base_party) => hp.clone(),
+                _ => external_party_of(sheet, inp.base_party)
+                    .unwrap_or_else(|| inp.base_party.to_string()),
+            },
+            MeetingPartySignal::InternalOnly => inp.base_party.to_string(),
+            MeetingPartySignal::Unknown => {
+                if sync_cue {
+                    match hist_party {
+                        Some(hp) if !hp.eq_ignore_ascii_case(inp.base_party) => hp,
+                        _ => inp.base_party.to_string(),
+                    }
+                } else {
+                    hist_party.unwrap_or_else(|| inp.base_party.to_string())
+                }
+            }
+        }
+    };
+
+    (division, party)
 }
 
 /// Aralıkları bilinmeyen eski satırların (önceki sürümde onaylanan ya da aktarılan) işini
