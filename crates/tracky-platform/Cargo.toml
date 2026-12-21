@@ -20,7 +20,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 [target.'cfg(windows)'.dependencies]
 # Tarayıcı adresi için UI Automation (COM); sürüm Tauri'nin kullandığıyla aynı.
 # Medya oturumları (GSMTC): oynayan video girdisiz izlemeyi boşta saydırmasın.
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Foundation",
     "Media",
     "Media_Control",
