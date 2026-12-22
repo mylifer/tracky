@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Combine, Scissors, Trash2 } from "lucide-react";
-import type { CalendarMeeting, Tag, WindowSpan } from "../../api";
+import type { CalendarMeeting, PlanBlock, Tag, WindowSpan } from "../../api";
 import { api, formatDuration, NO_PROJECT } from "../../api";
 import { addDays, formatTime, fromWallMs, isoDate, wallMs } from "../../lib/dates";
 import { CHANGED, friendlyError, toast, undoable, UNDONE, useChanged } from "../../lib/feedback";
@@ -372,6 +372,11 @@ export function usePlan(from: Date, windows: WindowSpan[], meetings: CalendarMee
     }
   };
 
+  const meetingSubjects = useMemo(
+    () => new Set((meetings ?? []).map((m) => m.subject.trim().toLocaleLowerCase("tr")).filter(Boolean)),
+    [meetings],
+  );
+
   return {
     confirmed,
     drafts,
@@ -382,6 +387,7 @@ export function usePlan(from: Date, windows: WindowSpan[], meetings: CalendarMee
     clearSuggestions,
     hasStoredSuggestions: storedVisible.length > 0,
     canUndoSuggestions: prevStored !== null,
+    meetingSubjects,
     dayStart,
     dayEnd,
   };
@@ -438,7 +444,7 @@ export function PlanColumn({
 }) {
   const edit = useEdit();
   const projects = useMemo(() => edit?.projects ?? [], [edit]);
-  const { confirmed, drafts, save, dismiss, dayStart, dayEnd } = plan;
+  const { confirmed, drafts, save, dismiss, meetingSubjects, dayStart, dayEnd } = plan;
   const [paintSel, setPaintSel] = useState<{ a: number; b: number; x: number; y: number } | null>(null);
   // Menüden "Böl" seçilen blok: bir sonraki tıklama bölme yeridir (kural 8).
   const [splitting, setSplitting] = useState<string | null>(null);
@@ -452,6 +458,9 @@ export function PlanColumn({
     setPaintSel(null);
     setSplitting(null);
   }, [dayStart]);
+  useEffect(() => {
+    void warmRecentPlanBlocks();
+  }, []);
   const all = useMemo(() => [...(confirmed ?? []), ...drafts].sort((a, b) => a.start - b.start), [confirmed, drafts]);
   const placedAll = useMemo(() => placeOverlapLanes(all), [all]);
 
@@ -562,6 +571,20 @@ export function PlanColumn({
             splitting={splitting === b.id}
           />
         ))}
+        {paintSel &&
+          (() => {
+            const end = Math.min(paintSel.b, Date.now());
+            const y0 = top(paintSel.a);
+            return (
+              <span
+                aria-hidden
+                className="pointer-events-none absolute inset-x-0.5 z-10 grid place-items-center rounded-[5px] border-2 border-dashed border-primary/60 bg-primary/10 text-[11px] font-medium text-primary tabular"
+                style={{ top: y0, height: Math.max(14, top(end) - y0 - 2) }}
+              >
+                {time(paintSel.a)} – {time(end)}
+              </span>
+            );
+          })()}
         {children}
       </Column>
       {paintSel && (
@@ -569,6 +592,7 @@ export function PlanColumn({
           sel={paintSel}
           projects={projects}
           windows={windows}
+          meetingSubjects={meetingSubjects}
           onClose={() => setPaintSel(null)}
           onPick={(projectId, note) => {
             const { a, b } = paintSel;
@@ -586,12 +610,47 @@ export function PlanColumn({
   );
 }
 
-/** Daha önce zaman çizelgesine yazılan açıklamalar (blok adı önerileri); veri değişince tazelenir. */
+/** Daha önce zaman çizelgesine yazılan açıklamalar ve son onaylı bloklar; veri değişince tazelenir. */
 let pastNames: Promise<string[]> | null = null;
+let recentPlanCache: Promise<PlanBlock[]> | null = null;
+let recentPlanSnapshot: PlanBlock[] = [];
+const PRESET_LOOKBACK_MS = 45 * 86_400_000;
 if (typeof window !== "undefined") {
   window.addEventListener(CHANGED, () => {
     pastNames = null;
+    recentPlanCache = null;
   });
+}
+
+function warmRecentPlanBlocks(): Promise<PlanBlock[]> {
+  if (!recentPlanCache) {
+    const end = new Date();
+    const start = new Date(end.getTime() - PRESET_LOOKBACK_MS);
+    recentPlanCache = api
+      .getPlan(start.toISOString(), end.toISOString())
+      .then((list) => {
+        recentPlanSnapshot = list;
+        return list;
+      })
+      .catch(() => {
+        recentPlanCache = null;
+        return recentPlanSnapshot;
+      });
+  }
+  return recentPlanCache;
+}
+
+function useRecentPlanBlocks(): PlanBlock[] {
+  const [blocks, setBlocks] = useState<PlanBlock[]>(() => recentPlanSnapshot);
+  const load = useCallback(() => {
+    void warmRecentPlanBlocks().then(setBlocks);
+  }, []);
+  useEffect(load, [load]);
+  useChanged(() => {
+    recentPlanCache = null;
+    load();
+  });
+  return blocks;
 }
 
 function usePastNames(): string[] {
@@ -1104,17 +1163,27 @@ function PlanDetails({
   );
 }
 
-/** Sürükleyerek seçilen aralığın proje menüsü (tek tık ya da 1–4 tuşları). */
+type BlockPreset = {
+  project: Tag;
+  note: string;
+  count: number;
+  lastMs: number;
+  isMeetingLike: boolean;
+};
+
+/** Sürükleyerek seçilen aralığın hızlı oluşturma menüsü (tek tıkla şablon, proje hapları ya da 1–4 tuşları). */
 function PaintMenu({
   sel,
   projects,
   windows,
+  meetingSubjects,
   onPick,
   onClose,
 }: {
   sel: { a: number; b: number; x: number; y: number };
   projects: Tag[];
   windows: WindowSpan[];
+  meetingSubjects: Set<string>;
   onPick: (projectId: string | null, note?: string) => void;
   onClose: () => void;
 }) {
@@ -1122,22 +1191,76 @@ function PaintMenu({
   const [note, setNote] = useState("");
   const menuRef = useRef<HTMLDivElement>(null);
   useFocusTrap(menuRef, true, { initialFocus: "first-button" });
+  const recentBlocks = useRecentPlanBlocks();
   const past = usePastNames();
   const rangeEnd = Math.min(sel.b, Date.now());
   const apps = useMemo(
     () => blockWindows(windows, iso(sel.a), iso(rangeEnd)).filter((a) => a.appId !== "kum.idle" && a.seconds >= 10),
     [windows, sel.a, rangeEnd],
   );
-  const chips = useMemo(() => {
-    const q = note.trim().toLocaleLowerCase("tr");
-    const unique = [...new Set(past.map((d) => d.trim()).filter(Boolean))];
-    return unique
-      .filter((d) => {
-        const low = d.toLocaleLowerCase("tr");
-        return low !== q && (!q || low.includes(q));
+
+  const allPresets = useMemo(() => {
+    const byProject = new Map(projects.map((p) => [p.id, p]));
+    const map = new Map<string, BlockPreset>();
+    for (const b of recentBlocks) {
+      const trimmed = (b.note ?? "").trim();
+      if (!b.projectId || b.projectId === NO_PROJECT || !trimmed) continue;
+      const proj = byProject.get(b.projectId);
+      if (!proj) continue;
+      const low = trimmed.toLocaleLowerCase("tr");
+      const key = `${proj.id}\u0000${low}`;
+      const startMs = Date.parse(b.start) || 0;
+      const existing = map.get(key);
+      if (existing) {
+        existing.count += 1;
+        if (startMs >= existing.lastMs) {
+          existing.lastMs = startMs;
+          existing.note = trimmed;
+        }
+      } else {
+        const isMeetingLike = meetingSubjects.has(low) || /\b(int|internal|iç)\s+sync\b/i.test(low);
+        map.set(key, { project: proj, note: trimmed, count: 1, lastMs: startMs, isMeetingLike });
+      }
+    }
+    const now = Date.now();
+    const score = (x: BlockPreset) => {
+      const daysAgo = Math.max(0, (now - x.lastMs) / 86_400_000);
+      return 1 / (1 + daysAgo / 14) + Math.min(x.count, 8) * 0.06;
+    };
+    const ranked = [...map.values()].sort((a, b) => {
+      if (a.isMeetingLike !== b.isMeetingLike) return a.isMeetingLike ? 1 : -1;
+      return score(b) - score(a);
+    });
+    if (ranked.length === 0 && projects.length === 1 && past.length > 0) {
+      const only = projects[0];
+      const unique = [...new Set(past.map((d) => d.trim()).filter(Boolean))];
+      return unique.slice(0, 4).map((text, idx) => ({
+        project: only,
+        note: text,
+        count: 1,
+        lastMs: now - idx * 1000,
+        isMeetingLike: meetingSubjects.has(text.toLocaleLowerCase("tr")),
+      }));
+    }
+    return ranked;
+  }, [recentBlocks, projects, meetingSubjects, past]);
+
+  const q = note.trim().toLocaleLowerCase("tr");
+  const visiblePresets = useMemo(() => {
+    if (!q) return allPresets.slice(0, 3);
+    return allPresets
+      .filter((pr) => {
+        const lowNote = pr.note.toLocaleLowerCase("tr");
+        const lowProj = pr.project.name.toLocaleLowerCase("tr");
+        return lowNote !== q && (lowNote.includes(q) || lowProj.includes(q));
       })
       .slice(0, 4);
-  }, [past, note]);
+  }, [allPresets, q]);
+
+  const remainingProjects = useMemo(
+    () => projects.filter((p) => !quick.some((qp) => qp.id === p.id)),
+    [projects, quick],
+  );
 
   useEffect(() => {
     const onEscape = (e: KeyboardEvent) => {
@@ -1162,7 +1285,8 @@ function PaintMenu({
       window.removeEventListener("keydown", onEscape);
     };
   }, [quick, onPick, onClose, note]);
-  const width = 264;
+
+  const width = 304;
   return (
     <>
       <div className="fixed inset-0 z-40" onPointerDown={onClose} />
@@ -1172,21 +1296,29 @@ function PaintMenu({
         role="dialog"
         aria-modal="true"
         aria-label="Aralığı ata"
-        className="fixed z-50 space-y-2 rounded-lg border bg-popover p-2.5 text-popover-foreground shadow-lg outline-none"
+        className="fixed z-50 space-y-2.5 rounded-xl border border-border/80 bg-popover p-3 text-popover-foreground shadow-xl outline-none"
         style={{
           left: Math.min(sel.x + 12, window.innerWidth - width - 12),
           top: Math.max(12, Math.min(sel.y, window.innerHeight - 440)),
           width,
         }}
       >
-        <p className="px-1 text-xs text-muted-foreground tabular">
-          {time(sel.a)} – {time(rangeEnd)} · boş alana yeni blok
-        </p>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="text-[13px] font-semibold text-foreground tabular">
+              {time(sel.a)} – {time(rangeEnd)}
+            </span>
+            <span className="truncate text-xs text-muted-foreground">Hızlı oluştur</span>
+          </div>
+          <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[11px] font-semibold text-foreground/90 tabular">
+            {formatDuration((rangeEnd - sel.a) / 1000)}
+          </span>
+        </div>
+
         {apps.length > 0 && (
-          <div className="space-y-1 rounded-md border border-border/60 bg-muted/35 p-2">
-            <div className="text-[10.5px] font-medium text-muted-foreground">Bu aralıkta kullanılanlar</div>
-            <ul className="max-h-28 space-y-1 overflow-y-auto text-xs">
-              {apps.slice(0, 6).map((a) => {
+          <div className="space-y-1 rounded-lg border border-border/60 bg-muted/35 px-2.5 py-1.5">
+            <ul className="space-y-1 text-xs">
+              {apps.slice(0, 3).map((a) => {
                 const topTitle = a.windows[0]?.title?.trim();
                 return (
                   <li
@@ -1200,62 +1332,99 @@ function PaintMenu({
                   </li>
                 );
               })}
-              {apps.length > 6 && (
-                <li className="text-[10.5px] text-muted-foreground">+{apps.length - 6} diğer uygulama</li>
+              {apps.length > 3 && (
+                <li className="text-[10.5px] text-muted-foreground">+{apps.length - 3} diğer uygulama</li>
               )}
             </ul>
           </div>
         )}
-        <div className="space-y-1.5">
-          <input
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            placeholder="Açıklama (isteğe bağlı)"
-            aria-label="Yeni blok açıklaması"
-            autoComplete="off"
-            className="h-7 w-full rounded-md border bg-transparent px-2 text-xs"
-          />
-          {chips.length > 0 && (
-            <div className="flex flex-wrap gap-1">
-              {chips.map((text) => (
+
+        {visiblePresets.length > 0 && (
+          <div className="space-y-1" role="group" aria-label="Son işlerden ekle">
+            <div className="text-[11px] font-medium text-muted-foreground">
+              {q ? "Eşleşen son işler" : "Tek tıkla son işlerden ekle"}
+            </div>
+            <div className="space-y-1">
+              {visiblePresets.map((pr) => (
                 <button
-                  key={text}
+                  key={`${pr.project.id}:${pr.note}`}
                   type="button"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => setNote(text)}
-                  className="max-w-full truncate rounded-full border border-border/70 bg-muted/50 px-2 py-0.5 text-[10.5px] text-foreground/85 transition-colors hover:border-primary/50 hover:bg-primary/10 hover:text-foreground"
-                  title={`Açıklamayı doldur: ${text}`}
+                  onClick={() => onPick(pr.project.id, pr.note)}
+                  className="flex w-full min-w-0 items-center gap-2 rounded-lg border border-border/70 bg-background/60 px-2.5 py-1.5 text-left text-xs transition-colors hover:border-border hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  title={`${pr.project.name} · ${pr.note} olarak ekle`}
                 >
-                  {text}
+                  <i className="size-2 shrink-0 rounded-full" style={{ background: tagColor(pr.project) }} />
+                  <span className="min-w-0 flex-1 truncate font-medium text-foreground">{pr.note}</span>
+                  <span className="shrink-0 text-[11px] text-muted-foreground">{pr.project.name}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className={cn("space-y-2", visiblePresets.length > 0 && "border-t border-border/70 pt-2.5")}>
+          <div className="relative">
+            <input
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && quick[0]) {
+                  e.preventDefault();
+                  onPick(quick[0].id, note.trim());
+                }
+              }}
+              placeholder={allPresets.length > 0 ? "Veya yeni açıklama yaz…" : "Açıklama yaz (isteğe bağlı)…"}
+              aria-label="Yeni blok açıklaması"
+              autoComplete="off"
+              className={cn(
+                "h-7.5 w-full rounded-lg border border-border/80 bg-background/60 px-2.5 text-xs placeholder:text-muted-foreground focus:border-primary focus:ring-2 focus:ring-primary/20 focus:outline-none",
+                note.trim() && quick[0] && "pr-16",
+              )}
+            />
+            {note.trim() && quick[0] && (
+              <span className="pointer-events-none absolute inset-y-0 right-2 flex items-center text-[10.5px] text-muted-foreground">
+                ↵ {quick[0].name}
+              </span>
+            )}
+          </div>
+
+          {quick.length > 0 && (
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Projeye ata">
+              {quick.map((p, i) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => onPick(p.id, note.trim())}
+                  className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full border border-border/80 bg-muted/55 px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:border-border hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  title={`${p.name} (${i + 1})`}
+                >
+                  <i className="size-2 shrink-0 rounded-full" style={{ background: tagColor(p) }} />
+                  <span className="truncate">{p.name}</span>
+                  <kbd className="shrink-0 font-sans text-[10px] text-muted-foreground tabular">{i + 1}</kbd>
                 </button>
               ))}
             </div>
           )}
-        </div>
-        <div className="grid gap-1" role="group" aria-label="Projeye ata">
-          {quick.map((p, i) => (
+
+          <div className="flex items-center justify-between gap-2 pt-0.5">
             <button
-              key={p.id}
               type="button"
-              className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent"
-              onClick={() => onPick(p.id, note.trim())}
+              onClick={() => onPick(NO_PROJECT, note.trim())}
+              className="rounded px-1 py-0.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
             >
-              <i className="size-2.5 shrink-0 rounded-full" style={{ background: tagColor(p) }} />
-              <span className="truncate">{p.name}</span>
-              <kbd className="ml-auto shrink-0 rounded border px-1 font-sans text-[10px] text-muted-foreground">
-                {i + 1}
-              </kbd>
+              Projesiz (iş değil)
             </button>
-          ))}
+            {(remainingProjects.length > 0 || quick.length === 0) && (
+              <ProjectSelect
+                value=""
+                projects={remainingProjects.length > 0 ? remainingProjects : projects}
+                placeholder={quick.length ? "Başka proje…" : "Projeye ata…"}
+                className="h-7 w-36 text-xs"
+                onChange={(v) => onPick(v, note.trim())}
+              />
+            )}
+          </div>
         </div>
-        <ProjectSelect
-          value=""
-          projects={projects}
-          placeholder={quick.length ? "Başka proje…" : "Projeye ata…"}
-          extra={[{ value: NO_PROJECT, label: "Projesiz (iş değil)" }]}
-          className="w-full"
-          onChange={(v) => onPick(v, note.trim())}
-        />
       </div>
     </>
   );

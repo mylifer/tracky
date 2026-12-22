@@ -398,3 +398,65 @@ test("Komut paleti ve aralık menüsü: Tab odağı diyalog içinde kalır ve Es
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
 });
+
+test("Gün planı: boş alana sürüklenen yeni blok tek tıkla son iş şablonundan ya da 1–4 kısayoluyla eklenir", async ({
+  app,
+  page,
+}) => {
+  await app.open("Gün");
+  await page.getByRole("button", { name: "Öner" }).click();
+  // İlk taslağa ("Portal" 09:00–11:00) "API entegrasyonu" adını vererek onayla.
+  await page.locator("[data-plan=draft]").first().click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("textbox", { name: "Blok adı" }).fill("API entegrasyonu");
+  await dialog.getByRole("button", { name: "Onayla" }).click();
+  const blocks = page.locator("[data-plan=block]");
+  await expect(blocks).toHaveCount(1);
+  await expect(dialog).toHaveCount(0);
+
+  // Onaylı 09:00–11:00 bloğunun koordinatlarından 11:35–12:20 boş alanına sürükle.
+  const drafts = page.locator("[data-plan=draft]");
+  await drafts.nth(1).scrollIntoViewIfNeeded();
+  const box = (await blocks.first().boundingBox())!;
+  const hourPx = (box.height + 2) / 2;
+  const x = box.x + box.width / 2;
+  const yStart = box.y + box.height + hourPx * 0.6;
+  const yEnd = yStart + hourPx * 0.75;
+  await page.mouse.move(x, yStart);
+  await page.mouse.down();
+  await page.mouse.move(x, yEnd, { steps: 6 });
+  await expect(page.getByText("Bırak: projeye ata")).toBeVisible();
+  await page.mouse.up();
+
+  const menu = page.getByRole("dialog", { name: "Aralığı ata" });
+  await expect(menu).toBeVisible();
+  const presets = menu.getByRole("group", { name: "Son işlerden ekle" });
+  await expect(presets.getByRole("button", { name: /API entegrasyonu/ })).toBeVisible();
+  // Tek tıkla hem açıklama hem proje atanır.
+  await presets.getByRole("button", { name: /API entegrasyonu/ }).click();
+  await expect(menu).toHaveCount(0);
+  await expect(blocks).toHaveCount(2);
+  await expect(blocks.nth(1)).toContainText("API entegrasyonu");
+
+  // Başka bir boş aralıkta (07:45–08:30) menü açılır açılmaz "2" tuşu inputa yazmak yerine Trumore'a atar.
+  await page.getByText("07:00", { exact: true }).scrollIntoViewIfNeeded();
+  const box2 = (await blocks.first().boundingBox())!;
+  const yEarlyStart = box2.y - hourPx * 1.25;
+  const yEarlyEnd = box2.y - hourPx * 0.5;
+  await page.mouse.move(x, yEarlyStart);
+  await page.mouse.down();
+  await page.mouse.move(x, yEarlyEnd, { steps: 6 });
+  await expect(page.getByText("Bırak: projeye ata")).toBeVisible();
+  await page.mouse.up();
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("2");
+  await expect(menu).toHaveCount(0);
+  await expect(blocks).toHaveCount(3);
+  const calls = await app.calls("save_plan");
+  const latest = calls[calls.length - 1].args.blocks as PlanBlock[];
+  expect(latest.map((b) => [b.projectId, b.note])).toEqual([
+    [TRUMORE, ""],
+    [PORTAL, "API entegrasyonu"],
+    [PORTAL, "API entegrasyonu"],
+  ]);
+});
