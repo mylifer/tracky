@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Check, Combine, Scissors, Trash2 } from "lucide-react";
 import type { CalendarMeeting, PlanBlock, Tag, WindowSpan } from "../../api";
 import { api, formatDuration, NO_PROJECT } from "../../api";
@@ -1286,7 +1286,26 @@ function PaintMenu({
     };
   }, [quick, onPick, onClose, note]);
 
+  const margin = 12;
   const width = 304;
+  const [pos, setPos] = useState(() => ({
+    left: Math.max(margin, Math.min(sel.x + 12, window.innerWidth - width - margin)),
+    top: Math.max(margin, Math.min(sel.y, window.innerHeight - 480)),
+  }));
+
+  useLayoutEffect(() => {
+    const updatePos = () => {
+      const el = menuRef.current;
+      const h = el ? el.offsetHeight : 480;
+      const nextLeft = Math.max(margin, Math.min(sel.x + 12, window.innerWidth - width - margin));
+      const nextTop = Math.max(margin, Math.min(sel.y, window.innerHeight - h - margin));
+      setPos((prev) => (prev.left === nextLeft && prev.top === nextTop ? prev : { left: nextLeft, top: nextTop }));
+    };
+    updatePos();
+    window.addEventListener("resize", updatePos);
+    return () => window.removeEventListener("resize", updatePos);
+  }, [sel.x, sel.y, visiblePresets.length, apps.length, quick.length]);
+
   return (
     <>
       <div className="fixed inset-0 z-40" onPointerDown={onClose} />
@@ -1296,11 +1315,11 @@ function PaintMenu({
         role="dialog"
         aria-modal="true"
         aria-label="Aralığı ata"
-        className="fixed z-50 space-y-2.5 rounded-xl border border-border/80 bg-popover p-3 text-popover-foreground shadow-xl outline-none"
+        className="fixed z-50 max-h-[calc(100vh-24px)] space-y-2.5 overflow-y-auto rounded-xl border border-border/80 bg-popover p-3 text-popover-foreground shadow-xl outline-none"
         style={{
-          left: Math.min(sel.x + 12, window.innerWidth - width - 12),
-          top: Math.max(12, Math.min(sel.y, window.innerHeight - 440)),
-          width,
+          left: pos.left,
+          top: pos.top,
+          width: Math.min(width, Math.max(240, window.innerWidth - margin * 2)),
         }}
       >
         <div className="flex items-center justify-between gap-2">
