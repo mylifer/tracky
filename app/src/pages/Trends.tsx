@@ -28,7 +28,8 @@ import { BudgetSection } from "./trends/BudgetSection";
 import { LocalAnalystBar } from "./trends/LocalAnalystBar";
 
 const WEEK_OPTIONS = [8, 12, 26] as const;
-type Kind = "projects" | "micro" | "categories" | "rhythm";
+export type TrendKind = "projects" | "micro" | "categories" | "rhythm";
+type Kind = TrendKind;
 
 /**
  * Eğilimler: proje ve kategorilerin son haftalardaki süresi. Her satır kendi renginde küçük bir
@@ -118,16 +119,24 @@ export function prefetchTrends(weeks = 8): void {
 }
 
 export default function Trends({
+  kind: controlledKind,
+  onKind,
+  hideKindTabs = false,
   onSearch,
   onAddProject,
   onOpenProjectMicro,
 }: {
+  kind?: Kind;
+  onKind?: (k: Kind) => void;
+  hideKindTabs?: boolean;
   onSearch: (query: string) => void;
   onAddProject: () => void;
   onOpenProjectMicro?: (projectId: string) => void;
 }) {
   const [weeks, setWeeks] = useState<number>(8);
-  const [kind, setKind] = useState<Kind | null>(null);
+  const [ownKind, setOwnKind] = useState<Kind | null>(null);
+  const kind = controlledKind ?? ownKind;
+  const setKind = onKind ?? setOwnKind;
   const [microMap, setMicroMap] = useState<Record<string, MicroProject[]>>({});
   const [microProjectId, setMicroProjectId] = useState<string | null>(null);
   const initial = trendsCache.get(weeks);
@@ -295,40 +304,44 @@ export default function Trends({
 
   return (
     <Page title="Eğilimler">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <Tabs value={shownKind} onValueChange={(v) => setKind(v as Kind)}>
-          <TabsList aria-label="Tür">
-            <TabsTrigger value="projects" className="px-3">
-              Projeler
-            </TabsTrigger>
-            <TabsTrigger value="micro" className="gap-1.5 px-3">
-              <span>Alt projeler</span>
-              {microProjectsList.length > 0 && (
-                <span className="rounded-full bg-primary/15 px-1.5 py-px text-[10px] font-semibold text-primary tabular">
-                  {microProjectsList.reduce((s, x) => s + x.list.length, 0)}
-                </span>
-              )}
-            </TabsTrigger>
-            <TabsTrigger value="categories" className="px-3">
-              Kategoriler
-            </TabsTrigger>
-            <TabsTrigger value="rhythm" className="px-3">
-              Ritim
-            </TabsTrigger>
-          </TabsList>
-        </Tabs>
-        {shownKind !== "micro" && (
-          <Tabs value={String(weeks)} onValueChange={(v) => setWeeks(Number(v))}>
-            <TabsList aria-label="Dönem">
-              {WEEK_OPTIONS.map((w) => (
-                <TabsTrigger key={w} value={String(w)} className="px-3">
-                  {w} hafta
+      {(!hideKindTabs || shownKind !== "micro") && (
+        <div className={cn("flex flex-wrap items-center gap-3", hideKindTabs ? "justify-end" : "justify-between")}>
+          {!hideKindTabs && (
+            <Tabs value={shownKind} onValueChange={(v) => setKind(v as Kind)}>
+              <TabsList aria-label="Tür">
+                <TabsTrigger value="projects" className="px-3">
+                  Projeler
                 </TabsTrigger>
-              ))}
-            </TabsList>
-          </Tabs>
-        )}
-      </div>
+                <TabsTrigger value="micro" className="gap-1.5 px-3">
+                  <span>Alt projeler</span>
+                  {microProjectsList.length > 0 && (
+                    <span className="rounded-full bg-primary/15 px-1.5 py-px text-[10px] font-semibold text-primary tabular">
+                      {microProjectsList.reduce((s, x) => s + x.list.length, 0)}
+                    </span>
+                  )}
+                </TabsTrigger>
+                <TabsTrigger value="categories" className="px-3">
+                  Kategoriler
+                </TabsTrigger>
+                <TabsTrigger value="rhythm" className="px-3">
+                  Ritim
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
+          )}
+          {shownKind !== "micro" && (
+            <Tabs value={String(weeks)} onValueChange={(v) => setWeeks(Number(v))}>
+              <TabsList aria-label="Dönem">
+                {WEEK_OPTIONS.map((w) => (
+                  <TabsTrigger key={w} value={String(w)} className="px-3">
+                    {w} hafta
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </Tabs>
+          )}
+        </div>
+      )}
       <ErrorText>{error}</ErrorText>
       <LocalAnalystBar />
       {data && shownKind !== "rhythm" && shownKind !== "micro" && (
