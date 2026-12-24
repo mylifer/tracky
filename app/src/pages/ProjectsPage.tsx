@@ -44,17 +44,23 @@ const SEARCH_FROM = 9;
  * (Müşteriler sayfasından gelince).
  */
 export default function ProjectsPage({
+  period: controlledPeriod,
+  onPeriod,
   open,
   initialTab = "overview",
   onOpen,
   onSuggestions,
 }: {
+  period?: Period;
+  onPeriod?: (p: Period) => void;
   open: string | null;
   initialTab?: DetailTab;
   onOpen: (id: string | null, tab?: DetailTab) => void;
   onSuggestions?: (s: Suggestions) => void;
 }) {
-  const [period, setPeriod] = useState<Period>("week");
+  const [ownPeriod, setOwnPeriod] = useState<Period>("week");
+  const period = controlledPeriod ?? ownPeriod;
+  const setPeriod = onPeriod ?? setOwnPeriod;
   const { data, error: loadError } = useInsights(period);
   const [tab, setTab] = useState<DetailTab>(initialTab);
   const [apps, setApps] = useState<UsageTotal[]>([]);

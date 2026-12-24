@@ -40,14 +40,14 @@ struct Month {
     meetings: Vec<Meeting>,
 }
 
-fn month(app: &AppHandle, month: &str) -> CmdResult<Month> {
+fn month(app: &AppHandle, month: &str, need_meetings: bool) -> CmdResult<Month> {
     let days = month_days(month)?;
     let mut starts: Vec<_> = days.iter().map(|d| local_midnight(*d)).collect();
     let last = *days.last().ok_or("geçersiz ay")?;
     starts.push(local_midnight(last + Days::new(1)));
     // Henüz başlamamış toplantılar yapılmış iş sayılmaz (ayın kalanındaki tekrarlar).
     let until = starts[days.len()].min(Utc::now());
-    let meetings = if until > starts[0] {
+    let meetings = if need_meetings && until > starts[0] {
         crate::calendar::meetings(app, starts[0], until)
     } else {
         Vec::new()
@@ -110,10 +110,15 @@ pub async fn client_report(
     client: Option<String>,
     source: Option<ReportSource>,
 ) -> CmdResult<ClientReport> {
-    let month = self::month(&app, &month)?;
-    let shared = app.state::<Shared>();
-    let store = lock(&shared.store);
-    build(&store, month, client.as_deref(), source)
+    tauri::async_runtime::spawn_blocking(move || {
+        let need_meetings = source != Some(ReportSource::Tracked);
+        let month = self::month(&app, &month, need_meetings)?;
+        let shared = app.state::<Shared>();
+        let store = lock(&shared.store);
+        build(&store, month, client.as_deref(), source)
+    })
+    .await
+    .map_err(err)?
 }
 
 /// Raporu kaydetme penceresinde seçilen Excel dosyasına yazar; vazgeçilirse `None`.
@@ -124,7 +129,7 @@ pub async fn export_client_report(
     client: Option<String>,
     source: Option<ReportSource>,
 ) -> CmdResult<Option<String>> {
-    let month = self::month(&app, &month)?;
+    let month = self::month(&app, &month, source != Some(ReportSource::Tracked))?;
     let (report, client_name, consultant) = {
         let shared = app.state::<Shared>();
         let store = lock(&shared.store);
