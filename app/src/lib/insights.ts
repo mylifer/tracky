@@ -194,10 +194,12 @@ export type Insights = {
   rules: Rule[];
   budgets: Budgets | null;
   /**
-   * Ana sayının kaynağı: zaman çizelgesi varsa ona yazılan saat (aslolan), yoksa takip edilen
-   * süre. `weekly`, `cur` ve `prev` bu kaynaktandır (saniye).
+   * Ana sayının kaynağı: zaman çizelgesi varsa ona bağlı projelerde çizelge saati (aslolan),
+   * bağlı olmayan projelerde ya da çizelge yoksa plan + takip edilen süre.
    */
   source: "timesheet" | "tracked";
+  /** Bir zaman çizelgesine bağlı proje kimlikleri (bağlı olmayanlar plan + takip süresini kullanır). */
+  timesheetProjects: Set<string>;
   /** Hafta başları (eskiden yeniye); son hafta süren hafta. */
   periods: string[];
   /** Proje → haftalık süre (saniye), `periods` sırasıyla. */
@@ -210,6 +212,14 @@ export type Insights = {
   tracked: Map<string, number>;
   versus: string;
 };
+
+/** Tek bir projenin ana sayısının kaynağı: çizelgeye bağlıysa "timesheet", değilse "tracked". */
+export function projectSource(
+  data: Pick<Insights, "source" | "timesheetProjects">,
+  projectId: string,
+): "timesheet" | "tracked" {
+  return data.source === "timesheet" && data.timesheetProjects.has(projectId) ? "timesheet" : "tracked";
+}
 
 /** Ana sayının biçimi: çizelge saati "96,75 sa", takip edilen süre "23sa 26dk". */
 export function formatMain(data: Pick<Insights, "source">, seconds: number): string {
@@ -272,7 +282,12 @@ export async function timesheetWeekly(periods: string[]): Promise<Map<string, nu
   return (await fromTimesheet(week, week, periods, new Date()))?.weekly ?? null;
 }
 
-type Sheet = { cur: Map<string, number>; prev: Map<string, number>; weekly: Map<string, number[]> };
+type Sheet = {
+  cur: Map<string, number>;
+  prev: Map<string, number>;
+  weekly: Map<string, number[]>;
+  mappedProjects: Set<string>;
+};
 
 /**
  * Zaman çizelgesinden dönem, önceki dönem ve haftalık seriler (saniye). Başlamamış satırlar
@@ -281,6 +296,7 @@ type Sheet = { cur: Map<string, number>; prev: Map<string, number>; weekly: Map<
 async function fromTimesheet(cur: Range, prev: Range, periods: string[], now: Date): Promise<Sheet | null> {
   const sheets = (await api.timesheetConfig()).timesheets.filter((t) => t.projects.length > 0);
   if (sheets.length === 0) return null;
+  const mappedProjects = new Set(sheets.flatMap((t) => t.projects.map((p) => p.projectId)));
   const weekStarts = periods.map(parsePeriod);
   const day = today();
   const from = [prev.start, weekStarts[0] ?? cur.start].reduce((a, b) => (b < a ? b : a), cur.start);
@@ -290,7 +306,7 @@ async function fromTimesheet(cur: Range, prev: Range, periods: string[], now: Da
   const end = wantEnd < addDays(day, 1) ? wantEnd : addDays(day, 1);
   const days = Math.max(0, daysBetween(from, end));
   const rows = days > 0 ? await timesheetRows(from, days) : [];
-  const out: Sheet = { cur: new Map(), prev: new Map(), weekly: new Map() };
+  const out: Sheet = { cur: new Map(), prev: new Map(), weekly: new Map(), mappedProjects };
   const add = (m: Map<string, number>, id: string, v: number) => m.set(id, (m.get(id) ?? 0) + v);
   const inRange = (d: Date, r: Range) => d >= r.start && d < addDays(r.start, r.days);
   for (const e of rows) {
@@ -324,6 +340,63 @@ function periodKey(period: Period): string {
   return typeof period === "string" ? period : `${period.start}:${period.end}`;
 }
 
+/**
+ * Çizelgeye bağlı projelerde çizelge verisini, bağlı olmayanlarda plan + takip verisini birleştirir.
+ */
+export function mergeProjectSources({
+  sheet,
+  trackedCur,
+  trackedPrev,
+  trackedWeekly,
+  trackedPeriods,
+  periods,
+}: {
+  sheet: Pick<Sheet, "cur" | "prev" | "weekly" | "mappedProjects"> | null;
+  trackedCur: Map<string, number>;
+  trackedPrev: Map<string, number>;
+  trackedWeekly: Map<string, number[]>;
+  trackedPeriods: string[];
+  periods: string[];
+}): {
+  cur: Map<string, number>;
+  prev: Map<string, number>;
+  weekly: Map<string, number[]>;
+  timesheetProjects: Set<string>;
+} {
+  if (!sheet) {
+    return { cur: trackedCur, prev: trackedPrev, weekly: trackedWeekly, timesheetProjects: new Set() };
+  }
+  const periodIdx = new Map(periods.map((p, i) => [isoDate(parsePeriod(p)), i]));
+  const alignSeries = (src: number[]): number[] => {
+    if (trackedPeriods.length === periods.length) return src;
+    const out = new Array<number>(periods.length).fill(0);
+    for (let i = 0; i < trackedPeriods.length && i < src.length; i++) {
+      const idx = periodIdx.get(isoDate(parsePeriod(trackedPeriods[i])));
+      if (idx !== undefined) out[idx] += src[i];
+    }
+    return out;
+  };
+  const mergeMap = (sheetMap: Map<string, number>, trackedMap: Map<string, number>) => {
+    const out = new Map<string, number>();
+    for (const [id, v] of sheetMap) out.set(id, v);
+    for (const [id, v] of trackedMap) {
+      if (!sheet.mappedProjects.has(id)) out.set(id, v);
+    }
+    return out;
+  };
+  const weekly = new Map<string, number[]>();
+  for (const [id, series] of sheet.weekly) weekly.set(id, series);
+  for (const [id, series] of trackedWeekly) {
+    if (!sheet.mappedProjects.has(id)) weekly.set(id, alignSeries(series));
+  }
+  return {
+    cur: mergeMap(sheet.cur, trackedCur),
+    prev: mergeMap(sheet.prev, trackedPrev),
+    weekly,
+    timesheetProjects: sheet.mappedProjects,
+  };
+}
+
 async function fetchInsights(period: Period): Promise<Insights> {
   const now = new Date();
   const { cur, prev, versus } = periodRanges(period, now);
@@ -339,9 +412,19 @@ async function fetchInsights(period: Period): Promise<Insights> {
     report(prev),
     fromTimesheet(cur, prev, expectedPeriods, now).catch(() => null),
   ]);
-  const weekly = new Map<string, number[]>();
-  for (const s of trends.projects) if (s.id) weekly.set(s.id, s.seconds);
+  const trackedWeekly = new Map<string, number[]>();
+  for (const s of trends.projects) if (s.id) trackedWeekly.set(s.id, s.seconds);
   const tracked = toMap(c.projects);
+  const trackedPrev = toMap(p.projects);
+  const periods = sheet && trends.periods.length < expectedPeriods.length ? expectedPeriods : trends.periods;
+  const merged = mergeProjectSources({
+    sheet,
+    trackedCur: tracked,
+    trackedPrev,
+    trackedWeekly,
+    trackedPeriods: trends.periods,
+    periods,
+  });
   return {
     tags: t.tags,
     projects: t.tags.filter((x) => x.kind === "project"),
@@ -350,10 +433,11 @@ async function fetchInsights(period: Period): Promise<Insights> {
     rules: t.rules,
     budgets,
     source: sheet ? "timesheet" : "tracked",
-    periods: sheet && trends.periods.length < expectedPeriods.length ? expectedPeriods : trends.periods,
-    weekly: sheet?.weekly ?? weekly,
-    cur: sheet?.cur ?? tracked,
-    prev: sheet?.prev ?? toMap(p.projects),
+    timesheetProjects: merged.timesheetProjects,
+    periods,
+    weekly: merged.weekly,
+    cur: merged.cur,
+    prev: merged.prev,
     tracked,
     versus,
   };

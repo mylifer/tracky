@@ -87,22 +87,27 @@ pub fn build(
         }
         let class = classifier.classify(s);
         let mine = class.project.as_deref() == Some(project);
-        spans.push((start, end, s, class.category.clone(), class.project));
+        let plan_gap = s.is_plan_gap();
+        if !plan_gap {
+            spans.push((start, end, s, class.category.clone(), class.project));
+        }
         if !mine {
             continue;
         }
         let ms = (end - start).num_milliseconds();
         total += ms;
-        *categories.entry(class.category).or_default() += ms;
-        apps.entry(s.app_id.as_str())
-            .or_insert((s.app_name.as_str(), 0))
-            .1 += ms;
-        let title = if s.title.trim().is_empty() {
-            s.app_name.as_str()
-        } else {
-            s.title.as_str()
-        };
-        *titles.entry((s.app_name.as_str(), title)).or_default() += ms;
+        if !plan_gap {
+            *categories.entry(class.category).or_default() += ms;
+            apps.entry(s.app_id.as_str())
+                .or_insert((s.app_name.as_str(), 0))
+                .1 += ms;
+            let title = if s.title.trim().is_empty() {
+                s.app_name.as_str()
+            } else {
+                s.title.as_str()
+            };
+            *titles.entry((s.app_name.as_str(), title)).or_default() += ms;
+        }
         for (i, day_start) in day_starts.iter().enumerate() {
             let day_end = day_starts.get(i + 1).copied().unwrap_or(to);
             let (a, b) = (start.max(*day_start), end.min(day_end));

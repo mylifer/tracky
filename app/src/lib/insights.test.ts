@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { change, customLabel, periodRanges, prevPeriodEmpty, prevPeriodLabel, sumWeekly } from "./insights";
+import {
+  change,
+  customLabel,
+  mergeProjectSources,
+  periodRanges,
+  prevPeriodEmpty,
+  prevPeriodLabel,
+  projectSource,
+  sumWeekly,
+} from "./insights";
 import { isoDate } from "./dates";
 
 describe("dönem aralıkları", () => {
@@ -87,5 +96,48 @@ describe("toplamlar", () => {
       ["b", [10, 0, 5]],
     ]);
     expect(sumWeekly(weekly, ["a", "b", "yok"], 3)).toEqual([11, 2, 8]);
+  });
+});
+
+describe("mergeProjectSources", () => {
+  it("çizelgeye bağlı projede çizelgeyi, bağlı olmayan projede plan+takip süresini kullanır", () => {
+    const periods = ["2026-12-07", "2026-12-14", "2026-12-21"];
+    const merged = mergeProjectSources({
+      sheet: {
+        mappedProjects: new Set(["tru"]),
+        cur: new Map([["tru", 7200]]),
+        prev: new Map([["tru", 3600]]),
+        weekly: new Map([["tru", [0, 3600, 7200]]]),
+      },
+      trackedCur: new Map([
+        ["tru", 9000],
+        ["mie", 6900],
+      ]),
+      trackedPrev: new Map([
+        ["tru", 4000],
+        ["mie", 1800],
+      ]),
+      trackedWeekly: new Map([
+        ["tru", [4000, 9000]],
+        ["mie", [1800, 6900]],
+      ]),
+      trackedPeriods: ["2026-12-14", "2026-12-21"],
+      periods,
+    });
+
+    // Çizelgeye bağlı proje (tru): çizelge değerini korur
+    expect(merged.cur.get("tru")).toBe(7200);
+    expect(merged.prev.get("tru")).toBe(3600);
+    expect(merged.weekly.get("tru")).toEqual([0, 3600, 7200]);
+
+    // Çizelgeye bağlı olmayan proje (mie): plan + takip süresini alır ve dönemlere hizalanır
+    expect(merged.cur.get("mie")).toBe(6900);
+    expect(merged.prev.get("mie")).toBe(1800);
+    expect(merged.weekly.get("mie")).toEqual([0, 1800, 6900]);
+
+    expect(projectSource({ source: "timesheet", timesheetProjects: merged.timesheetProjects }, "tru")).toBe(
+      "timesheet",
+    );
+    expect(projectSource({ source: "timesheet", timesheetProjects: merged.timesheetProjects }, "mie")).toBe("tracked");
   });
 });

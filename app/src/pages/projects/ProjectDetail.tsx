@@ -12,7 +12,15 @@ import { budgetRatio, formatDays, isMonthlyBudget, monthlyPace, weeksLeft } from
 import { addDays, daysBetween, formatDate, isoDate, parseIsoDate, startOfWeek, today } from "../../lib/dates";
 import { friendlyError, useChanged } from "../../lib/feedback";
 import TrendCard from "../../components/TrendCard";
-import { formatMain, periodWord, prevPeriodEmpty, WEEKS, type Insights, type Period } from "../../lib/insights";
+import {
+  formatMain,
+  periodWord,
+  prevPeriodEmpty,
+  projectSource,
+  WEEKS,
+  type Insights,
+  type Period,
+} from "../../lib/insights";
 import { NO_CLIENT, tagColor, UNCATEGORIZED } from "../../lib/tags";
 
 export type DetailTab = "overview" | "micro" | "blocks" | "settings";
@@ -159,7 +167,8 @@ function Overview({
   const budget = data.budgets?.projects.find((b) => b.id === project.id);
   const dayHours = data.budgets?.dayHours ?? 8;
   const tracked = data.tracked.get(project.id) ?? 0;
-  const sheet = data.source === "timesheet";
+  const pSource = projectSource(data, project.id);
+  const sheet = pSource === "timesheet";
   const left = budget ? weeksLeft(budget.budgetSeconds - budget.usedSeconds, weekly) : null;
   const tagName = (id: string | null) => data.tags.find((t) => t.id === id);
 
@@ -168,14 +177,20 @@ function Overview({
       <ErrorText>{error}</ErrorText>
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat
-          label={`${sheet ? "Çizelgede" : "Takip edilen"} · ${periodWord(period)}`}
-          value={formatMain(data, cur)}
+          label={`${sheet ? "Çizelgede" : "Plan ve takip"} · ${periodWord(period)}`}
+          value={formatMain({ source: pSource }, cur)}
           hint={<Versus cur={cur} prev={prev} text={data.versus} prevEmpty={prevPeriodEmpty(period)} />}
         />
         <Stat
           label={`Takip edilen · ${periodWord(period)}`}
           value={formatDuration(tracked)}
-          hint={sheet ? "Bilgisayarda takip edilen süre" : "Zaman çizelgesi kurulmadı"}
+          hint={
+            sheet
+              ? "Planlanan ve bilgisayarda takip edilen süre"
+              : data.source === "timesheet"
+                ? "Zaman çizelgesine bağlı değil"
+                : "Zaman çizelgesi kurulmadı"
+          }
         />
         <Stat
           label="Ortalama odak bloğu"

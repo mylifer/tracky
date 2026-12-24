@@ -1505,21 +1505,23 @@ fn plan_day_cross_layer_invariants_hold_across_all_views() {
     let monthly = store.monthly_project_totals(2026).unwrap();
     assert_eq!(monthly[10].get(&p_id).copied(), Some(4 * 3600)); // Kasım = index 10
 
-    // 3. Report (takip toplamı şişmeden proje dağılımı 3sa göstermeli)
+    // 3. Report: takip toplamı ve uygulama listesi şişmeden proje dağılımı 4sa (3sa + 1sa çevrimdışı plan) göstermeli
     let rep = store.report(day0, day1, &[day0], true).unwrap();
     assert_eq!(rep.total_seconds, 3 * 3600 + 30 * 60);
+    assert!(rep.apps.iter().all(|a| !a.app_id.is_empty()));
     let rep_proj = rep
         .projects
         .iter()
         .find(|b| b.id.as_deref() == Some(p_id.as_str()))
         .map(|b| b.seconds);
-    assert_eq!(rep_proj, Some(3 * 3600));
+    assert_eq!(rep_proj, Some(4 * 3600));
 
-    // 4. ProjectStats, Trends ve Rhythm plan bloğunu görmeli
+    // 4. ProjectStats, Trends ve Rhythm plan bloğunu (çevrimdışı dilim dahil) görmeli
     let ps = store
         .project_stats(&p_id, day0, day1, &[day0], |_| 0)
         .unwrap();
-    assert_eq!(ps.total_seconds, 3 * 3600);
+    assert_eq!(ps.total_seconds, 4 * 3600);
+    assert!(ps.apps.iter().all(|a| !a.app_id.is_empty()));
 
     let tr = store.trends(&[day0, day1]).unwrap();
     let tr_proj = tr
@@ -1527,7 +1529,7 @@ fn plan_day_cross_layer_invariants_hold_across_all_views() {
         .iter()
         .find(|s| s.id.as_deref() == Some(p_id.as_str()))
         .map(|s| s.seconds[0]);
-    assert_eq!(tr_proj, Some(3 * 3600));
+    assert_eq!(tr_proj, Some(4 * 3600));
 
     let rh = store.rhythm(day0, day1).unwrap();
     assert!(rh.projects.iter().any(|p| p.project_id == p_id));
