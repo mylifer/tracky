@@ -7,7 +7,7 @@ import { Button } from "../components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { addMonths, formatMonth, isoDate, parseIsoDate, startOfMonth, today } from "../lib/dates";
-import { friendlyError, toast, useChanged } from "../lib/feedback";
+import { CHANGED, friendlyError, toast, useChanged } from "../lib/feedback";
 import { NO_CLIENT } from "../lib/tags";
 import { cn } from "../lib/utils";
 
@@ -26,25 +26,62 @@ const SOURCE_LABEL: Record<ReportSource, string> = {
   tracked: "Takip edilen süre",
 };
 
+/** Sekme geçişlerinde anlık açılış için bellek önbelleği (stale-while-revalidate). */
+const reportCache = new Map<string, { data: Report; version: number; at: number }>();
+let reportCacheVersion = 0;
+const REPORT_FRESH_MS = 30_000;
+if (typeof window !== "undefined") {
+  window.addEventListener(CHANGED, () => {
+    reportCacheVersion += 1;
+  });
+}
+
+function cacheKey(month: string, client: string, source: ReportSource | null): string {
+  return `${month}/${client}/${source ?? "auto"}`;
+}
+
+/** Arka planda bu ayın müşteri raporunu sessizce ısıtır (Aylık rapor sekmesi 0 ms açılsın). */
+export function prefetchClientReport(month: string = isoDate(startOfMonth(today()))): void {
+  const key = cacheKey(month, ALL, null);
+  const cached = reportCache.get(key);
+  if (cached && cached.version === reportCacheVersion && Date.now() - cached.at < REPORT_FRESH_MS) return;
+  const fetchVersion = reportCacheVersion;
+  api.clientReport(month, null, null).then(
+    (data) => {
+      const cur = reportCache.get(key);
+      if (fetchVersion === reportCacheVersion && (!cur || fetchVersion >= cur.version)) {
+        reportCache.set(key, { data, version: fetchVersion, at: Date.now() });
+      }
+    },
+    () => {},
+  );
+}
+
 /**
  * Aylık müşteri raporu: projelerin gün gün saatleri (müşteri onayı ve fatura için). Ayda zaman
  * çizelgesi kaydı varsa firmaya yazılan (yuvarlanmış) saatler, yoksa takip edilen süre; kullanıcı
  * ikisi arasında geçebilir. Excel'e aktarılır ya da yazdırılır (yazdırırken yalnızca rapor).
  */
-export default function ClientReport() {
+export default function ClientReport({ embedded = false }: { embedded?: boolean } = {}) {
   const [month, setMonth] = useState(isoDate(startOfMonth(today())));
   const [client, setClient] = useState<string>(ALL);
   // `null`: kendisi seçer (zaman çizelgesi varsa o).
   const [source, setSource] = useState<ReportSource | null>(null);
   const [clients, setClients] = useState<Client[]>([]);
-  const [loaded, setLoaded] = useState<{ key: string; data: Report } | null>(null);
+  const reqKey = cacheKey(month, client, source);
+  const [loaded, setLoaded] = useState<{ key: string; data: Report } | null>(() => {
+    const c = reportCache.get(reqKey);
+    return c ? { key: reqKey, data: c.data } : null;
+  });
   const [error, setError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [version, setVersion] = useState(0);
-  const reload = useCallback(() => setVersion((v) => v + 1), []);
+  const reload = useCallback(() => {
+    reportCacheVersion += 1;
+    setVersion((v) => v + 1);
+  }, []);
   useChanged(reload);
 
-  const reqKey = `${month}/${client}/${source ?? "auto"}`;
   const report = loaded?.key === reqKey ? loaded.data : null;
 
   useEffect(() => {
@@ -59,10 +96,16 @@ export default function ClientReport() {
   }, [version]);
 
   useEffect(() => {
+    const cached = reportCache.get(reqKey);
+    if (cached) setLoaded({ key: reqKey, data: cached.data });
+    if (cached && cached.version === reportCacheVersion && Date.now() - cached.at < REPORT_FRESH_MS) return;
+
     let live = true;
+    const fetchVersion = reportCacheVersion;
     api.clientReport(month, client === ALL ? null : client, source).then(
       (r) => {
         if (!live) return;
+        reportCache.set(reqKey, { data: r, version: fetchVersion, at: Date.now() });
         setLoaded({ key: reqKey, data: r });
         setError(null);
       },
@@ -102,8 +145,8 @@ export default function ClientReport() {
   const shown = report?.source ?? source ?? "timesheet";
 
   return (
-    <div className="w-full space-y-5 px-6 pt-2 pb-10">
-      <h1 className="sr-only">Müşteri raporu</h1>
+    <div className={cn("w-full space-y-5", embedded ? "" : "px-6 pt-2 pb-10")}>
+      {!embedded && <h1 className="sr-only">Müşteri raporu</h1>}
       <div className="flex flex-wrap items-center gap-3">
         <div className="flex items-center gap-1">
           <Button variant="ghost" size="icon-sm" onClick={() => changeMonth(-1)} aria-label="Önceki ay">
@@ -166,7 +209,9 @@ export default function ClientReport() {
       </div>
       <ErrorText>{error}</ErrorText>
 
-      {report && report.rows.length === 0 ? (
+      {!report && !error ? (
+        <div className="skeleton h-64 rounded-xl" />
+      ) : report && report.rows.length === 0 ? (
         <p className="rounded-xl border border-dashed px-5 py-4 text-sm text-muted-foreground">
           {report.source === "timesheet"
             ? "Bu ay için onaylanmış zaman çizelgesi kaydı yok."

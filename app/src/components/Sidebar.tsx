@@ -1,20 +1,16 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  Building2,
   Command as CommandIcon,
   FileSpreadsheet,
-  FolderKanban,
   House,
   Inbox,
   Pause,
   Play,
-  ReceiptText,
   RefreshCw,
   Search as SearchIcon,
   Settings2,
   Tags,
   TrendingUp,
-  Wallet,
 } from "lucide-react";
 import { api, formatDuration, type Suggestions, type SyncStatus, type TrackingStatus, type UpdateStatus } from "../api";
 import { isoDate, formatTime, parseIsoDate, startOfWeek, today } from "../lib/dates";
@@ -115,6 +111,8 @@ export function useSidebarBadges(_view: View): SidebarBadges {
     onSuggestions,
   };
 }
+
+const ANALYSIS_VIEWS = new Set<View>(["trends", "clients", "projects", "budgets", "client-report"]);
 
 /** Ana pencerenin kenar çubuğu: sayfalar, rozetler, güncelleme ve canlı kart. */
 export function Sidebar({
@@ -220,31 +218,17 @@ export function Sidebar({
           </NavItem>
         </NavSection>
         <NavSection title="Analiz">
-          <NavItem icon={<TrendingUp />} active={view === "trends"} onClick={() => onView("trends")}>
-            Eğilimler
-          </NavItem>
-          <NavItem icon={<SearchIcon />} active={view === "search"} onClick={() => onView("search")}>
-            Ara
-          </NavItem>
-        </NavSection>
-        <NavSection title="Müşteri & Finans">
-          <NavItem icon={<Building2 />} active={view === "clients"} onClick={() => onView("clients")}>
-            Müşteriler
-          </NavItem>
           <NavItem
-            icon={<FolderKanban />}
-            active={view === "projects"}
-            onClick={() => onView("projects")}
+            icon={<TrendingUp />}
+            active={ANALYSIS_VIEWS.has(view)}
+            onClick={() => onView("trends")}
             badge={badges.suggestions.projects || undefined}
             badgeTitle="Bekleyen proje önerisi"
           >
-            Projeler
+            Analiz
           </NavItem>
-          <NavItem icon={<Wallet />} active={view === "budgets"} onClick={() => onView("budgets")}>
-            Bütçeler
-          </NavItem>
-          <NavItem icon={<ReceiptText />} active={view === "client-report"} onClick={() => onView("client-report")}>
-            Müşteri raporu
+          <NavItem icon={<SearchIcon />} active={view === "search"} onClick={() => onView("search")}>
+            Ara
           </NavItem>
         </NavSection>
         <NavSection title="Yapılandırma">

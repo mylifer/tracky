@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { RotateCw } from "lucide-react";
+import { Building2, FolderKanban, RotateCw, TrendingUp, Wallet } from "lucide-react";
 import { api, type AppStatus, type Tag, type TrackingStatus } from "./api";
 import { appCommands } from "./appCommands";
 import { ANCHOR_KEY as TS_ANCHOR_KEY, MODE_KEY as TS_MODE_KEY } from "./pages/timesheet/shared";
@@ -9,6 +9,7 @@ import Toolbar from "./components/Toolbar";
 import { Toaster } from "./components/Toaster";
 import { CommandPalette, type Command } from "./components/CommandPalette";
 import { Button } from "./components/ui/button";
+import { Tabs, TabsList, TabsTrigger } from "./components/ui/tabs";
 import {
   addDays,
   addMonths,
@@ -23,7 +24,8 @@ import {
 } from "./lib/dates";
 import { friendlyError, notifyChanged, toast, undoLatest, useChanged } from "./lib/feedback";
 import { activeProjects } from "./lib/tags";
-import { prefetchInsights } from "./lib/insights";
+import { prefetchInsights, type Period } from "./lib/insights";
+import { prefetchClientReport } from "./pages/ClientReport";
 import { findUnassignedBlocksToAutoRoute } from "./lib/microProjects";
 import { applyPlatform, useTheme, type ThemePref } from "./lib/theme";
 import { useUpdate } from "./lib/useUpdate";
@@ -44,7 +46,6 @@ const ClientsPage = lazy(() => import("./pages/ClientsPage"));
 const ProjectsPage = lazy(() => import("./pages/ProjectsPage"));
 const Search = lazy(() => import("./pages/Search"));
 const Trends = lazy(() => import("./pages/Trends"));
-const ClientReport = lazy(() => import("./pages/ClientReport"));
 const BudgetsPage = lazy(() => import("./pages/BudgetsPage"));
 const Timesheet = lazy(() => import("./pages/Timesheet"));
 const Review = lazy(() => import("./pages/Review"));
@@ -52,16 +53,20 @@ const Settings = lazy(() => import("./pages/Settings"));
 import { savedReportDate, saveReportDate, savedStartView } from "./lib/startView";
 import { useTauriEvent } from "./lib/useTauriEvent";
 
+type AnalysisView = "trends" | "clients" | "projects" | "budgets" | "client-report";
+const ANALYSIS_VIEWS = new Set<View>(["trends", "clients", "projects", "budgets", "client-report"]);
+const isAnalysisView = (v: View): v is AnalysisView => ANALYSIS_VIEWS.has(v);
+
 const TITLES: Partial<Record<View, string>> = {
   home: "Bugün",
   review: "Gözden geçir",
   timesheet: "Zaman çizelgesi",
-  trends: "Eğilimler",
-  "client-report": "Müşteri raporu",
-  budgets: "Bütçeler",
+  trends: "Analiz",
+  "client-report": "Analiz",
+  budgets: "Analiz",
   search: "Ara",
-  clients: "Müşteriler",
-  projects: "Projeler",
+  clients: "Analiz",
+  projects: "Analiz",
   categories: "Kategoriler",
   settings: "Ayarlar",
 };
@@ -132,6 +137,15 @@ function Splash() {
 
 function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) {
   const [view, setView] = useState<View>(savedStartView);
+  const [lastAnalysis, setLastAnalysis] = useState<AnalysisView>("trends");
+  const [analysisPeriod, setAnalysisPeriod] = useState<Period>("week");
+  // Analiz hub'ında son açık sekmeyi hatırla ve Müşteri Raporu'nu arka planda ısıt.
+  useEffect(() => {
+    if (!isAnalysisView(view)) return;
+    setLastAnalysis(view);
+    prefetchInsights(analysisPeriod);
+    prefetchClientReport();
+  }, [view, analysisPeriod]);
   // Gözden geçir bir aralıkla açılabilir (raporda bakılan dönem); kenar çubuğundan açılınca kendi dönemi.
   const [reviewRange, setReviewRange] = useState<ReviewRange | null>(null);
   const openReview = (range: ReviewRange | null = null) => {
@@ -565,7 +579,10 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
         isMac={isMac}
         view={view}
         badges={badges}
-        onView={setView}
+        onView={(next) => {
+          setOpenProject(null);
+          setView(next === "trends" && !isAnalysisView(view) ? lastAnalysis : next);
+        }}
         onMode={selectMode}
         onSettings={() => openSettings()}
         onOpenSync={() => openSettings("senkronizasyon")}
@@ -644,7 +661,37 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
               />
             ) : (
               <>
-                <Toolbar title={TITLES[view] ?? ""} />
+                <Toolbar title={TITLES[view] ?? ""}>
+                  {isAnalysisView(view) && (
+                    <Tabs
+                      value={view === "client-report" ? "clients" : view}
+                      onValueChange={(v) => {
+                        setOpenProject(null);
+                        setView(v as View);
+                      }}
+                    >
+                      <TabsList aria-label="Analiz sekmeleri">
+                        <TabsTrigger value="trends" className="px-3">
+                          <TrendingUp /> Eğilimler
+                        </TabsTrigger>
+                        <TabsTrigger value="clients" className="px-3">
+                          <Building2 /> Müşteriler
+                        </TabsTrigger>
+                        <TabsTrigger value="projects" className="px-3">
+                          <FolderKanban /> Projeler
+                          {badges.suggestions.projects > 0 && (
+                            <span className="ml-0.5 rounded-full bg-primary/15 px-1.5 text-[10px] font-semibold text-primary tabular">
+                              {badges.suggestions.projects}
+                            </span>
+                          )}
+                        </TabsTrigger>
+                        <TabsTrigger value="budgets" className="px-3">
+                          <Wallet /> Bütçeler
+                        </TabsTrigger>
+                      </TabsList>
+                    </Tabs>
+                  )}
+                </Toolbar>
                 <div key={view} className="page-enter flex-1 overflow-y-auto">
                   {view === "review" && (
                     <Review
@@ -668,7 +715,6 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
                       }}
                     />
                   )}
-                  {view === "client-report" && <ClientReport />}
                   {view === "budgets" && (
                     <BudgetsPage
                       onOpenClients={() => setView("clients")}
@@ -688,8 +734,12 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
                       }}
                     />
                   )}
-                  {view === "clients" && (
+                  {(view === "clients" || view === "client-report") && (
                     <ClientsPage
+                      period={analysisPeriod}
+                      onPeriod={setAnalysisPeriod}
+                      subtab={view === "client-report" ? "report" : "overview"}
+                      onSubtab={(s) => setView(s === "report" ? "client-report" : "clients")}
                       onOpenProjects={() => setView("projects")}
                       onOpenProject={(id) => {
                         setView("projects");
@@ -699,6 +749,8 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
                   )}
                   {view === "projects" && (
                     <ProjectsPage
+                      period={analysisPeriod}
+                      onPeriod={setAnalysisPeriod}
                       open={openProject}
                       initialTab={openProjectTab}
                       onOpen={(id, tab) => {

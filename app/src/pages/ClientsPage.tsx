@@ -1,5 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
-import { Building2, CalendarClock, ChevronDown, LayoutGrid, Plus, Settings2, Table2, Trash2, X } from "lucide-react";
+import {
+  Building2,
+  CalendarClock,
+  ChevronDown,
+  LayoutGrid,
+  Plus,
+  ReceiptText,
+  Settings2,
+  Table2,
+  Trash2,
+  X,
+} from "lucide-react";
 import {
   api,
   formatDuration,
@@ -32,6 +43,7 @@ import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { budgetRatio, budgetState } from "../lib/budget";
 import { friendlyError, notifyChanged, useChanged } from "../lib/feedback";
 import TrendCard from "../components/TrendCard";
+import ClientReport from "./ClientReport";
 import {
   change,
   formatMain,
@@ -101,13 +113,23 @@ function rowsOf(data: Insights): { rows: Row[]; none: Row } {
  * sıralanabilir tablo). Ad, projeler ve bütçe karttan açılan pencerede düzenlenir.
  */
 export default function ClientsPage({
+  period: controlledPeriod,
+  onPeriod,
+  subtab = "overview",
+  onSubtab,
   onOpenProjects,
   onOpenProject,
 }: {
+  period?: Period;
+  onPeriod?: (p: Period) => void;
+  subtab?: "overview" | "report";
+  onSubtab?: (s: "overview" | "report") => void;
   onOpenProjects: () => void;
   onOpenProject: (id: string) => void;
 }) {
-  const [period, setPeriod] = useState<Period>("month");
+  const [ownPeriod, setOwnPeriod] = useState<Period>("month");
+  const period = controlledPeriod ?? ownPeriod;
+  const setPeriod = onPeriod ?? setOwnPeriod;
   const [view, setView] = useState<View>(() => {
     try {
       return localStorage.getItem(VIEW_KEY) === "table" ? "table" : "cards";
@@ -163,93 +185,113 @@ export default function ClientsPage({
   return (
     <div className="w-full space-y-5 px-6 pt-2 pb-10">
       <h1 className="sr-only">Müşteriler</h1>
-      <div className="flex flex-wrap items-center gap-3">
-        <PeriodTabs value={period} onChange={setPeriod} />
-        <div className="flex-1" />
-        <Tabs value={view} onValueChange={(v) => setView(v as View)}>
-          <TabsList aria-label="Görünüm">
-            <TabsTrigger value="cards" className="px-2.5" title="Kartlar">
-              <LayoutGrid /> Kartlar
-            </TabsTrigger>
-            <TabsTrigger value="table" className="px-2.5" title="Tablo">
-              <Table2 /> Tablo
-            </TabsTrigger>
-          </TabsList>
-        </Tabs>
-        <Button size="sm" variant={adding ? "secondary" : "default"} onClick={() => setAdding(!adding)}>
-          <Plus /> Yeni müşteri
-        </Button>
-      </div>
-      {adding && data && (
-        <AddClient
-          clients={data.clients}
-          onAdded={(id) => {
-            setAdding(false);
-            notifyChanged();
-            setEditing(id);
-          }}
-          onError={setError}
-        />
+      {onSubtab && (
+        <div className="flex flex-wrap items-center gap-3">
+          <Tabs value={subtab} onValueChange={(v) => onSubtab(v as "overview" | "report")}>
+            <TabsList aria-label="Müşteriler bölümü">
+              <TabsTrigger value="overview" className="px-3">
+                <Building2 /> Özet
+              </TabsTrigger>
+              <TabsTrigger value="report" className="px-3">
+                <ReceiptText /> Aylık rapor
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
+        </div>
       )}
-      <ErrorText>{error ?? loadError}</ErrorText>
-
-      {!data && !loadError ? (
-        <div className="space-y-3">
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            {[0, 1, 2, 3].map((i) => (
-              <div key={i} className="skeleton h-20 rounded-xl" />
-            ))}
-          </div>
-          <div className="skeleton h-60 rounded-xl" />
-        </div>
-      ) : !data || !none ? null : data.clients.length === 0 ? (
-        <div className="flex items-start gap-3 rounded-xl border border-dashed px-4 py-5 text-sm text-muted-foreground">
-          <Building2 className="size-5 shrink-0" />
-          <p>
-            Henüz müşteri yok. “Yeni müşteri” ile bir ad yaz (örn. Togg), sonra projelerini bağla: raporlarda müşteri
-            bazında toplam süreyi görürsün.
-          </p>
-        </div>
+      {subtab === "report" ? (
+        <ClientReport embedded />
       ) : (
         <>
-          <Summary rows={rows} data={data} period={period} />
-          <Charts rows={rows} none={none} data={data} period={period} />
-          {view === "cards" ? (
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-3">
-              {rows.map((r) => (
-                <ClientCard
-                  key={r.key}
-                  row={r}
+          <div className="flex flex-wrap items-center gap-3">
+            <PeriodTabs value={period} onChange={setPeriod} />
+            <div className="flex-1" />
+            <Tabs value={view} onValueChange={(v) => setView(v as View)}>
+              <TabsList aria-label="Görünüm">
+                <TabsTrigger value="cards" className="px-2.5" title="Kartlar">
+                  <LayoutGrid /> Kartlar
+                </TabsTrigger>
+                <TabsTrigger value="table" className="px-2.5" title="Tablo">
+                  <Table2 /> Tablo
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
+            <Button size="sm" variant={adding ? "secondary" : "default"} onClick={() => setAdding(!adding)}>
+              <Plus /> Yeni müşteri
+            </Button>
+          </div>
+          {adding && data && (
+            <AddClient
+              clients={data.clients}
+              onAdded={(id) => {
+                setAdding(false);
+                notifyChanged();
+                setEditing(id);
+              }}
+              onError={setError}
+            />
+          )}
+          <ErrorText>{error ?? loadError}</ErrorText>
+
+          {!data && !loadError ? (
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                {[0, 1, 2, 3].map((i) => (
+                  <div key={i} className="skeleton h-20 rounded-xl" />
+                ))}
+              </div>
+              <div className="skeleton h-60 rounded-xl" />
+            </div>
+          ) : !data || !none ? null : data.clients.length === 0 ? (
+            <div className="flex items-start gap-3 rounded-xl border border-dashed px-4 py-5 text-sm text-muted-foreground">
+              <Building2 className="size-5 shrink-0" />
+              <p>
+                Henüz müşteri yok. “Yeni müşteri” ile bir ad yaz (örn. Togg), sonra projelerini bağla: raporlarda
+                müşteri bazında toplam süreyi görürsün.
+              </p>
+            </div>
+          ) : (
+            <>
+              <Summary rows={rows} data={data} period={period} />
+              <Charts rows={rows} none={none} data={data} period={period} />
+              {view === "cards" ? (
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-3">
+                  {rows.map((r) => (
+                    <ClientCard
+                      key={r.key}
+                      row={r}
+                      period={period}
+                      source={data.source}
+                      dayHours={data.budgets?.dayHours ?? 8}
+                      onEdit={() => setEditing(r.key)}
+                      onBlocks={r.client ? () => setBlocksOf(r.key) : undefined}
+                      onOpenProject={onOpenProject}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <ClientTable
+                  rows={rows}
                   period={period}
                   source={data.source}
                   dayHours={data.budgets?.dayHours ?? 8}
-                  onEdit={() => setEditing(r.key)}
-                  onBlocks={r.client ? () => setBlocksOf(r.key) : undefined}
-                  onOpenProject={onOpenProject}
+                  onEdit={setEditing}
                 />
-              ))}
-            </div>
-          ) : (
-            <ClientTable
-              rows={rows}
-              period={period}
-              source={data.source}
-              dayHours={data.budgets?.dayHours ?? 8}
-              onEdit={setEditing}
-            />
-          )}
-          {unlinked.length > 0 && (
-            <p className="px-1 text-xs text-muted-foreground">
-              {unlinked.length} proje henüz bir müşteriye bağlı değil:{" "}
-              {unlinked
-                .slice(0, 4)
-                .map((p) => p.name)
-                .join(", ")}
-              {unlinked.length > 4 ? "…" : ""} ·{" "}
-              <button className="underline underline-offset-2 hover:text-foreground" onClick={onOpenProjects}>
-                Projeler'de ata
-              </button>
-            </p>
+              )}
+              {unlinked.length > 0 && (
+                <p className="px-1 text-xs text-muted-foreground">
+                  {unlinked.length} proje henüz bir müşteriye bağlı değil:{" "}
+                  {unlinked
+                    .slice(0, 4)
+                    .map((p) => p.name)
+                    .join(", ")}
+                  {unlinked.length > 4 ? "…" : ""} ·{" "}
+                  <button className="underline underline-offset-2 hover:text-foreground" onClick={onOpenProjects}>
+                    Projeler'de ata
+                  </button>
+                </p>
+              )}
+            </>
           )}
         </>
       )}
