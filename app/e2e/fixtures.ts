@@ -25,22 +25,23 @@ export class App {
     return this.page.getByRole("navigation").getByRole("button", { name: new RegExp(`^${escaped}( |,|$)`) });
   }
 
-  /** Kenar çubuğundan (ya da Analiz hub'ının sekmelerinden) sayfaya git. */
+  /** Kenar çubuğundan (ya da Analiz sol alt-menüsünden) sayfaya git. */
   async open(name: string) {
-    const analysisTabs = new Set(["Eğilimler", "Müşteriler", "Projeler", "Bütçeler"]);
-    if (name === "Müşteri raporu" || analysisTabs.has(name)) {
+    const railMap: Record<string, string> = {
+      Eğilimler: "Proje bazlı",
+      Müşteriler: "Özet",
+      "Müşteri raporu": "Aylık rapor",
+      Projeler: "Projeler",
+      Bütçeler: "Bütçeler",
+    };
+    const railLabel = railMap[name];
+    if (railLabel) {
       await this.nav("Analiz").click();
       await expect(this.nav("Analiz")).toHaveAttribute("aria-current", "page");
-      const topTab = name === "Müşteri raporu" ? "Müşteriler" : name;
-      const escaped = topTab.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const escaped = railLabel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const tab = this.page.getByRole("tab", { name: new RegExp(`^${escaped}( |$)`) });
       await tab.click();
       await expect(tab).toHaveAttribute("aria-selected", "true");
-      if (name === "Müşteri raporu") {
-        const sub = this.page.getByRole("tab", { name: "Aylık rapor" });
-        await sub.click();
-        await expect(sub).toHaveAttribute("aria-selected", "true");
-      }
       return;
     }
     await this.nav(name).click();

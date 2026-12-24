@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Building2, FolderKanban, RotateCw, TrendingUp, Wallet } from "lucide-react";
+import { RotateCw } from "lucide-react";
 import { api, type AppStatus, type Tag, type TrackingStatus } from "./api";
 import { appCommands } from "./appCommands";
 import { ANCHOR_KEY as TS_ANCHOR_KEY, MODE_KEY as TS_MODE_KEY } from "./pages/timesheet/shared";
@@ -9,7 +9,7 @@ import Toolbar from "./components/Toolbar";
 import { Toaster } from "./components/Toaster";
 import { CommandPalette, type Command } from "./components/CommandPalette";
 import { Button } from "./components/ui/button";
-import { Tabs, TabsList, TabsTrigger } from "./components/ui/tabs";
+import { cn } from "./lib/utils";
 import {
   addDays,
   addMonths,
@@ -26,6 +26,7 @@ import { friendlyError, notifyChanged, toast, undoLatest, useChanged } from "./l
 import { activeProjects } from "./lib/tags";
 import { prefetchInsights, type Period } from "./lib/insights";
 import { prefetchClientReport } from "./pages/ClientReport";
+import type { TrendKind } from "./pages/Trends";
 import { findUnassignedBlocksToAutoRoute } from "./lib/microProjects";
 import { applyPlatform, useTheme, type ThemePref } from "./lib/theme";
 import { useUpdate } from "./lib/useUpdate";
@@ -57,16 +58,23 @@ type AnalysisView = "trends" | "clients" | "projects" | "budgets" | "client-repo
 const ANALYSIS_VIEWS = new Set<View>(["trends", "clients", "projects", "budgets", "client-report"]);
 const isAnalysisView = (v: View): v is AnalysisView => ANALYSIS_VIEWS.has(v);
 
+const TREND_RAIL: { id: TrendKind; label: string }[] = [
+  { id: "projects", label: "Proje bazlı" },
+  { id: "micro", label: "Alt projeler" },
+  { id: "categories", label: "Kategoriler" },
+  { id: "rhythm", label: "Ritim" },
+];
+
 const TITLES: Partial<Record<View, string>> = {
   home: "Bugün",
   review: "Gözden geçir",
   timesheet: "Zaman çizelgesi",
-  trends: "Analiz",
-  "client-report": "Analiz",
-  budgets: "Analiz",
+  trends: "Analiz · Eğilimler",
+  "client-report": "Analiz · Aylık rapor",
+  budgets: "Analiz · Bütçeler",
   search: "Ara",
-  clients: "Analiz",
-  projects: "Analiz",
+  clients: "Analiz · Müşteriler",
+  projects: "Analiz · Projeler",
   categories: "Kategoriler",
   settings: "Ayarlar",
 };
@@ -138,6 +146,7 @@ function Splash() {
 function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) {
   const [view, setView] = useState<View>(savedStartView);
   const [lastAnalysis, setLastAnalysis] = useState<AnalysisView>("trends");
+  const [trendKind, setTrendKind] = useState<TrendKind>("projects");
   const [analysisPeriod, setAnalysisPeriod] = useState<Period>("week");
   // Analiz hub'ında son açık sekmeyi hatırla ve Müşteri Raporu'nu arka planda ısıt.
   useEffect(() => {
@@ -659,39 +668,167 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
                 onReviewDay={(iso) => openReview({ start: iso, days: 1 })}
                 onOpenSettings={openSettings}
               />
+            ) : isAnalysisView(view) ? (
+              <>
+                <Toolbar title={TITLES[view] ?? "Analiz"} />
+                <div className="flex min-h-0 flex-1 overflow-hidden">
+                  <aside
+                    role="tablist"
+                    aria-label="Analiz bölümleri"
+                    className="w-44 shrink-0 space-y-4 overflow-y-auto border-r border-border/70 bg-sidebar/35 p-2.5"
+                  >
+                    <div className="space-y-0.5">
+                      <div className="px-2 pb-1 text-[11px] font-semibold text-muted-foreground">Eğilimler</div>
+                      {TREND_RAIL.map((item) => {
+                        const active = view === "trends" && trendKind === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={active}
+                            onClick={() => {
+                              setOpenProject(null);
+                              setTrendKind(item.id);
+                              setView("trends");
+                            }}
+                            className={cn(
+                              "flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                              active
+                                ? "bg-primary/14 font-medium text-foreground"
+                                : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+                            )}
+                          >
+                            <span className="truncate">{item.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="space-y-0.5">
+                      <div className="px-2 pb-1 text-[11px] font-semibold text-muted-foreground">Müşteriler</div>
+                      {[
+                        { id: "clients" as const, label: "Özet" },
+                        { id: "client-report" as const, label: "Aylık rapor" },
+                      ].map((item) => {
+                        const active = view === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={active}
+                            onClick={() => {
+                              setOpenProject(null);
+                              setView(item.id);
+                            }}
+                            className={cn(
+                              "flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                              active
+                                ? "bg-primary/14 font-medium text-foreground"
+                                : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+                            )}
+                          >
+                            <span className="truncate">{item.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="space-y-0.5 border-t border-border/60 pt-3">
+                      {[
+                        {
+                          id: "projects" as const,
+                          label: "Projeler",
+                          badge: badges.suggestions.projects || undefined,
+                        },
+                        { id: "budgets" as const, label: "Bütçeler" },
+                      ].map((item) => {
+                        const active = view === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={active}
+                            onClick={() => {
+                              setOpenProject(null);
+                              setView(item.id);
+                            }}
+                            className={cn(
+                              "flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                              active
+                                ? "bg-primary/14 font-medium text-foreground"
+                                : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+                            )}
+                          >
+                            <span className="truncate">{item.label}</span>
+                            {item.badge && (
+                              <span className="rounded-full bg-primary/15 px-1.5 text-[10px] font-semibold text-primary tabular">
+                                {item.badge}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </aside>
+                  <div key={`${view}:${trendKind}`} className="page-enter min-w-0 flex-1 overflow-y-auto">
+                    {view === "trends" && (
+                      <Trends
+                        kind={trendKind}
+                        onKind={setTrendKind}
+                        hideKindTabs
+                        onAddProject={() => setView("projects")}
+                        onOpenProjectMicro={(id) => {
+                          setOpenProjectTab("micro");
+                          setOpenProject(id);
+                          setView("projects");
+                        }}
+                        onSearch={(query) => {
+                          setSearch({ query, days: 30 });
+                          setView("search");
+                        }}
+                      />
+                    )}
+                    {view === "budgets" && (
+                      <BudgetsPage
+                        onOpenClients={() => setView("clients")}
+                        onOpenProject={(id) => {
+                          setView("projects");
+                          setOpenProject(id);
+                        }}
+                      />
+                    )}
+                    {(view === "clients" || view === "client-report") && (
+                      <ClientsPage
+                        period={analysisPeriod}
+                        onPeriod={setAnalysisPeriod}
+                        subtab={view === "client-report" ? "report" : "overview"}
+                        onOpenProjects={() => setView("projects")}
+                        onOpenProject={(id) => {
+                          setView("projects");
+                          setOpenProject(id);
+                        }}
+                      />
+                    )}
+                    {view === "projects" && (
+                      <ProjectsPage
+                        period={analysisPeriod}
+                        onPeriod={setAnalysisPeriod}
+                        open={openProject}
+                        initialTab={openProjectTab}
+                        onOpen={(id, tab) => {
+                          setOpenProjectTab(id ? (tab ?? "overview") : "overview");
+                          setOpenProject(id);
+                        }}
+                        onSuggestions={onSuggestions}
+                      />
+                    )}
+                  </div>
+                </div>
+              </>
             ) : (
               <>
-                <Toolbar title={TITLES[view] ?? ""}>
-                  {isAnalysisView(view) && (
-                    <Tabs
-                      value={view === "client-report" ? "clients" : view}
-                      onValueChange={(v) => {
-                        setOpenProject(null);
-                        setView(v as View);
-                      }}
-                    >
-                      <TabsList aria-label="Analiz sekmeleri">
-                        <TabsTrigger value="trends" className="px-3">
-                          <TrendingUp /> Eğilimler
-                        </TabsTrigger>
-                        <TabsTrigger value="clients" className="px-3">
-                          <Building2 /> Müşteriler
-                        </TabsTrigger>
-                        <TabsTrigger value="projects" className="px-3">
-                          <FolderKanban /> Projeler
-                          {badges.suggestions.projects > 0 && (
-                            <span className="ml-0.5 rounded-full bg-primary/15 px-1.5 text-[10px] font-semibold text-primary tabular">
-                              {badges.suggestions.projects}
-                            </span>
-                          )}
-                        </TabsTrigger>
-                        <TabsTrigger value="budgets" className="px-3">
-                          <Wallet /> Bütçeler
-                        </TabsTrigger>
-                      </TabsList>
-                    </Tabs>
-                  )}
-                </Toolbar>
+                <Toolbar title={TITLES[view] ?? ""} />
                 <div key={view} className="page-enter flex-1 overflow-y-auto">
                   {view === "review" && (
                     <Review
@@ -699,29 +836,6 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
                       range={reviewRange}
                       onOpenTimesheet={() => setView("timesheet")}
                       onOpenProjects={() => setView("projects")}
-                    />
-                  )}
-                  {view === "trends" && (
-                    <Trends
-                      onAddProject={() => setView("projects")}
-                      onOpenProjectMicro={(id) => {
-                        setOpenProjectTab("micro");
-                        setOpenProject(id);
-                        setView("projects");
-                      }}
-                      onSearch={(query) => {
-                        setSearch({ query, days: 30 });
-                        setView("search");
-                      }}
-                    />
-                  )}
-                  {view === "budgets" && (
-                    <BudgetsPage
-                      onOpenClients={() => setView("clients")}
-                      onOpenProject={(id) => {
-                        setView("projects");
-                        setOpenProject(id);
-                      }}
                     />
                   )}
                   {view === "search" && (
@@ -732,32 +846,6 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
                         setDay(iso);
                         setView("day");
                       }}
-                    />
-                  )}
-                  {(view === "clients" || view === "client-report") && (
-                    <ClientsPage
-                      period={analysisPeriod}
-                      onPeriod={setAnalysisPeriod}
-                      subtab={view === "client-report" ? "report" : "overview"}
-                      onSubtab={(s) => setView(s === "report" ? "client-report" : "clients")}
-                      onOpenProjects={() => setView("projects")}
-                      onOpenProject={(id) => {
-                        setView("projects");
-                        setOpenProject(id);
-                      }}
-                    />
-                  )}
-                  {view === "projects" && (
-                    <ProjectsPage
-                      period={analysisPeriod}
-                      onPeriod={setAnalysisPeriod}
-                      open={openProject}
-                      initialTab={openProjectTab}
-                      onOpen={(id, tab) => {
-                        setOpenProjectTab(id ? (tab ?? "overview") : "overview");
-                        setOpenProject(id);
-                      }}
-                      onSuggestions={onSuggestions}
                     />
                   )}
                   {view === "categories" && <TagsPage key="category" kind="category" onSuggestions={onSuggestions} />}
