@@ -206,7 +206,7 @@ impl Store {
         utc_offset: impl Fn(DateTime<Utc>) -> i32,
     ) -> Result<crate::project_stats::ProjectStats> {
         let sessions =
-            self.overlay_plan_blocks(self.merged_sessions_between(from, to)?, from, to, false)?;
+            self.overlay_plan_blocks(self.merged_sessions_between(from, to)?, from, to, true)?;
         let classifier = Classifier::new(&self.tags()?, &self.rules()?);
         Ok(crate::project_stats::build(
             &sessions,
@@ -228,7 +228,7 @@ impl Store {
             self.merged_sessions_between(*first, *last)?,
             *first,
             *last,
-            false,
+            true,
         )?;
         let classifier = Classifier::new(&self.tags()?, &self.rules()?);
         Ok(crate::trends::trends(&sessions, &classifier, bounds))
@@ -273,7 +273,7 @@ impl Store {
     ) -> Result<Report> {
         let tags = self.tags()?;
         let classifier = Classifier::new(&tags, &self.rules()?);
-        let sessions = self.overlay_plan_blocks(sessions.to_vec(), from, to, false)?;
+        let sessions = self.overlay_plan_blocks(sessions.to_vec(), from, to, true)?;
         let mut report = report::build(
             &sessions,
             &tags,

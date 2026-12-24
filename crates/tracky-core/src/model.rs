@@ -77,6 +77,12 @@ impl Session {
                 .is_some_and(|p| p != crate::classify::NO_PROJECT)
     }
 
+    /// Ham oturumu olmayan onaylı plan bloğu dilimi mi (`synthetic_plan_session`)?
+    /// Yalnızca proje toplamlarına girer; uygulama, kategori veya pencere listelerine karışmaz.
+    pub(crate) fn is_plan_gap(&self) -> bool {
+        self.id.is_nil() && self.app_id.is_empty()
+    }
+
     /// `[from, to)` aralığı için boşta kaydı.
     pub fn idle(from: DateTime<Utc>, to: DateTime<Utc>) -> Self {
         Self {

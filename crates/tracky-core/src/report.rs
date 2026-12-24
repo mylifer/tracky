@@ -161,6 +161,12 @@ pub fn build(
             continue;
         }
         let class = classifier.classify(s);
+        if s.is_plan_gap() {
+            if class.project.is_some() {
+                *projects.entry(class.project).or_default() += ms;
+            }
+            continue;
+        }
         spans.push((start, end, s, class.category.clone(), class.project.clone()));
         total += ms;
         *categories.entry(class.category.clone()).or_default() += ms;

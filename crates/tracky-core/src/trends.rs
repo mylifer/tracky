@@ -51,9 +51,11 @@ pub fn trends(sessions: &[Session], classifier: &Classifier, bounds: &[DateTime<
             }
             // Milisaniye toplanır, en sonda saniyeye çevrilir (oturum başına kırpılmaz).
             let ms = (b - a).num_milliseconds();
-            categories
-                .entry(class.category.clone())
-                .or_insert_with(|| vec![0; n])[i] += ms;
+            if !s.is_plan_gap() {
+                categories
+                    .entry(class.category.clone())
+                    .or_insert_with(|| vec![0; n])[i] += ms;
+            }
             if class.project.is_some() {
                 projects
                     .entry(class.project.clone())
