@@ -1,0 +1,18 @@
+{
+  "devir-teslim": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "sh -c 'for k in . ..; do [ -f $k/.devir/denetle.sh ] && exec sh $k/.devir/denetle.sh basla antigravity; done; echo {}'",
+        "timeout": 20
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "sh -c 'for k in . ..; do [ -f $k/.devir/denetle.sh ] && exec sh $k/.devir/denetle.sh bitir antigravity; done; echo {}'",
+        "timeout": 20
+      }
+    ]
+  }
+}
