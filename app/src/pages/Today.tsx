@@ -15,6 +15,7 @@ import { useAnimatedNumber } from "../lib/motion";
 import { tagColor, tagMap } from "../lib/tags";
 import { useTauriEvent } from "../lib/useTauriEvent";
 import { reviewGapSeconds } from "./review/gaps";
+import { BlockSuggestions } from "../components/BlockSuggestions";
 import { Queue } from "./today/Queue";
 import { Label, type TodayData as Data, type TodayProps as Props } from "./today/shared";
 import { AppsAndSites, Projects, Ribbon } from "./today/TodayDetails";
@@ -153,6 +154,7 @@ export default function Today({ tracking, onTogglePause, onOpenDay, onReview, on
               />
             )}
             <Queue data={data} todayIso={todayIso} onReview={onReview} onNavigate={onNavigate} />
+            <BlockSuggestions />
             <Ribbon report={data.report} day={todayIso} onOpen={() => onOpenDay(todayIso)} />
             <Projects data={data} />
             <AppsAndSites report={data.report} />

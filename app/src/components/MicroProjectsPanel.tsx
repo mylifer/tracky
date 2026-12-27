@@ -49,6 +49,7 @@ import { useAnimatedNumber } from "../lib/motion";
 import { cn } from "../lib/utils";
 import { StackedBars } from "./charts";
 import { ErrorText } from "./settings";
+import { assignSuggestedBlocks, BlockSuggestionList, useDismissedBlocks } from "./BlockSuggestions";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
@@ -884,16 +885,16 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
     }
   }
 
-  // Yüksek güvenli düzenlemeleri (mevcut tekrar birleştirme, %85+ ortak geçişli başlıkları
-  // mevcut alt projeye katma ve projesiz eşleşen blokları bu projeye atama) kullanıcıya sormadan
-  // otomatik uygula.
+  // Yüksek güvenli tanım düzenlemelerini (mevcut tekrar birleştirme, %85+ ortak geçişli başlıkları
+  // mevcut alt projeye katma) otomatik uygula. Bloklara dokunmaz: projesiz bloklar aşağıda önerilir.
   const autoSigRef = useRef<string>("");
   const autoBusyRef = useRef(false);
   useEffect(() => {
     if (loading || autoBusyRef.current) return;
     const plan = planAutoMicroMaintenance(items, analysis);
-    if (!plan.nextItems && plan.transferBlockIds.length === 0) return;
-    const sig = `${project.id}:${plan.summary.join("|")}:${plan.transferBlockIds.join(",")}`;
+    const nextItems = plan.nextItems;
+    if (!nextItems) return;
+    const sig = `${project.id}:${plan.summary.join("|")}`;
     if (autoSigRef.current === sig) return;
     autoSigRef.current = sig;
     autoBusyRef.current = true;
@@ -901,20 +902,8 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
     setSaving(true);
     (async () => {
       try {
-        const notices: string[] = [];
-        if (plan.nextItems) {
-          const ok = await save(plan.nextItems);
-          if (ok) notices.push(...plan.summary);
-        }
-        if (plan.transferBlockIds.length > 0) {
-          const moved = await api.assignPlanBlocksProject(plan.transferBlockIds, project.id);
-          if (moved > 0) {
-            notifyChanged();
-            notices.push(`${moved} projesiz blok → ${project.name}`);
-          }
-        }
-        if (mountedRef.current && notices.length > 0) {
-          toast(`Otomatik düzenlendi: ${notices.join(" · ")}`);
+        if ((await save(nextItems)) && mountedRef.current && plan.summary.length > 0) {
+          toast(`Otomatik düzenlendi: ${plan.summary.join(" · ")}`);
         }
       } catch (e) {
         if (mountedRef.current) toast(friendlyError(e), { tone: "error" });
@@ -923,13 +912,28 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
         if (mountedRef.current) setSaving(false);
       }
     })();
-  }, [loading, items, analysis, project.id, project.name, save]);
+  }, [loading, items, analysis, project.id, save]);
 
   // Yalnızca kullanıcının karar vermesi gereken (henüz tanımlı olmayan yeni alt projeler ve
   // orta güvenli eşleşmeler) öneri kartında gösterilir; kesin olanlar yukarıda otomatik uygulanır.
   const manualAbsorbs = useMemo(
     () => analysis.absorbSuggestions.filter((a) => a.confidence !== "high"),
     [analysis.absorbSuggestions],
+  );
+  const [dismissedBlocks, dismissBlocks] = useDismissedBlocks();
+  const blockSuggestions = useMemo(
+    () =>
+      analysis.unassignedTransfers
+        .filter((t) => !dismissedBlocks.has(t.blockId))
+        .map((t) => ({
+          blockId: t.blockId,
+          start: t.start,
+          end: t.end,
+          note: t.note,
+          projectId: project.id,
+          projectName: project.name,
+        })),
+    [analysis.unassignedTransfers, dismissedBlocks, project.id, project.name],
   );
   const totalSmartActions = manualAbsorbs.length + analysis.newClusters.length;
 
@@ -1074,7 +1078,14 @@ export function MicroProjectsPanel({ project, period }: { project: Tag; period: 
         </div>
       </form>
 
-      {/* Yeni alt proje önerileri (kesin eşleşmeler ve projesiz bloklar sorulmadan otomatik uygulanır) */}
+      <BlockSuggestionList
+        title="Bu projeye ait olabilecek projesiz bloklar"
+        items={blockSuggestions}
+        onAssign={assignSuggestedBlocks}
+        onDismiss={dismissBlocks}
+      />
+
+      {/* Yeni alt proje önerileri (kesin eşleşen başlıklar sorulmadan mevcut alt projeye katılır) */}
       {totalSmartActions > 0 && (
         <div className="space-y-3 rounded-xl border border-brand-2/35 bg-brand-soft/40 p-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">

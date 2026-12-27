@@ -63,3 +63,6 @@ Kurallarla birlikte onaylandı.
   hazırlanan öneriler o bilgisayarda kalır; takvim etkinliği önerileri her bilgisayarda görünür.
 - **V7.** Etkinlik önerisinin projesi, toplantının proje atamasından gelir; yoksa projesizdir.
 - **V8.** "Katılmadım" denen (ya da Kum'un katılmadın dediği) toplantı öneri olmaz.
+- **V9.** Projesiz onaylı bloğun adı bir projeyle ya da alt projeyle eşleşirse Kum yalnızca
+  önerir (Bugün sayfası ve projenin alt proje sekmesi). "Ata" denmeden blok değişmez; atama
+  geri alınabilir. "Önerme" denen blok o bilgisayarda bir daha önerilmez.

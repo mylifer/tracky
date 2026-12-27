@@ -1,5 +1,5 @@
 import type { PlanBlock } from "../src/api";
-import { PORTAL, SHEET, TULPARA } from "./backend";
+import { at, PORTAL, SHEET, TULPARA } from "./backend";
 import { type Page } from "@playwright/test";
 import { type App, expect, test } from "./fixtures";
 
@@ -459,4 +459,38 @@ test("Gün planı: boş alana sürüklenen yeni blok tek tıkla son iş şablonu
     [PORTAL, "API entegrasyonu"],
     [PORTAL, "API entegrasyonu"],
   ]);
+});
+
+/** Adı projeyle eşleşen iki projesiz onaylı blok ve bir alt proje. */
+async function seedUnassignedBlocks(page: Page) {
+  await seed(page, "e2e.microProjects", [{ [PORTAL]: [{ id: "m1", name: "Fatura", keywords: ["ödeme"], color: 1 }] }]);
+  await seed(page, "e2e.plan", [
+    { id: "b1", start: at("09:00"), end: at("10:00"), projectId: null, note: "Fatura ekranı" },
+    { id: "b2", start: at("10:00"), end: at("10:30"), projectId: null, note: "Ev kirası ödeme" },
+    { id: "b3", start: at("12:00"), end: at("12:30"), projectId: null, note: "Öğle yemeği" },
+  ]);
+}
+
+test("Projesiz bloklar kendiliğinden atanmaz; Bugün sayfasında önerilir ve onayla atanır", async ({ app, page }) => {
+  await seedUnassignedBlocks(page);
+  await app.open("Bugün");
+  const card = page.getByRole("region", { name: "Projesiz bloklara öneri" });
+  await expect(card.getByRole("listitem")).toHaveCount(2);
+  await expect(card).not.toContainText("Öğle yemeği");
+  expect(await app.calls("assign_plan_blocks_project")).toHaveLength(0);
+
+  // "Önerme": blok listeden çıkar, projesi değişmez ve yeniden açılınca da önerilmez.
+  await card.getByRole("button", { name: "Ev kirası ödeme: önerme" }).click();
+  await expect(card.getByRole("listitem")).toHaveCount(1);
+  await page.reload();
+  await app.open("Bugün");
+  await expect(card.getByRole("listitem")).toHaveCount(1);
+  expect(await app.calls("assign_plan_blocks_project")).toHaveLength(0);
+
+  await card.getByRole("button", { name: "Fatura ekranı: Portal projesine ata" }).click();
+  await expect.poll(async () => (await app.calls("assign_plan_blocks_project")).length).toBe(1);
+  const [call] = await app.calls("assign_plan_blocks_project");
+  expect(call.args).toMatchObject({ blockIds: ["b1"], projectId: PORTAL });
+  await expect(card).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Geri al" })).toBeVisible();
 });

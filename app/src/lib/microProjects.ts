@@ -1622,8 +1622,6 @@ export function extractKeywordForBlock(note: string, parentProjectName?: string)
 export type AutoMicroMaintenancePlan = {
   /** Mevcut tekrar birleştirme ve yüksek güvenli katma sonrası güncellenmiş liste (değişiklik yoksa null). */
   nextItems: MicroProject[] | null;
-  /** Bu projeye otomatik atanacak projesiz blok kimlikleri. */
-  transferBlockIds: string[];
   /** Kullanıcıya tek satır bildirimde gösterilecek özet parçaları. */
   summary: string[];
 };
@@ -1632,8 +1630,9 @@ export type AutoMicroMaintenancePlan = {
  * Kullanıcıya sormadan %100 yüksek güvenle otomatik uygulanabilecek işlemleri çıkarır:
  * - Mevcut tekrar alt projeleri birleştirme
  * - Yüksek güvenli (%85+ ortak geçiş veya doğrudan benzerlik) başlıkları mevcut alt projeye katma
- * - Alt projelerle kesin eşleşen projesiz blokları ilgili projeye atama
- * Yeni alt proje oluşturma (`newClusters`) kullanıcının isteğine bırakılır.
+ * Yalnızca alt proje tanımları değişir: onaylı bloklar kendiliğinden projeye atanmaz
+ * (docs/gun-plani.md, temel ilke). Eşleşen projesiz bloklar (`unassignedTransfers`) ve yeni alt
+ * projeler (`newClusters`) öneri olarak gösterilir, kullanıcı onaylar.
  */
 export function planAutoMicroMaintenance(
   items: MicroProject[],
@@ -1660,32 +1659,33 @@ export function planAutoMicroMaintenance(
     nextItems = next;
   }
 
-  const transferBlockIds = analysis.unassignedTransfers.map((t) => t.blockId);
-  return { nextItems, transferBlockIds, summary };
+  return { nextItems, summary };
 }
 
-export type AutoProjectTransferGroup = {
+/** Projesiz onaylı bloğa, adına bakılarak önerilen proje. */
+export type BlockProjectSuggestion = {
+  block: PlanBlock;
   projectId: string;
   projectName: string;
-  blockIds: string[];
 };
 
 /**
- * Tüm projeler genelinde projesiz (`projectId === null`) onaylı blokları tarar; tanımlı
- * alt projelerle (veya tek bir projenin adıyla) kesin eşleşenleri otomatik atama için gruplar.
+ * Projesiz (`projectId === null`) onaylı bloklardan adı tanımlı bir alt projeyle ya da tek bir
+ * projenin adıyla eşleşenlere proje önerir, en yeni blok önce. Yalnızca öneridir: "Ev kirası
+ * ödeme" gibi kişisel bir blok da "ödeme" sözcüğüyle eşleşebilir, atamaya kullanıcı karar verir.
  */
-export function findUnassignedBlocksToAutoRoute(
+export function suggestProjectsForBlocks(
   blocks: PlanBlock[],
   allMicroProjects: Record<string, MicroProject[]>,
   projectNames: ReadonlyMap<string, string>,
-): AutoProjectTransferGroup[] {
-  const byProject = new Map<string, string[]>();
+): BlockProjectSuggestion[] {
+  const out: BlockProjectSuggestion[] = [];
   const projectList = [...projectNames.entries()]
     .map(([id, name]) => ({ id, name, folded: fold(name.trim()) }))
     .filter((p) => p.folded.length >= 4);
 
   for (const b of blocks) {
-    if (b.projectId !== null || b.projectId === NO_PROJECT) continue;
+    if (b.projectId !== null) continue;
     const note = (b.note ?? "").trim();
     if (!note) continue;
 
@@ -1696,15 +1696,8 @@ export function findUnassignedBlocksToAutoRoute(
       if (hits.length === 1) targetProjectId = hits[0].id;
     }
     if (!targetProjectId) continue;
-
-    const list = byProject.get(targetProjectId) ?? [];
-    list.push(b.id);
-    byProject.set(targetProjectId, list);
+    out.push({ block: b, projectId: targetProjectId, projectName: projectNames.get(targetProjectId) ?? "Proje" });
   }
 
-  return [...byProject.entries()].map(([projectId, blockIds]) => ({
-    projectId,
-    projectName: projectNames.get(projectId) ?? "Proje",
-    blockIds,
-  }));
+  return out.sort((a, b) => Date.parse(b.block.start) - Date.parse(a.block.start));
 }

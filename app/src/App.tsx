@@ -27,7 +27,6 @@ import { activeProjects } from "./lib/tags";
 import { prefetchInsights, type Period } from "./lib/insights";
 import { prefetchClientReport } from "./pages/ClientReport";
 import type { TrendKind } from "./pages/Trends";
-import { findUnassignedBlocksToAutoRoute } from "./lib/microProjects";
 import { applyPlatform, useTheme, type ThemePref } from "./lib/theme";
 import { useUpdate } from "./lib/useUpdate";
 import type { Mode, View } from "./lib/views";
@@ -202,69 +201,6 @@ function Shell({ status, refresh }: { status: AppStatus; refresh: () => void }) 
   const [syncWarning, setSyncWarning] = useState<string | null>(null);
   const lastSyncOkAt = useRef<string | null>(null);
 
-  // Uygulama genelinde arka plan otomatik yönlendirme: tanımlı alt projelerle kesin eşleşen
-  // projesiz onaylı blokları kullanıcıya sormadan doğrudan ilgili projeye atar.
-  const autoRouteBusyRef = useRef(false);
-  const autoRoutePendingRef = useRef(false);
-  const autoRouteSeenRef = useRef(new Set<string>());
-  const runAutoRoute = useCallback(() => {
-    if (autoRouteBusyRef.current) {
-      autoRoutePendingRef.current = true;
-      return;
-    }
-    autoRouteBusyRef.current = true;
-    autoRoutePendingRef.current = false;
-    api
-      .microProjects()
-      .catch(() => ({}) as Record<string, import("./api").MicroProject[]>)
-      .then(async (allMicro) => {
-        const hasAnyMicro = Object.values(allMicro).some((list) => list.length > 0);
-        if (!hasAnyMicro) return;
-        const from = addDays(today(), -180);
-        const to = addDays(today(), 1);
-        const [taxonomy, blocks] = await Promise.all([
-          api.taxonomy().catch(() => null),
-          api.getPlan(from.toISOString(), to.toISOString()).catch(() => []),
-        ]);
-        if (blocks.length === 0) return;
-        const projectNames = new Map<string, string>();
-        for (const t of taxonomy?.tags ?? []) {
-          if (t.kind === "project" && !t.archived) projectNames.set(t.id, t.name);
-        }
-        const groups = findUnassignedBlocksToAutoRoute(blocks, allMicro, projectNames)
-          .map((g) => ({
-            ...g,
-            blockIds: g.blockIds.filter((id) => !autoRouteSeenRef.current.has(id)),
-          }))
-          .filter((g) => g.blockIds.length > 0);
-        if (groups.length === 0) return;
-        let totalMoved = 0;
-        const movedProjects: string[] = [];
-        for (const g of groups) {
-          const moved = await api.assignPlanBlocksProject(g.blockIds, g.projectId).catch(() => -1);
-          if (moved >= 0) {
-            for (const id of g.blockIds) autoRouteSeenRef.current.add(id);
-          }
-          if (moved > 0) {
-            totalMoved += moved;
-            movedProjects.push(g.projectName);
-          }
-        }
-        if (totalMoved > 0) {
-          notifyChanged();
-          toast(`${totalMoved} projesiz blok otomatik olarak ${movedProjects.join(", ")} projesine atandı`);
-        }
-      })
-      .finally(() => {
-        autoRouteBusyRef.current = false;
-        if (autoRoutePendingRef.current) {
-          autoRoutePendingRef.current = false;
-          runAutoRoute();
-        }
-      });
-  }, []);
-  useEffect(runAutoRoute, [runAutoRoute]);
-  useChanged(runAutoRoute);
   const loadGoals = useCallback(() => {
     api.goals().then(
       (g) => setDailyHours(g.dailyHours),

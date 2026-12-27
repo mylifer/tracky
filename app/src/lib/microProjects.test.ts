@@ -7,13 +7,13 @@ import {
   applyAllSmartRecommendations,
   applyExistingMerge,
   buildMicroSeries,
-  findUnassignedBlocksToAutoRoute,
   matchMicroProject,
   mergeSuggestionsIntoExisting,
   mergeSuggestionsIntoNew,
   planAutoMicroMaintenance,
   routeWindowByMicroProjects,
   suggestMicroProjects,
+  suggestProjectsForBlocks,
 } from "./microProjects";
 
 const MICRO: MicroProject[] = [
@@ -354,7 +354,7 @@ describe("microProjects", () => {
     expect(names.has("Sahil Defter App")).toBe(true);
   });
 
-  it("plans automatic zero-click maintenance for high-confidence absorbs, duplicate merges, and unassigned blocks", () => {
+  it("plans automatic zero-click maintenance for high-confidence absorbs and duplicate merges, but only suggests blocks", () => {
     const existing: MicroProject[] = [
       { id: "p1", name: "Tulpara Pitchdeck", keywords: ["Pitchdeck"], color: 1 },
       { id: "c1", name: "Tulpara Checkout", keywords: [], color: 2 },
@@ -382,10 +382,11 @@ describe("microProjects", () => {
     expect(plan.nextItems!.map((m) => m.name)).toEqual(["Tulpara Pitchdeck", "Tulpara Checkout"]);
     expect(plan.nextItems![0].keywords).toEqual(expect.arrayContaining(["Pitchdeck", "KVP"]));
     expect(plan.nextItems![1].keywords).toEqual(expect.arrayContaining(["Checkout", "kasa"]));
-    expect(plan.transferBlockIds).toEqual(["u1"]);
+    // Onaylı bloklar bakım planına girmez; yalnızca önerilir.
+    expect(Object.keys(plan)).toEqual(["nextItems", "summary"]);
 
-    const routed = findUnassignedBlocksToAutoRoute(blocks, { tulpara: existing }, new Map([["tulpara", "Tulpara"]]));
-    expect(routed).toEqual([{ projectId: "tulpara", projectName: "Tulpara", blockIds: ["u1"] }]);
+    const suggested = suggestProjectsForBlocks(blocks, { tulpara: existing }, new Map([["tulpara", "Tulpara"]]));
+    expect(suggested).toEqual([{ block: blocks[5], projectId: "tulpara", projectName: "Tulpara" }]);
   });
 
   it("enforces short-word boundaries, preserves distinct sub-projects, and clips custom series accurately", () => {
@@ -413,8 +414,8 @@ describe("microProjects", () => {
         note: "MyTulpara - Tulpara Design",
       },
     ];
-    const routed = findUnassignedBlocksToAutoRoute(unassigned, { tulpara: subs }, new Map([["tulpara", "Tulpara"]]));
-    expect(routed[0]?.blockIds).toEqual(["u-bound"]);
+    const suggested = suggestProjectsForBlocks(unassigned, { tulpara: subs }, new Map([["tulpara", "Tulpara"]]));
+    expect(suggested.map((s) => s.block.id)).toEqual(["u-bound"]);
 
     // buildMicroSeries: partial=false tamamlanmış son dönemi de ortalamaya katar; clipRange özel aralığı kırpar.
     const blocks = [
