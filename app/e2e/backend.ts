@@ -31,7 +31,7 @@ import type {
 export const NOW = "2026-10-07T14:00:00+03:00";
 export const TODAY = "2026-10-07";
 
-const at = (hm: string, date = TODAY) => new Date(`${date}T${hm}:00+03:00`).toISOString();
+export const at = (hm: string, date = TODAY) => new Date(`${date}T${hm}:00+03:00`).toISOString();
 const ms = (hm: string, date = TODAY) => Date.parse(at(hm, date));
 
 export const PORTAL = "11111111-1111-4111-8111-111111111111";
@@ -342,6 +342,9 @@ let repaired = false;
 /** Gün planının kaydedilen blokları (`save_plan` yazar, `get_plan` okur). */
 let plan: PlanBlock[] = [];
 
+/** Önerilen projeye blok atandı mı (geri alma listesine düşer). */
+let assignedBlocks = false;
+
 /** Testin sayfa açılmadan yazdığı veri (yoksa boş liste). */
 function stored(key: string): unknown[] {
   try {
@@ -371,13 +374,13 @@ const handlers: Record<string, Handler> = {
   assign_unassigned: () => ({ changed: 1, undo: 7 }),
   resize_block: () => ({ changed: 1, undo: 8 }),
   set_range_project: () => ({ changed: 2, undo: 9 }),
-  get_plan: () => plan,
+  get_plan: () => (plan.length ? plan : stored("e2e.plan")),
   save_plan: (a) => {
     plan = a.blocks as PlanBlock[];
     return { changed: 1, undo: 10 };
   },
   label_undo: () => null,
-  undo_history: () => [],
+  undo_history: () => (assignedBlocks ? [{ id: 11, at: at("13:00"), label: null, blocked: false }] : []),
   pending_timesheet_days: () => [],
   get_timesheet_config: () => timesheetConfig,
   timesheet_days: (a) => timesheetDays(a.start as string, a.days as number),
@@ -454,9 +457,15 @@ const handlers: Record<string, Handler> = {
   dismiss_whats_new: () => null,
   set_auto_update: (a) => ({ ...update, auto: a.enabled as boolean }),
   take_pending_nav: () => null,
-  get_micro_projects: () => ({}),
+  get_micro_projects: () => stored("e2e.microProjects")[0] ?? {},
   save_micro_projects: () => ({}),
-  assign_plan_blocks_project: () => 0,
+  assign_plan_blocks_project: (a) => {
+    const ids = a.blockIds as string[];
+    assignedBlocks = true;
+    const all = plan.length ? plan : (stored("e2e.plan") as PlanBlock[]);
+    plan = all.map((b) => (ids.includes(b.id) ? { ...b, projectId: a.projectId as string } : b));
+    return ids.length;
+  },
   get_client_contracts: () => ({}),
   save_client_contract: () => ({}),
   audit_rules: (a) => ({ days: (a.days as number) ?? 30, issues: [] }),

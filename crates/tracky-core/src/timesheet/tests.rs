@@ -1195,12 +1195,7 @@ fn infers_division_and_party_from_history_sync_cue_attendees_and_tenant() {
                 "Tulpara"
             ),
             // AKSU dışı @toya.com.tr katılımcısı olan toplantı → Taraf: Toya.
-            (
-                EntryKind::Online,
-                "SD App // Dosya Kasa",
-                "Toya",
-                "Tulpara"
-            ),
+            (EntryKind::Online, "SD App // Dosya Kasa", "Toya", "Tulpara"),
             // Dış Teams tenantId ile açılmış toplantı → Taraf: Toya.
             (
                 EntryKind::Online,

@@ -159,7 +159,7 @@ Rize / Timely benzeri, macOS ve Windows'ta pencerelerde geçirilen süreyi takip
       yazmadan takvim etkinliklerinden ve yerel modelden ("Öner") kesik çizgili öneriler üretilir, onaylanan bloklar
       doğrudan zaman çizelgesine gider ve bilgisayarlar arasında eşitlenir (`plan_blocks`)
 - [x] 67. Alt projeler (mikro projeler / subkategoriler): proje altında alt proje önerileri, birleştirme, akıllı
-      eşleştirme ve kesin eşleşen blokların otomatik atanması; üst dönem filtresiyle uyumlu haftalık/aylık dağılım
+      eşleştirme ve eşleşen projesiz bloklara onaylı proje önerisi; üst dönem filtresiyle uyumlu haftalık/aylık dağılım
       ve tablo görünümü
 - [x] 68. Zaman çizelgesi & arayüz cilaları: gün kartından o günün takvimine tek tıkla atlama, Plan sütunu üst onay
       şeridi, akıcı sayfa/grafik mikro animasyonları ve tek kaynaklı bütçe/toplantı yardımcılarıyla mimari değişmez
@@ -303,7 +303,7 @@ iki kez yazmaz. Betik `crates/tracky-xlsx/src/apps_script.gs` dosyasındadır.
 Veriler varsayılan olarak yalnızca bilgisayarda kalır. Mac ve Windows'ta birleşik rapor için:
 
 1. [supabase.com](https://supabase.com) üzerinde ücretsiz bir proje oluştur.
-2. **SQL Editor**'da `supabase/migrations/` altındaki dosyaları sırayla (`0001_…` … `0018_…`) çalıştır.
+2. **SQL Editor**'da `supabase/migrations/` altındaki dosyaları sırayla (`0001_…` … `0019_…`) çalıştır.
    Önceki bir sürümden geliyorsan yalnızca yeni dosyaları çalıştırman yeterli; dosyaları tekrar çalıştırmak
    zararsızdır. Giriş yaptıktan sonra **Ayarlar → Senkronizasyon → Sunucu şeması** hangi dosyaların eksik
    olduğunu ve her birinin neyi etkilediğini gösterir; **SQL'i kopyala** eksiklerin hepsini tek seferde
@@ -330,6 +330,7 @@ Veriler varsayılan olarak yalnızca bilgisayarda kalır. Mac ve Windows'ta birl
    | `0016_timesheet_marks.sql` | Zaman çizelgesine gönderilen bloklar öteki bilgisayarda da görünür. |
    | `0017_sync_nudges.sql` | Anında eşitleme (Realtime); yoksa değişiklikler en geç 5 dakikada gider. |
    | `0018_plan_blocks.sql` | Gün planının onaylı blokları; yoksa her bilgisayar kendi planını görür. |
+   | `0019_lww_state_merge.sql` | Atama ve silmeler sunucuda ayrı birleşir; yoksa iki bilgisayar aynı anda çalışırken bir atama ya da silme kaybolabilir. |
 
    Yapay zekâ API anahtarı hiçbir dosyayla eşitlenmez; her bilgisayarda ayrıca girilir.
 3. **Project Settings → API** sayfasından **Project URL** ve **anon / publishable** anahtarını kopyala.

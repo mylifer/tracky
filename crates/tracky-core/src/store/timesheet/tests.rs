@@ -1554,12 +1554,7 @@ fn reset_day_reproposes_division_and_party_from_history_and_attendees() {
                 "AKSU",
                 "Tulpara"
             ),
-            (
-                EntryKind::Online,
-                "SD App // Dosya Kasa",
-                "Toya",
-                "Tulpara"
-            ),
+            (EntryKind::Online, "SD App // Dosya Kasa", "Toya", "Tulpara"),
             (
                 EntryKind::Online,
                 "Fri Plan check & Weekly delivery plan",
